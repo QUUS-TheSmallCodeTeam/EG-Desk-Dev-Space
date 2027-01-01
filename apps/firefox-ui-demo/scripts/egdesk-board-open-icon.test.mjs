@@ -34,7 +34,7 @@ function railWorld() {
   const deps = { state, el: node, svgEl: node, document, viewportBoardLabel: () => ({ text: '' }),
     buildWindowControls: noop, toggleAgendaSwitcher: noop, toggleDeskMinimap: noop, portableExportReady: noop,
     portableImportReady: noop, reviewHandoffReady: noop, buildResourceGadget: noop, queueMicrotask: noop,
-    syncViewportAgendaRail: noop, syncDeskRecordStatus: noop, restoreSavedAgendaState: () => ++clicks };
+    syncViewportAgendaRail: noop, syncDeskRecordStatus: noop, buildRailDeskRecord: noop, restoreSavedAgendaState: () => ++clicks };
   const api = new Function(...Object.keys(deps), [js.match(section)[0], range(js, '  const DESK_ICON_SHAPES', '  function normalizeSourcePart'),
     range(js, '  function buildDeskRail()', '\n  }\n') + '\n  }', 'return { buildDeskRail, bridgeBoardOpenIconField, deskIcon };'].join('\n'))(...Object.values(deps));
   return { build() { rail = api.buildDeskRail(); }, cap(value) { Object.assign(state.codex, api.bridgeBoardOpenIconField({ capabilities: { boardOpenIcon: value } })); },

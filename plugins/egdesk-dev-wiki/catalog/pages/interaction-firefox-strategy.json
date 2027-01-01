@@ -1,0 +1,44 @@
+{
+  "version": 1,
+  "about": "Firefox 전환에서 정한 브라우저·셸·helper의 책임",
+  "pages": [
+    {
+      "id": "decision/firefox-live-browser-shell",
+      "kind": "decision",
+      "area": "browser",
+      "rankTier": 4,
+      "docStatus": "Locked",
+      "title": "캔버스에 실제 웹을 담기 위해 Firefox를 선택했다",
+      "readWhen": "왜 Electron 대신 Firefox인지, Canvas 안쪽 Browser를 캡처 미러로 만들지, 셸과 helper를 어디에서 나눌지 검토할 때",
+      "aliases": [
+        "Firefox Shell 전환",
+        "ADR-007",
+        "Electron OSR 한계",
+        "XUL browser 카드",
+        "JSActor 경계"
+      ],
+      "summary": "책상 위 Browser 카드는 일반 웹 사용이 가능한 Gecko의 실제 Browser 표현으로 만든다.",
+      "body": [
+        "• Electron OSR 검증은 shared texture로 화면을 그릴 수 있었지만 팝업·한글 IME·파일 선택기·focus·DevTools를 기대하는 브라우저 동작까지 해결하지 못했다. ADR-007은 Firefox chrome JS 셸과 XUL browser를 선택했다.",
+        "• 권한이 있는 셸은 Canvas UI, 배치와 상태를 다루고 web content는 지정 JSActor와 브라우저 runtime으로 접근한다. Firefox가 담당하지 않는 PTY·트레이·전역 단축키 같은 OS 제어는 helper 경계에서 처리한다. 별도 사용자 mini-app 배치도 독립 실행을 전제로 한다.",
+        "• 전략의 권한 있는 셸 설명은 Agent 호출에 제한 없는 OS나 DOM 권한을 부여하지 않는다. 실제 탭과 자료, 실행 계정 권한을 현재 제어 경계에서 검증한다. 2026-12-26 기준 현행 경로는 Firefox Shell이다."
+      ],
+      "sources": [
+        {
+          "path": "ideas/confirmed/FIREFOX_SHELL_STRATEGY.md",
+          "headings": [
+            "한 줄 요약",
+            "1. Electron 으로 막힌 벽",
+            "2. Agent 삼각 접근의 근본 제약",
+            "층별 담당 원칙"
+          ],
+          "sha256": "1c2e9dc1f6af25dbf7d1e6b94226ce525fd598463f5c40b859709d248a18b37f"
+        }
+      ],
+      "links": [
+        "rule/active-path",
+        "protocol/firefox-target-binding"
+      ]
+    }
+  ]
+}

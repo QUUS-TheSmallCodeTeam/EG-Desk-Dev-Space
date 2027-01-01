@@ -2,6 +2,7 @@
 // 앞쪽 무늬는 본체 `agent-wiki-runtime.mjs`의 TECHNICAL_SECRET_PATTERNS와 같은 뜻이고(본체가 막는 것은 여기서도 막는다),
 // 뒤쪽은 `EGDeskTextSanitizer.sys.mjs`가 가리는 모양 가운데 저장하면 안 되는 것이다.
 import { WikiError } from './schema.mjs'
+import { SPOKEN_SECRET } from './spoken-secret.mjs'
 
 const PATTERNS = Object.freeze([
   ['개인키', /-----BEGIN [A-Z0-9 ]*PRIVATE KEY/],
@@ -25,6 +26,7 @@ const PATTERNS = Object.freeze([
   ['비밀번호', /\bpass(?:word|wd)\s*[:=]\s*\S{8,}/i],
   ['비밀값', /\b[A-Za-z0-9_-]*(?:api[_-]?key|access[_-]?token|refresh[_-]?token|auth[_-]?token|client[_-]?secret|secret[_-]?key)["']?\s*[:=]\s*["']?(?=[^\s"']*[0-9])[A-Za-z0-9._~+/-]{16,}/i],
   ['비밀번호', /(?<![0-9](?:[kKmM]|만|천|백|억)?)(?:비밀번호|패스워드|비번|암호|인증번호|토큰|인증키|인증 키|API키|API 키|api키|api 키|(?:공인|공동|금융)인증서\s*암호)[ \t]{0,4}[:=][ \t]{0,4}\S{4,}/],
+  ['비밀번호', SPOKEN_SECRET],
 ])
 const INVISIBLE = /[\u00ad\u061c\u200b-\u200f\u202a-\u202e\u2060-\u2069\ufeff]/g
 
@@ -48,6 +50,10 @@ export function secretKind(value, depth = 0, seen = new Set()) {
 }
 
 export const containsSecret = value => secretKind(value) !== null
+
+/** 비밀값으로 걸린 대목을 뺀 글. 이 컴퓨터에서 위키 글을 고를 때만 쓰고 저장하거나 내보내지 않는다. */
+export const withoutSecrets = value => PATTERNS.reduce((text, [, pattern]) => text.replace(new RegExp(pattern, `${pattern.flags}g`), ' '),
+  value.normalize('NFC').replace(INVISIBLE, ''))
 
 export function assertNoSecrets(value) {
   const kind = secretKind(value)

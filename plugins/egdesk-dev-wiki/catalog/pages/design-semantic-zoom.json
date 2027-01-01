@@ -1,0 +1,76 @@
+{
+  "version": 1,
+  "about": "개념과 실물 카드를 이어 주는 줌·투어",
+  "pages": [
+    {
+      "id": "protocol/concept-flow-deliverables",
+      "kind": "protocol",
+      "area": "canvas",
+      "rankTier": 4,
+      "docStatus": "Locked",
+      "title": "접힌 개념의 연결선과 펼친 실물 카드의 흐름",
+      "readWhen": "개념 타일 사이 화살표에 무엇을 쓸지, 묶음을 펼쳤을 때 유입과 유출이 어느 카드로 이어질지 고칠 때",
+      "aliases": [
+        "Macro Flow",
+        "Meso Flow",
+        "conceptLinks",
+        "전달물 라벨"
+      ],
+      "summary": "개념 사이의 큰 흐름을 열었을 때도 실제로 무엇이 오가는지 따라갈 수 있게 한다.",
+      "body": [
+        "- 개념이 접혔을 때는 방향 있는 선에 완료·실행 중·막힘과 전달물을 1~3단어로 표시한다. 개념을 열면 입력선은 첫 실물 카드로, 마지막 카드의 결과선은 다음 개념으로 이어진다. 함께 놓인 두 카드만 보고 인과나 전달을 가정하지 않는다.",
+        "- 구현된 개념 간 선은 `conceptLinks`로 저장·복원하고 프레임을 지울 때 고아 링크를 치운다. SVG 선은 `vector-effect: non-scaling-stroke`를 써서 배율이 바뀌어도 두께를 유지한다. 실측한 타일 바깥과 카드 사이 통로를 써서 겹친 카드를 우회한다.",
+        "- 내부 카드 사이의 전 구간을 자동으로 이어 주는 것은 설계 표현이다. 구현 여부는 해당 흐름의 실제 카드와 링크를 확인해 판정한다."
+      ],
+      "sources": [
+        {
+          "path": "apps/firefox-ui-demo/docs/design/EGDESK_SEMANTIC_METAPHOR_ZOOM.md",
+          "headings": [
+            "2.2 흐름(Flow)의 2층 시각화 (핵심 가치)",
+            "5. 기존 EG-Desk 아키텍처와의 연결 지점 (구현 완료 vs 향후 확장)"
+          ],
+          "sha256": "cae9aafeb7988cb4f9e59d00f8e52fcde8acab1f3db430950b1ffa35cbaa7104"
+        }
+      ],
+      "links": [
+        "protocol/semantic-zoom"
+      ]
+    },
+    {
+      "id": "protocol/concept-tour-fold-restore",
+      "kind": "protocol",
+      "area": "canvas",
+      "rankTier": 4,
+      "docStatus": "Locked",
+      "title": "투어가 연 개념 프레임을 끝날 때 되돌린다",
+      "readWhen": "Spatial Brief 투어가 접힌 카드에서 멈추거나, 투어를 닫은 뒤 프레임이 열린 채 남을 때, 프레임 접기와 펼쳐두기를 고칠 때",
+      "aliases": [
+        "beforeSpotlightCard",
+        "onTourEnd",
+        "투어 접힘 복원",
+        "pin open"
+      ],
+      "summary": "투어가 필요에 따라 프레임을 잠시 열고, 종료 때 이전 접힘 상태와 가시성을 복원한다.",
+      "body": [
+        "- 투어가 접힌 개념 안에 있는 실물 카드를 짚을 때는 `beforeSpotlightCard`에서 프레임을 먼저 연다. `onTourEnd`에서 원래 상태로 복원한다. 사용자가 누른 펼쳐두기와 접기의 뜻을 보존하고, 카드를 다른 프레임으로 옮기거나 떼거나 프레임을 삭제할 때는 접힘에 가려졌던 카드 노드를 복원한다.",
+        "- 240px Macro 타일에는 개념 제목 두 줄과 실제 카드 흔적을 쓰고, 서류 폴더 그림을 덧씌우지 않는다. 중복된 펼쳐두기 버튼을 숨긴다. 전환은 150~220ms, 동작 줄이기에서는 즉시 바뀐다. Enter·Space로 열고 닫고, Esc로 위 층으로 나가며 텍스트 대비 4.5:1 이상을 지킨다.",
+        "- 2026-12-12 설계에서 `parentFrameId` 다단계 중첩과 프레임별 `foldState` 프리프는 확장 후보다. 이미 지원되는 보드 스냅샷의 프레임 접힘 저장과 구분한다."
+      ],
+      "sources": [
+        {
+          "path": "apps/firefox-ui-demo/docs/design/EGDESK_SEMANTIC_METAPHOR_ZOOM.md",
+          "headings": [
+            "2.1 3단계 줌/열림 층위 (Level of Detail)",
+            "4. 인터랙션 규칙 (Physical-World UX 계약 정합)",
+            "5. 기존 EG-Desk 아키텍처와의 연결 지점 (구현 완료 vs 향후 확장)"
+          ],
+          "sha256": "93444d3e947ca793a19015755600c90cfb4d917a4964ea1f3bedacea5e57d613"
+        }
+      ],
+      "links": [
+        "protocol/semantic-zoom",
+        "protocol/agent-camera-follow"
+      ]
+    }
+  ]
+}

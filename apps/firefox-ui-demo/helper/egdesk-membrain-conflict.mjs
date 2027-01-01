@@ -1,5 +1,5 @@
 import { choiceQuestion, compactText, decisionThresholds, readChoice, tableOptions } from './egdesk-decision-questions.mjs'
-import { isProhibitedRecord } from './egdesk-ontology-agent-scope.mjs'
+import { isProhibitedRecord, prohibitedValueFactIds } from './egdesk-ontology-agent-scope.mjs'
 import { isPutAwayNode } from './egdesk-memory-expiry.mjs'
 
 // MemBrain's value conflict (round o, lane ONTOCONFLICT; flag EGDESK_MEMBRAIN_CONFLICT, default off; only with EGDESK_MEMBRAIN_AUTO).
@@ -116,6 +116,7 @@ export function priorFacts(graph, aboutId, scope = null, options = {}) {
       if (typeof id === 'string' && id.trim()) blockedIds.add(id.trim())
     }
   }
+  for (const id of prohibitedValueFactIds(graph)) blockedIds.add(id)
   for (const node of Array.isArray(graph.nodes) ? graph.nodes : []) {
     if (node && typeof node === 'object' && isProhibitedRecord(node) && typeof node.id === 'string' && node.id.trim()) blockedIds.add(node.id.trim())
   }

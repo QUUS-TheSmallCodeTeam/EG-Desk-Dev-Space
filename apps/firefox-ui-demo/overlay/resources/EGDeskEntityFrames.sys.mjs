@@ -33,8 +33,8 @@ export const ENTITY_FRAME_COLLAPSED_SIZE = Object.freeze({
 });
 
 export const ENTITY_FRAME_COPY = Object.freeze({
-  promoteButton: '캔버스에 묶기',
-  promoteHint: '이 주제를 캔버스 엔티티 프레임으로 묶어 카드를 함께 정리합니다',
+  promoteButton: '관련 카드 묶기',
+  promoteHint: '이 주제와 관련된 카드를 책상에 한 묶음으로 놓습니다',
   cardCountBadge: (count) => `${nonNegativeInt(count, 0)}개 카드`,
   factCountBadge: (count) => `사실 ${nonNegativeInt(count, 0)}건`,
   collapseLabel: '접기',
@@ -2429,6 +2429,7 @@ export function createEntityFrameController(doc, options = {}) {
 
     const { root, titleEl, cardBadgeEl, factBadgeEl, inspectBtn, pinOpenBtn, collapseBtn, summaryEl, expandHintEl, emptyEl } = entry;
     const displayRect = resolveEntityFrameDisplayRect(frame);
+    const wasCollapsed = root.getAttribute?.('data-collapsed') === 'true';
     const collapsed = frame.collapsed === true;
     const isDropActive = activeDropFrameId === frame.frameId;
     const isPreziActive = activePreziFrameId === frame.frameId;
@@ -2473,6 +2474,16 @@ export function createEntityFrameController(doc, options = {}) {
       } else {
         root.style.width = `${Math.round(displayRect.width)}px`;
         root.style.height = `${Math.round(displayRect.height)}px`;
+      }
+      // Folded, a frame is one thing in the pile and lies as high as the cards inside it. Open, it is the ground under them.
+      if (root.style.zIndex === undefined) root.style.zIndex = '';
+      if (!root.classList?.contains?.('egd-card-dragging-over-chat')) {
+        if (collapsed) {
+          const heights = [root, ...frame.cardIds.map((cid) => doc?.getElementById?.(cid))].map((node) => Number(node?.style?.zIndex) || 0);
+          root.style.zIndex = String(Math.max(0, ...heights) || '');
+        } else if (wasCollapsed) {
+          root.style.zIndex = '';
+        }
       }
     }
 

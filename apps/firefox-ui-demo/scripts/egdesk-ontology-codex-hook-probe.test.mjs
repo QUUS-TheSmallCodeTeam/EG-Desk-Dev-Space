@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import childProcess, { spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { EventEmitter } from 'node:events'
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, copyFileSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { PassThrough } from 'node:stream'
@@ -133,6 +133,60 @@ test('unreviewed wiki locations are inconclusive even alongside a trusted comman
     const elsewhere = inspect(hooks.map(h => ({ ...h, sourcePath: config('/fixture/other') })))
     assert.ok(elsewhere.events.every(e => e.issue === 'other-source'))
     assert.deepEqual(states(elsewhere), ['no', 'unknown', 'unknown'])
+})
+
+test('the fixed installation is checked per project, without inferring trust from activation', t => {
+    const home = realpathSync.native(mkdtempSync(path.join(tmpdir(), 'hook-home-')))
+    const original = process.env.HOME
+    t.after(() => {
+        if (original === undefined) delete process.env.HOME
+        else process.env.HOME = original
+        rmSync(home, { recursive: true, force: true })
+    })
+    process.env.HOME = home
+    const base = path.join(home, '.local/share/egdesk-dev-wiki')
+    const commit = 'a'.repeat(40), id = 'b'.repeat(36)
+    const activation = path.join(base, 'activations', id)
+    const release = path.join(base, 'releases', commit, 'plugins/egdesk-dev-wiki')
+    const launcher = path.join(base, 'bin/egdesk-dev-wiki')
+    for (const dir of [path.dirname(launcher), activation, path.join(release, 'src/install'),
+        path.join(release, 'bin'), path.join(base, 'configured')]) mkdirSync(dir, { recursive: true, mode: 0o700 })
+    writeFileSync(path.join(base, 'node'), '', { mode: 0o700 })
+    writeFileSync(path.join(activation, 'state.json'), JSON.stringify({ commit, previous: null }))
+    symlinkSync('../../releases/' + commit, path.join(activation, 'release'))
+    symlinkSync('activations/' + id, path.join(base, 'current'))
+    for (const file of ['src/install/launcher.sh', 'bin/managed-hook.mjs', 'bin/egdesk-dev-wiki.mjs']) {
+        copyFileSync(new URL('../../../plugins/egdesk-dev-wiki/' + file, import.meta.url), path.join(release, file))
+    }
+    const template = path.join(release, 'src/install/launcher.sh')
+    copyFileSync(template, launcher)
+    chmodSync(launcher, 0o700)
+    const hooks = hooksFor().map(h => ({ ...h, trustStatus: 'modified', command: h.command.replace(wrapper(scope.root), '"' + launcher + '"') }))
+    const unverified = list => {
+        const result = inspect(list)
+        assert.ok(result.events.every(row => row.issue === 'unverified-wiki-root'))
+        checkCounts(result, null, null, null)
+        assertPrivate(result)
+    }
+    unverified(hooks)
+    const key = createHash('sha256').update(scope.mainRoot).digest('hex')
+    writeFileSync(path.join(base, 'configured', key + '.json'), JSON.stringify({ codex: config(scope.mainRoot) }))
+    const result = inspect(hooks)
+    assert.ok(result.events.every(row => row.counts.main === 1 && row.trustStatus === 'modified'))
+    checkCounts(result, 6, 0, 6)
+    assertPrivate(result)
+    unverified(hooks.map(h => ({ ...h, sourcePath: config(scope.root) })))
+    unverified(hooks.map(h => ({ ...h, command: h.command.replace(home, home + '/other') })))
+    writeFileSync(launcher, 'changed')
+    unverified(hooks)
+    rmSync(launcher)
+    symlinkSync(template, launcher)
+    unverified(hooks)
+    rmSync(launcher)
+    copyFileSync(template, launcher)
+    chmodSync(launcher, 0o700)
+    writeFileSync(path.join(release, 'bin/managed-hook.mjs'), 'changed')
+    unverified(hooks)
 })
 
 test('mixed, missing, modified, managed and disabled results cannot imply unanimous approval', () => {

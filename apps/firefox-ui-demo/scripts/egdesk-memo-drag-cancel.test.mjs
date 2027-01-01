@@ -474,7 +474,7 @@ function mountMemoAndObserver({ doc, win, layer, chromeLayerEnabled = true }) {
 
   const fnSpawnMemo = Function(
     ...Object.keys(scope),
-    `let cardSeq = 0;\nlet cardZ = 10;\nlet memoRelink = null;\n${extractSurfaceFunction('spawnMemoCard')}\nreturn spawnMemoCard;`,
+    `let cardSeq = 0;\nlet cardZ = 10;\nlet memoRelink = null;\n${extractSurfaceFunction('bindMemoTextHistory')}\n${extractSurfaceFunction('bindMemoSaveFeedback')}\n${extractSurfaceFunction('spawnMemoCard')}\nreturn spawnMemoCard;`,
   )(...Object.values(scope));
 
   const memoRoot = fnSpawnMemo({

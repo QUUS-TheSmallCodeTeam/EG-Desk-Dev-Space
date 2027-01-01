@@ -4,7 +4,7 @@
 //      기본 :root 에 있는 --egd-* 토큰만 사용, 알약·종료 단추·메뉴·자석 포트 자리 규칙 포함
 //   3. 가짜 DOM 수명 주기: 플래그 끔 음성 대조(속성·<style> 없음), 켬(한 번만 붙음), 다시 끔(흔적 없음)
 //   4. CSS 파일 무변경 확인: 동결 구간과 V9 블록에는 이 플래그 규칙이 없고 주입 경로로만 들어간다
-//   5. 헤드리스 Gecko 계산 스타일 증명(1280x720): 룩 꺼짐 + 플래그 끔은 지금 결함 그대로(종료 단추 화면 밖, 포트가 흐름 속 띠),
+//   5. 헤드리스 Gecko 계산 스타일 증명(1280x720): 룩 꺼짐 + 플래그 끔은 종료 단추가 화면 밖인 지금 결함 그대로이고 포트는 CSS가 감춰 띠가 없음,
 //      룩 꺼짐 + 플래그 켬은 알약이 화면 아래 가운데 안에 있고 포트가 흐름 밖, 룩 켬은 플래그와 무관하게 같은 값
 //   6. 실제 focusStageSyncFrame 본문을 꺼내 돌린 동작 시험: 룩 꺼짐(옛 1배 경로) + 플래그 켬일 때만 알약 자리만큼 카드 아래를 비우고
 //      (단일·2분할, 알약이 숨겨진 채 시작해도 같은 값, 숨김 상태 복원), 플래그 끔·크게 보기·룩 켬(1배·카메라 경로)은 그대로
@@ -179,6 +179,7 @@ test('2. Look-OFF CSS hygiene: scoped to Look OFF + flag attr, token-only, focus
     && r.declarations.some(([p, v]) => p === 'position' && String(v).trim() === 'fixed')), 'menus fixed');
   assert.ok(rules.some((r) => r.selectors.some((s) => s.endsWith(' :is(#egd-focus-split-menu, #egd-focus-switcher-menu)[hidden]'))), 'menus [hidden] rule');
   // desk ports: out of the card flow, edge-anchored, clipped at rest, hidden in focus/fullscreen/side dock
+  assert.equal(decl(' .egd-desk-port', 'display'), 'block', 'the stylesheet hides them where this flag is off');
   assert.equal(decl(' .egd-desk-port', 'position'), 'absolute');
   assert.equal(decl(' .egd-desk-port', 'clip-path'), 'circle(0% at 50% 50%)');
   assert.equal(decl(' .egd-desk-port-left', 'left'), '-7px');
@@ -240,11 +241,12 @@ test('4. CSS file untouched by this flag: no focus-lookoff rule in the styleshee
   // Look ON placement rules this flag mirrors still exist and stay Look-ON scoped
   assert.match(surfaceCss, /:root\.egd-design-virtual #egd-focus-capsule \{\n\s*position: fixed;/);
   assert.match(surfaceCss, /:root\.egd-design-virtual \.egd-desk-port \{\n\s*position: absolute;/);
+  assert.match(surfaceCss, /^:root:not\(\.egd-design-virtual\) \.egd-desk-port \{ display: none; \}$/m);
   // base (Look OFF) exit pill rule unchanged: fixed, left 50%, bottom 14px, translateX(-50%)
   assert.match(surfaceCss, /#egd-focus-view-exit \{\n\s*position: fixed;\n\s*left: 50%;\n\s*bottom: 14px;\n\s*z-index: 99999;\n\s*transform: translateX\(-50%\);/);
 });
 
-test('5. Headless Gecko proof (1280x720): Look OFF flag OFF keeps today\'s defect, flag ON puts the pill on screen and ports out of flow, Look ON identical either way', async (t) => {
+test('5. Headless Gecko proof (1280x720): Look OFF flag OFF keeps the pill off screen and shows no ports, flag ON puts the pill on screen and ports on the edges, Look ON identical either way', async (t) => {
   let gecko;
   try {
     gecko = await launchHeadlessGecko({ prefix: 'focus-lookoff-' });
@@ -352,13 +354,13 @@ test('5. Headless Gecko proof (1280x720): Look OFF flag OFF keeps today\'s defec
   })()`);
   const res = JSON.parse(result);
 
-  // Look OFF + flag OFF: today's defect stays (negative control)
+  // Look OFF + flag OFF: the pill stays where it was (negative control); the ports are hidden by the stylesheet and lie over nothing
   assert.equal(res.offOff.attr, null);
   assert.equal(res.offOff.styleTag, false);
   assert.equal(res.offOff.capsulePosition, 'static', 'capsule has no Look-OFF placement today');
   assert.equal(res.offOff.exitInView, false, `exit pill off screen today: ${JSON.stringify(res.offOff.exit)}`);
-  assert.ok(res.offOff.canvas.band > 0, `ports stack as an in-flow band today (${res.offOff.canvas.band}px)`);
-  assert.ok(res.offOff.canvas.ports.every((p) => p.position === 'static'), 'ports are in flow today');
+  assert.equal(res.offOff.canvas.band, 0, 'four bare buttons made a blank band over the last 64px of a card');
+  assert.ok(res.offOff.canvas.ports.length === 4 && res.offOff.canvas.ports.every((p) => p.display === 'none'), JSON.stringify(res.offOff.canvas.ports));
 
   // Look OFF + flag ON: pill inside the viewport at the bottom center, ports out of flow
   assert.equal(res.offOn.attr, '1');
@@ -371,10 +373,9 @@ test('5. Headless Gecko proof (1280x720): Look OFF flag OFF keeps today\'s defec
   assert.ok(Math.abs(res.offOn.capsule.bottom - (720 - 14)) <= 1, `capsule 14px above the bottom: ${JSON.stringify(res.offOn.capsule)}`);
   assert.ok(res.offOn.exit.right <= res.offOn.capsule.right && res.offOn.exit.left >= res.offOn.capsule.left, 'exit inside the capsule box');
   assert.equal(res.offOn.canvas.band, 0, 'no in-flow port band');
-  assert.ok(res.offOn.canvas.ports.every((p) => p.position === 'absolute' && /circle\(0%/.test(p.clipPath)), JSON.stringify(res.offOn.canvas.ports));
-  assert.ok(res.offOn.canvas.bodyHeight > res.offOff.canvas.bodyHeight, `body no longer pushed (${res.offOff.canvas.bodyHeight} -> ${res.offOn.canvas.bodyHeight})`);
+  assert.ok(res.offOn.canvas.ports.every((p) => p.display !== 'none' && p.position === 'absolute' && /circle\(0%/.test(p.clipPath)), JSON.stringify(res.offOn.canvas.ports));
+  assert.equal(res.offOn.canvas.bodyHeight, res.offOff.canvas.bodyHeight, 'the ports push nothing with the flag, nor without it');
   assert.ok(Math.abs(res.offOn.canvas.bodyBottomToCardBottom - res.offOn.canvas.cardInsetBottom) <= 0.5, `body reaches the card inner bottom (gap ${res.offOn.canvas.bodyBottomToCardBottom}px, card border+padding ${res.offOn.canvas.cardInsetBottom}px)`);
-  assert.ok(res.offOff.canvas.bodyBottomToCardBottom >= res.offOff.canvas.cardInsetBottom + res.offOff.canvas.band - 0.5, 'flag OFF: the band sits between body and card bottom');
   assert.ok(res.offOn.focusPorts.every((p) => p.display === 'none'), 'ports hidden in Focus View like Look ON');
   assert.equal(res.offOn.canvas.capsuleDisplayWhenHidden, 'none', 'capsule [hidden] stays hidden');
 

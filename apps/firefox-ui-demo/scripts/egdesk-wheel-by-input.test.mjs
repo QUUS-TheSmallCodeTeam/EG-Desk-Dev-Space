@@ -452,6 +452,23 @@ test('2c. on: line wheel scroll target chain — the nearest ancestor that can s
   assert.equal(h.calls.pan, 0, 'a line wheel never pans');
 });
 
+test('T13: input-specific routing still pans on a two-finger gesture and scrolls relations with the mouse wheel', () => {
+  const desk = buildDesk({ activeId: 'onto' });
+  const list = scroller('div', ['egd-ontology-graph-node-card-scroll']);
+  const label = new SEl('span');
+  list.append(label);
+  desk.stage.append(list);
+  const h = makeHarness(desk, { wheelPref: 'on' });
+  assert.equal(outcome(h, desk, wheel(label)), 'pan');
+  assert.equal(list.scrollTop, 0);
+  assert.equal(h.routeCanvasWheel(wheel(label, { kind: 'line' })), true);
+  assert.equal(list.scrollTop, 60);
+  assert.equal(h.calls.pan, 1);
+  desk.onto.dataset.egdCardLease = 'agent';
+  assert.equal(h.routeCanvasWheel(wheel(label, { kind: 'line' })), true);
+  assert.equal(list.scrollTop, 60, 'a lease blocks the mouse wheel too');
+});
+
 test('2d. on: an agent-leased Browser card is not scrolled by a person\'s line wheel (hovered or active), and its pixel wheel still pans', () => {
   for (const activeId of ['web', 'chat']) {
     const desk = buildDesk({ activeId, leased: true });

@@ -14,6 +14,9 @@ import * as RailSearchView from '../overlay/resources/EGDeskRailSearchView.sys.m
 import * as FileView from '../overlay/resources/EGDeskFileView.sys.mjs';
 import * as FileCardState from '../overlay/resources/EGDeskFileCardState.sys.mjs';
 import { createFileCardZone } from '../overlay/resources/surface/EGDeskSurfaceFileCard.mjs';
+import { joinedOnDesk } from '../overlay/resources/surface/EGDeskSurfaceDeskLinks.mjs';
+import { directCardRelations } from '../overlay/resources/surface/EGDeskSurfaceMemoLink.mjs';
+import * as TalkRooms from '../overlay/resources/EGDeskTalkRooms.sys.mjs';
 import { createEGDeskFileHttpAdapter, EGDESK_FILE_ENDPOINTS } from '../helper/egdesk-file-http.mjs';
 
 const surfaceSource = readFileSync(new URL('../overlay/JS/eg-desk-surface.uc.js', import.meta.url), 'utf8').replace(/\r\n/g, '\n');
@@ -372,11 +375,14 @@ test('EGDeskSurfaceFileCard: openBoardProjectFileAt with allowPicker:false opens
   t.after(() => { for (const [k, v] of Object.entries(saved)) { if (v === undefined) delete globalThis[k]; else globalThis[k] = v; } });
 
   let seq = 0;
+  let selectionRevision = 0, lookup;
   const zone = createFileCardZone({
     FileCardState, state: { boards: { projections: {} }, codex: {} }, el,
     allocCardSeq: () => ++seq, cloneJson: v => JSON.parse(JSON.stringify(v)), bridgeUrl: () => 'http://127.0.0.1:0',
     chatBindingNonce: () => 'n', chatInputSourceForView: () => null, getCodexThreadById: () => null,
-    getProjectTarget: () => ({ boardId: 'b1', title: '견적 보드' }),
+    getProjectTarget: () => ({ boardId: 'b1', title: '견적 보드', selectionRevision }),
+    ontologyRecordLinks: { humanMapOn: () => true, codeLinksOn: () => true },
+    fileConcepts: (file, current) => { lookup = { file, current }; return []; },
     resolveCanvasCardPlacement: () => ({ x: 0, y: 0, width: 640, height: 500 }),
     spawnDeskWindowShell: opts => {
       const root = el('div', { id: opts.id, class: opts.className });
@@ -415,6 +421,24 @@ test('EGDeskSurfaceFileCard: openBoardProjectFileAt with allowPicker:false opens
   assert.equal(card._fileConnectedRoot?.displayPath, projDir);
   assert.ok(card._fileView.snapshot().fileId);
   assert.equal(opens, 1, 'the older words about a file that did not open go when a file is shown');
+  // The card that has the file open is what an answer, its result card and the row of the conversation point at when they name that file.
+  card.classList = { contains: name => card.className.split(' ').includes(name) };
+  const named = [{ target: { path: mdFile } }], uri = 'https://shop.example/price';
+  const talk = { id: 'room-1', conversationId: 'conv-1', messages: [{ inputReferences: [{ localSource: { sourceRef: { viewId: 'page-1', uri } } }] }, { artifacts: named }] };
+  const plain = (id, kind, extra) => ({ id, isConnected: true, dataset: {}, classList: { contains: name => name === kind }, ...extra });
+  const layer = [card, plain('chat-1', 'egd-chat-card'), plain('result-1', 'egd-result-card', { _resultRecord: { artifacts: named } }), plain('page-1', 'egd-browser-card', { _browserState: { uri } })];
+  const desk = new Function('state', 'getCodexThreadById', 'isCardFullscreen', 'persistentEntityGeometry', 'chatCardRoom', 'TalkRooms', 'chatCardShowing', 'codexThreadWorkScreen', 'document',
+    `${/  const fileOfCard = .*\n/.exec(surfaceSource)[0]}${declaration('deskPhysicsCollectCards')}\n${declaration('talkRoomCards')}\nreturn { deskPhysicsCollectCards, talkRoomCards };`)(
+    { codex: { activeThreadId: 'room-1' } }, () => talk, () => false, () => ({ x: 0, y: 0, width: 300, height: 200 }), () => ({}), TalkRooms, () => null, () => null, { querySelectorAll: () => layer });
+  const joins = id => {
+    const all = desk.deskPhysicsCollectCards({ querySelectorAll: () => layer });
+    return Object.fromEntries(joinedOnDesk(all.find(one => one.id === id), { cards: all, relations: directCardRelations(id, all) }).map(one => [one.id, one.word]));
+  };
+  assert.deepEqual(joins(card.id), { 'chat-1': '가리킨 대화', 'result-1': '가리킨 답변' });
+  assert.deepEqual(joins('chat-1'), { [card.id]: '가리킨 파일', 'page-1': '첨부' }, 'what went with the question is joined after it is sent too');
+  assert.deepEqual(joins('page-1'), { 'chat-1': '첨부한 대화' });
+  assert.deepEqual(joins('result-1'), { [card.id]: '가리킨 파일' });
+  assert.deepEqual(desk.talkRoomCards('room-1').map(one => one.id), [card.id, 'page-1']);
   // Chosen inside the card (list, search): the same. A file that cannot be opened: nothing goes.
   assert.equal(await card._fileView.openFile(card._fileView.snapshot().fileId), true);
   assert.equal(opens, 2);
@@ -431,6 +455,23 @@ test('EGDeskSurfaceFileCard: openBoardProjectFileAt with allowPicker:false opens
   assert.equal(said(), '1행으로 이동했습니다.', 'line 1 asked for by name is still a line');
   for (const line of [0, -1, 1.5, '2']) assert.equal((await zone.openBoardProjectFileAt({ path: mdFile, line }, { allowPicker: false, quiet: true })).status, 'unavailable', `line ${line}`);
 
+  const expectedProject = { boardId: 'b1', projectId: card._fileView.snapshot().projectId, rootId: card._fileView.snapshot().rootId };
+  const findConcepts = card._fileView.element.querySelector('.egdesk-file-find-concepts');
+  assert.equal(findConcepts.hidden, false);
+  assert.equal(lookup, undefined, 'opening a file does not read the memory map');
+  for (const click of findConcepts.listeners.get('click')) await click();
+  assert.deepEqual(lookup.file, { ...expectedProject, relativePath: '견적 비교.md' });
+  assert.equal(lookup.current(), true);
+  selectionRevision++;
+  assert.equal(lookup.current(), false, 'returning to the same board does not revive the old request');
+  const fromMap = { relativePath: '견적 비교.md', line: 2 };
+  for (const key of Object.keys(expectedProject)) {
+    const changed = await zone.openBoardProjectFileAt(fromMap, { expectedProject: { ...expectedProject, [key]: 'other' }, quiet: true });
+    assert.equal(changed.status, 'stale');
+  }
+  assert.equal((await zone.openBoardProjectFileAt(fromMap, { expectedProject, quiet: true })).cardId, opened.cardId);
+  assert.equal(said(), '2행으로 이동했습니다.');
+  assert.equal(pickerCalls, 0);
   // Every opening says when it was asked for (told: how many notices there were by then), not when the file came.
   const during = async open => { told += 1; const before = told, coming = open(); told += 1; const got = await coming; return [askedOf.at(-1) - before, got]; };
   opens = 0;
@@ -455,8 +496,22 @@ test('EGDeskSurfaceFileCard: openBoardProjectFileAt with allowPicker:false opens
   for (const kept of [record, { ...record, draftId: null }, { ...record, project: { projectId: project.projectId, boardId: 'b1' } }]) {
     const back = zone.spawnFileCard({ openMode: 'new', restore: true, record: kept });
     assert.equal(await back._fileReady, true); assert.equal(back.dataset.restored, 'true'); assert.ok(back._fileView.snapshot().fileId);
+    // Opened again it is still what the answer points at. The folder says where it is; the saved card does not.
+    assert.equal(back._fileView.openFilePath(), mdFile);
+    assert.doesNotMatch(JSON.stringify(back._fileRecord), /docs|proj\//);
   }
   assert.equal(opens, 0);
+
+  // Another file in the same card, one that is only looked at: the card is no longer what the answer pointed at.
+  assert.equal(joins('chat-1')[card.id], '가리킨 파일');
+  const drawing = path.join(projDir, '도면.dwg');
+  await fs.writeFile(drawing, Buffer.from([0, 1, 2, 0]));
+  assert.equal(await card._fileView.openAt({ path: '도면.dwg' }), true);
+  assert.equal(card._fileView.openFilePath(), drawing);
+  assert.equal(joins('chat-1')[card.id], undefined);
+  const again = zone.spawnFileCard({ openMode: 'new', restore: true, record: FileCardState.fileCardRecord({ rootId: project.rootId, directoryId: project.directoryId, name: 'proj' }, card._fileView.snapshot()) });
+  assert.equal(await again._fileReady, true);
+  assert.equal(again._fileView.openFilePath(), drawing, 'also a file without a working copy');
 });
 
 test('the words about a file that did not open leave the desk once another file is shown (chat chip, the chip pressed again, top search)', async () => {
@@ -552,7 +607,7 @@ test('the words about a file that did not open stay when a file asked for before
   own.clearFileOpenNotice(own.fileOpenAsked()); assert.equal(doc.shown, null);
   own.boardNotice(outside); own.clearFileOpenNotice(); assert.equal(doc.shown, null, 'a card brought forward at the press itself');
   own.boardNotice('첨부할 작업사본을 먼저 열어 주세요.'); own.clearFileOpenNotice(own.fileOpenAsked()); assert.ok(doc.shown);
-  assert.match(surfaceSource, /\n      el,\n      fileOpenAsked,\n      focusCanvasCard,\n/);
+  assert.match(surfaceSource, /\n      el,\n      fileConcepts,\n      fileOpenAsked,\n      focusCanvasCard,\n/);
 });
 
 test('path normalization (4a/4b/4c): resolves .. traversal, aligns macOS /tmp and /var to /private root, and supports Windows drive paths case-insensitively', async t => {
@@ -1019,4 +1074,18 @@ test('top search stale folder cancellation stays quiet and file error reason loo
   api.executeRailSearchResult(rows[2]);
   await settle();
   assert.deepEqual(notices, ['파일을 열지 못했습니다 · 견적오류.md']);
+});
+
+test('a Chat card that shows its list is joined to nothing of the conversation it was opened over', () => {
+  const file = '/work/가온 견적.md', talk = { id: 'room-1', conversationId: 'conv-1', inputSources: [{ sourceRef: { viewId: 'page-1' } }], messages: [{ artifacts: [{ target: { path: file } }] }] };
+  const plain = (id, kind, extra) => ({ id, isConnected: true, dataset: {}, classList: { contains: name => name === kind }, ...extra });
+  const layer = [plain('chat-1', 'egd-chat-card', { _chatRoom: {} }), plain('file-1', 'egd-file-card', { _fileView: { openFilePath: () => file } }), plain('page-1', 'egd-browser-card')];
+  const joins = view => {
+    const collect = new Function('state', 'getCodexThreadById', 'isCardFullscreen', 'persistentEntityGeometry', 'chatCardRoom', 'TalkRooms', `${declaration('deskPhysicsCollectCards')}\nreturn deskPhysicsCollectCards;`)(
+      { codex: {} }, (_, id) => (id === talk.id ? talk : null), () => false, () => ({ x: 0, y: 0, width: 300, height: 200 }), () => ({ id: talk.id, view }), { sentCards: () => [] });
+    const all = collect({ querySelectorAll: () => layer });
+    return all.map(one => [one.id, directCardRelations(one.id, all).map(link => link.toId).sort()]);
+  };
+  assert.deepEqual(joins('conversation'), [['chat-1', ['file-1', 'page-1']], ['file-1', ['chat-1']], ['page-1', ['chat-1']]]);
+  assert.deepEqual(joins('list'), [['chat-1', []], ['file-1', []], ['page-1', []]], 'the row of that conversation shows them, and the rows of the others do not');
 });

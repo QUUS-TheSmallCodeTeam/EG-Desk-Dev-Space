@@ -1,0 +1,110 @@
+{
+  "version": 2,
+  "about": "시각 판정의 증거와 공용 카드의 조작 권한",
+  "pages": [
+    {
+      "id": "rule/visual-audit-readout",
+      "kind": "rule",
+      "area": "qa",
+      "rankTier": 4,
+      "docStatus": "Locked",
+      "title": "화면을 찍은 그림이나 영상으로 검수할 때 통과 전에 적을 네 가지",
+      "readWhen": "작업자가 실제 Firefox를 찍은 그림(PNG)이나 영상으로 화면을 검수할 때, 검수자가 스크린샷 한 장이나 통과 한 줄만 주거나 탈출 경로와 움직임을 실제로 확인하려 할 때",
+      "aliases": [
+        "egdesk.pov-auditor-packet/1",
+        "requiredReadoutBeforeVerdict",
+        "Non-Evidence",
+        "boxVarianceUnderTickPx"
+      ],
+      "summary": "실제 입력 전후 화면과 네 관측 항목을 먼저 갖춰야 통과 판정이 증거가 된다.",
+      "body": [
+        "- `egdesk.pov-auditor-packet/1`에 검수자의 역할과 현재 단계까지 본 일, 현재 영상·키프레임·키 입력 표시, 뷰포트·겹침 면적·탈출 단계·틱별 위치 분산을 넣는다. 코드, diff, 고쳤다는 말, 다음 단계는 패킷에서 걸러 낸다.",
+        "- 판정 전 네 가지를 적는다. 주변 물체 수와 중복, 처음 3초의 위계와 가림, 입력 전후의 실제 변화와 탈출, 사람이 가장 세게 막힌 지점이다. 항목이 비거나 한 줄 PASS만 오면 무효로 친다.",
+        "- 실제 입력 후 마운트, 빈 화면 여부, 상태 변화, 탈출을 확인하고 복원은 생성·저장·완전 종료·기동·일치의 왕복으로 본다. 흔들림이나 드래그는 프레임 사이 변화를 기록한다."
+      ],
+      "sources": [
+        {
+          "path": "apps/firefox-ui-demo/docs/design/EGDESK_POV_TIMESERIAL_HARNESS.md",
+          "headings": [
+            "3. 7대 컴퓨팅 하네스 프리미티브 (Prompt가 아닌 결정론적 구조)",
+            "4. Blind Visual Auditor 표준 입력 패킷 계약 (Context Firewall Schema)"
+          ],
+          "sha256": "e610462c88d490f019926a2b72b6e088c4380eecc6b8a76715879b52c7eef02c"
+        }
+      ],
+      "links": [
+        "protocol/live-qa"
+      ]
+    },
+    {
+      "id": "protocol/same-card-user-yield",
+      "kind": "protocol",
+      "area": "canvas",
+      "rankTier": 4,
+      "docStatus": "Locked",
+      "title": "사람이 같은 카드에 손대면 Agent 쓰기를 일시정지한다",
+      "readWhen": "브라우저 Agent가 보는 중에 사람이 같은 카드에서 타이핑하거나, 옆 카드만 눌렀는데 현재 조작도 멈추는 문제를 고칠 때",
+      "aliases": [
+        "sameCardYield",
+        "canAgentWriteCard",
+        "onHumanCardInteraction",
+        "Same-Card Write Mutex"
+      ],
+      "summary": "사람이 개입한 바로 그 카드의 Agent 쓰기만 양보하고 다른 카드의 배경 일은 이어간다.",
+      "body": [
+        "- Agent가 조작 중인 같은 카드에 사람이 클릭하거나 타이핑하면 그 카드의 Agent 쓰기를 즉시 일시정지한다. 옆 카드를 누른 동안에는 배경 실행을 이어간다. 따라보기 해제와 카드 쓰기 양보는 각각 다른 상태로 처리한다.",
+        "- `beginAgentCardWork`와 `canAgentWriteCard`로 쓰기 범위를 확인하고 사람 개입은 `onHumanCardInteraction`에 전달한다. 역할이 다른 Agent의 화면을 빼앗거나 카메라를 자동으로 이동하지 않는다.",
+        "- 도구를 기다리는 동안에도 파일 도착, 페이지 열림, 명령 종료, 카드 닫힘은 실제 세계 이벤트로 다룬다. 내부 추론 신호와 제어 토큰은 사람 대화 이력에 내보내지 않는다."
+      ],
+      "sources": [
+        {
+          "path": "apps/firefox-ui-demo/docs/design/EGDESK_POV_TIMESERIAL_HARNESS.md",
+          "headings": [
+            "EG-Desk POV & Time-Serial World-Simulation Harness (시점 · 시계열 컴퓨팅 하네스 설계)",
+            "3. 7대 컴퓨팅 하네스 프리미티브 (Prompt가 아닌 결정론적 구조)"
+          ],
+          "sha256": "60e68409dabe39e0a54bae0eb7fcff1e5d09675feaf57be7d8f384fcf3d4fd31"
+        }
+      ],
+      "links": [
+        "protocol/agent-camera-follow",
+        "rule/desk-experience"
+      ]
+    },
+    {
+      "id": "rule/live-observation-epoch",
+      "kind": "rule",
+      "area": "ontology",
+      "rankTier": 4,
+      "docStatus": "Locked",
+      "title": "방금 본 실행 상태와 오래된 기억이 부딪힐 때",
+      "readWhen": "새로 연 탭이나 배포 상태가 턴 시작 때와 달라졌거나, 권한이 바뀐 직후 예전 기억이 현재 관측을 덮을 때",
+      "aliases": [
+        "stateEpoch",
+        "epoch-behind",
+        "Live-Overrides-Memory",
+        "observedEpoch"
+      ],
+      "summary": "도구와 모델이 다시 판단하는 순간 현재 실행 상태를 관측해 오래된 기억과 구별한다.",
+      "body": [
+        "- 턴 시작 때 읽어 둔 탭·Git·배포·파일 정보를 이후 상태로 간주하지 않는다. 도구·모델 틱 직전에 실행 상태를 다시 구성하고, 관측에는 언제 어디를 보았는지를 붙인다. 실제로 초기화한 상태와 단순히 시간이 지난 상태도 구별한다.",
+        "- 위키 런타임의 단조 `stateEpoch`는 쓰기와 ACL 변경에서 올라가고 디스크에 남는다. `/v1/agent-wiki/epoch`와 항목의 `entryEpoch`를 비교해 `live-current`와 `epoch-behind`를 구별한다.",
+        "- 오래된 기억은 출처와 함께 남기되 최신 실측을 덮지 않는다. 화면의 현재 표시, 자료가 저장된 상태, 권한이 현재 허용하는지는 각각 해당 소비자 기준으로 확인한다."
+      ],
+      "sources": [
+        {
+          "path": "apps/firefox-ui-demo/docs/design/EGDESK_POV_TIMESERIAL_HARNESS.md",
+          "headings": [
+            "EG-Desk POV & Time-Serial World-Simulation Harness (시점 · 시계열 컴퓨팅 하네스 설계)",
+            "3. 7대 컴퓨팅 하네스 프리미티브 (Prompt가 아닌 결정론적 구조)"
+          ],
+          "sha256": "60e68409dabe39e0a54bae0eb7fcff1e5d09675feaf57be7d8f384fcf3d4fd31"
+        }
+      ],
+      "links": [
+        "protocol/situated-pov",
+        "concept/ontology"
+      ]
+    }
+  ]
+}

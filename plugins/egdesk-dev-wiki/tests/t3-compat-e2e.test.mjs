@@ -7,7 +7,7 @@ import http from 'node:http'
 import path from 'node:path'
 import { execFileSync, spawnSync } from 'node:child_process'
 import { loadCatalog } from '../src/indexer.mjs'
-import { APP_DIR, HELPER_DIR, PLUGIN_ROOT, REPO_ROOT, fakeSecrets, bytesContain, fixtureRepo, git, installed, mcpClient } from './helpers.mjs'
+import { APP_DIR, HELPER_DIR, PLUGIN_ROOT, REPO_ROOT, fakeSecrets, bytesContain, fixtureRepo, git, installed, mcpClient, withoutBridge } from './helpers.mjs'
 
 const CSS = `${APP_DIR}/overlay/CSS/eg-desk-surface.uc.css`
 const readJson = (...parts) => JSON.parse(fs.readFileSync(path.join(...parts), 'utf8'))
@@ -96,7 +96,8 @@ test('한 세션이 끝까지 흐른다: Claude가 읽고 기록한 바로잡음
   const { createAgentWikiRuntime } = await import(path.join(HELPER_DIR, 'agent-wiki-runtime.mjs'))
   const runtime = createAgentWikiRuntime({ dataDir: env.EGDESK_DATA_DIR })
   try {
-    assert.match(JSON.stringify(runtime.listIndex({ agentId: 'egdesk-dev-wiki' })), new RegExp(saved.data.id))
+    const listed = runtime.listIndex({ agentId: 'egdesk-dev-wiki', query: saved.data.id })
+    assert.ok(listed.items.some(item => item.id === saved.data.id))
     assert.match(JSON.stringify(runtime.getStore('egdesk-dev-wiki').getPage(saved.data.id)), /동결 끝 줄이 바뀐다/)
     assert.equal((runtime.storeAgentIds?.() ?? []).some(id => id.includes('t3-index')), false, '보조 파일은 에이전트가 아니다')
   } finally { runtime.close?.() }
@@ -139,9 +140,19 @@ test('저장소 밖에 설치된 플러그인은 PATH의 Node가 맞지 않으�
 test('t3-mcp-config는 worktree에서 불러도 지워지지 않을 본 저장소의 래퍼를 가리키고, 읽기 전용으로도 낼 수 있다', () => {
   const { env, root, plugin, addWorktree } = installed()
   const tree = addWorktree('작업 나무')
-  const run = (wrapper, ...args) => JSON.parse(execFileSync(wrapper, ['t3-mcp-config', ...args], { cwd: tree, env, encoding: 'utf8' }))
+  const run = (wrapper, ...args) => JSON.parse(execFileSync(wrapper, ['t3-mcp-config', ...args], { cwd: tree, env: withoutBridge(env), encoding: 'utf8' }))
   const fromTree = run(path.join(tree, 'plugins/egdesk-dev-wiki/bin/egdesk-dev-wiki'))
   assert.deepEqual([fromTree.name, fromTree.server.command, fromTree.server.args], ['egdesk-dev-wiki', path.join(plugin, 'bin/egdesk-dev-wiki'), ['mcp']])
+  const local = path.join(tree, 'plugins/egdesk-dev-wiki/bin/egdesk-dev-wiki')
+  const entries = JSON.parse(execFileSync(local, ['t3-mcp-config', '--this-checkout', '--with-desk', '--with-ontology'], {
+    cwd: root, encoding: 'utf8', env: { ...withoutBridge(env), EGDESK_BRIDGE_PORT: '41238',
+      EGDESK_DEV_WIKI_ONTOLOGY_DIR: tree, EGDESK_DEV_WIKI_ONTOLOGY_PROFILE: 'f'.repeat(64) },
+  }))
+  assert.deepEqual(entries.map(e => e.server.command), [local, local])
+  assert.deepEqual(entries.map(e => e.server.env.EGDESK_BRIDGE_URL), Array(2).fill('http://127.0.0.1:41238'))
+  assert.equal(entries[0].server.env.EGDESK_DEV_WIKI_ONTOLOGY_DIR, tree)
+  assert.equal(entries[0].server.env.EGDESK_DEV_WIKI_ONTOLOGY_PROFILE, 'f'.repeat(64))
+  assert.equal(entries[1].server.env.EGDESK_DEV_WIKI_ONTOLOGY_PROFILE, undefined)
   assert.deepEqual(fromTree.server.env, { EGDESK_NODE: process.execPath })
   assert.equal(run(path.join(root, 'plugins/egdesk-dev-wiki/bin/egdesk-dev-wiki'), '--readonly').server.env.EGDESK_DEV_WIKI_READONLY, 'on')
 })
@@ -149,7 +160,7 @@ test('t3-mcp-config는 worktree에서 불러도 지워지지 않을 본 저장�
 test('t3-mcp-config --with-desk는 위키와 책상 MCP를 등록할 두 벌로 내고, 브리지 주소가 정해져 있으면 둘에 똑같이 적는다', () => {
   const { env, root, plugin } = installed()
   const wrapper = path.join(plugin, 'bin/egdesk-dev-wiki')
-  const run = (extra, ...args) => spawnSync(wrapper, ['t3-mcp-config', ...args], { cwd: root, env: { ...env, ...extra }, encoding: 'utf8' })
+  const run = (extra, ...args) => spawnSync(wrapper, ['t3-mcp-config', ...args], { cwd: root, env: { ...withoutBridge(env), ...extra }, encoding: 'utf8' })
   const both = JSON.parse(run({}, '--with-desk', '--readonly').stdout)
   assert.deepEqual(both, [
     { name: 'egdesk-dev-wiki', server: { command: wrapper, args: ['mcp'], env: { EGDESK_NODE: process.execPath, EGDESK_DEV_WIKI_READONLY: 'on' } } },
@@ -205,8 +216,9 @@ test('codex-config follows a verified link, but a copied worktree keeps its own 
     const out = execFileSync(wrapper(cwd), ['codex-config'], { cwd, env, encoding: 'utf8' })
     return JSON.parse(out.slice(out.indexOf('\n{') + 1)).hooks.SessionStart[0].hooks[0].command
   }
-  assert.equal(command(tree), '"' + path.join(plugin, 'bin/egdesk-dev-wiki') + '" hook SessionStart')
-  assert.equal(command(copy), '"' + wrapper(copy) + '" hook SessionStart')
+  const prefix = '/usr/bin/env EGDESK_DEV_WIKI_CODEX_CONTEXT=expanded '
+  assert.equal(command(tree), prefix + '"' + path.join(plugin, 'bin/egdesk-dev-wiki') + '" hook SessionStart')
+  assert.equal(command(copy), prefix + '"' + wrapper(copy) + '" hook SessionStart')
 })
 
 test('codex-config는 본 저장소의 설정 위치와 승인 절차를 안내하고 절대 경로 명령은 직접 호출할 수 있다', () => {

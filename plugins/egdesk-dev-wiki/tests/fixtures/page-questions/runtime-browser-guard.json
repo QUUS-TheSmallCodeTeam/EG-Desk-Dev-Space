@@ -1,0 +1,14 @@
+[
+  {
+    "query": "브라우저 카드 조작을 허용했는데 계정을 바꾸면 그대로 다음 턴에도 쓸 수 있어?",
+    "page": "protocol/browser-grant-continuity"
+  },
+  {
+    "query": "클릭 요청이 시간이 지나서 끝났는데 같은 버튼 바로 한 번 더 눌러도 돼?",
+    "page": "protocol/browser-unknown-action-outcome"
+  },
+  {
+    "query": "관찰 권한을 준 브라우저 화면에서 스크린샷을 가져오면 로그인 칸은 어떻게 가려?",
+    "page": "protocol/browser-masked-screenshot"
+  }
+]

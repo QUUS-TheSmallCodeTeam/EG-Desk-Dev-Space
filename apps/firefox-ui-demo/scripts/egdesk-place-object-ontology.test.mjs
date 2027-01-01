@@ -184,7 +184,7 @@ function createRuntime({ virtualOn = true, activeEntityId = null, source = jsSrc
   const cardMember = makeNode('div', { id: 'card-member', class: 'egd-canvas-card egd-desk-window egd-file-card', data: { projectionId: 'proj-a', boardId: 'board-a', deskWindowKind: 'file' } },
     makeNode('div', { class: 'egd-card-header' }));
   cardMember._deskWindowShell = { slots: { header: cardMember.children[0] } };
-  cardMember._fileRecord = { path: '/docs/report-q4.pdf' };
+  cardMember._fileView = { openFilePath: () => '/docs/report-q4.pdf' };
 
   const cardUnaffiliatedOverA = makeNode('div', { id: 'card-free-over-a', class: 'egd-canvas-card egd-desk-window egd-browser-card', data: { deskWindowKind: 'browser' } },
     makeNode('div', { class: 'egd-card-header' }));
@@ -194,7 +194,7 @@ function createRuntime({ virtualOn = true, activeEntityId = null, source = jsSrc
   const cardInB = makeNode('div', { id: 'card-in-b', class: 'egd-canvas-card egd-desk-window egd-file-card', data: { projectionId: 'proj-b', boardId: 'board-b', deskWindowKind: 'file' } },
     makeNode('div', { class: 'egd-card-header' }));
   cardInB._deskWindowShell = { slots: { header: cardInB.children[0] } };
-  cardInB._fileRecord = { path: '/docs/report-q4.pdf' };
+  cardInB._fileView = { openFilePath: () => '/docs/report-q4.pdf' };
 
   layer.appendChild(cardMember);
   layer.appendChild(cardUnaffiliatedOverA);

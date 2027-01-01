@@ -288,20 +288,25 @@ test('memo UI: only the memo title stays in the common bar; target and fixed act
       window: { addEventListener() {}, removeEventListener() {} },
       syncMemoCardFrame() {}, renderMemoCard() {}, syncMemoCardPosition() {}, state: {},
     };
-    const spawn = Function(...Object.keys(scope), `let cardSeq = 0;\n${memoSurfaceFunction('spawnMemoCard')}\nreturn spawnMemoCard;`)(...Object.values(scope));
+    const spawn = Function(...Object.keys(scope), `let cardSeq = 0;\n${memoSurfaceFunction('bindMemoTextHistory')}\n${memoSurfaceFunction('bindMemoSaveFeedback')}\n${memoSurfaceFunction('spawnMemoCard')}\nreturn spawnMemoCard;`)(...Object.values(scope));
     const record = Memo.normalizeMemoRecord({ id: 'layout-memo', anchor: { kind: 'canvas', x: 20, y: 30 }, expanded, resolved });
     const root = spawn({ record, restore: true });
     assert.equal(shellOptions.toolbar, true, 'the existing shell provides the memo-only second row');
     assert.deepEqual(shell.slots.identity.children.map(n => n.class), ['egd-memo-title']);
     assert.equal(shell.slots.actions.parentNode, shell.slots.toolbar, 'actions leave the common title/Board row');
+    const body = shell.slots.content.children[0];
+    assert.equal(body.children[0].class, 'egd-memo-text');
+    assert.deepEqual(body.children[1].children.map(node => node.dataset.testid), ['memo-text-undo', 'memo-resolve', 'memo-save-notice'], 'done is about the writing: its box stands under it');
+    assert.equal(body.children[2].class, 'egd-memo-missing');
+    assert.equal(root._memoMissing.remove.children[0].textContent, '메모 삭제');
     assert.equal(shell.slots.toolbar.children[0].dataset.testid, 'memo-anchor');
     assert.equal(shell.slots.toolbar.classList.has('egd-memo-targetbar'), true);
     assert.deepEqual([root._memoRecord.expanded, root._memoRecord.resolved], [expanded, resolved]);
     assert.deepEqual([shellOptions.style.width, shellOptions.style.height], expanded ? ['320px', '280px'] : ['240px', '160px']);
     const event = { stopPropagation() {} };
-    shell.slots.actions.children[0].onclick(event);
+    body.children[1].children[1].onclick(event);
     assert.equal(root._memoRecord.resolved, !resolved, 'resolve/reopen retains its existing record transition');
-    shell.slots.actions.children[1].onclick(event);
+    shell.slots.actions.children[0].onclick(event);
     assert.equal(root._memoRecord.expanded, !expanded, 'expand/fold retains its existing record transition');
   }
 });
@@ -322,16 +327,21 @@ test('memo badge: exact target View display text is local-only; Agent label and 
   const nodes = new Map([['target-a', card], ['decoy-b', decoy]]);
   const badge = {};
   const memo = Memo.createMemoRecord({ id: 'badge-memo', text: '합성 메모 본문', point: { x: 50, y: 60 }, cards: [{ id: 'target-a', rect }] });
-  const root = { _memoRecord: memo, isConnected: true, dataset: {}, style: {}, querySelector: () => badge };
+  const links = {};
+  const root = { _memoRecord: memo, isConnected: true, dataset: {}, style: {}, querySelector: selector =>
+    selector === '.egd-memo-anchor' ? badge : selector === '.egd-memo-links' ? links : null };
   const scope = { document: { getElementById: id => nodes.get(id) }, memoAnchorCandidates: () => [{ id: 'target-a', rect }], MemoState: Memo, state: {} };
   const api = Function(...Object.keys(scope), `${memoSurfaceFunction('cardLabelForViewportRail')}\n${memoSurfaceFunction('memoTargetLabel')}\n${memoSurfaceFunction('syncMemoCardPosition')}\nreturn { syncMemoCardPosition, memoTargetLabel };`)(...Object.values(scope));
   const agentBefore = Memo.memoAskDraft(memo, { agentId: 'rio', target: api.memoTargetLabel(memo) });
   api.syncMemoCardPosition(root);
   assert.equal(badge.textContent, `📎 ${title.textContent}`);
-  assert.equal(badge.title, `${title.textContent} 위에 붙은 메모 · 카드가 움직이면 따라갑니다`);
+  assert.equal(badge.title, `${title.textContent} 위치로 이동 · 카드가 움직이면 따라갑니다`);
+  assert.equal(links.textContent, '떼기…');
+  assert.ok(links.title.startsWith(title.textContent));
   title.textContent = '원본 A — 바뀐 표시 제목';
   api.syncMemoCardPosition(root);
   assert.equal(badge.textContent, `📎 ${title.textContent}`, 'read the current display, not a cached/source title');
+  assert.ok(links.title.startsWith(title.textContent));
   title.textContent = '   ';
   api.syncMemoCardPosition(root);
   assert.equal(badge.textContent, '📎 브라우저', 'no display title falls back to the View type, not private metadata');

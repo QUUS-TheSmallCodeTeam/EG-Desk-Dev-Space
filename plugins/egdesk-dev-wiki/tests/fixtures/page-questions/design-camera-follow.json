@@ -1,0 +1,10 @@
+[
+  {
+    "query": "일하는 도중에 말풍선을 눌러서 보기 시작하면 다음 카드까지 기다려야 돼?",
+    "page": "protocol/camera-follow-run-isolation"
+  },
+  {
+    "query": "가까운 두 카드 사이를 볼 때도 카메라를 멀리 빼고 들어가야 해?",
+    "page": "protocol/camera-hierarchy-arc"
+  }
+]

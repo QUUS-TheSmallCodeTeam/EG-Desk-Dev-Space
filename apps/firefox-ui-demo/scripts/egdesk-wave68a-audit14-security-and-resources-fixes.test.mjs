@@ -1419,4 +1419,22 @@ test('W68A-10 [P2-8a]: buildOntologyHumanModel includes extractVpcViewMeta (cand
   assert.equal(hPartsEntry.parts[0].candidateOnly, true, 'human model world part must expose candidateOnly');
   assert.equal(hPartsEntry.parts[0].recordKind, 'vpc_candidate_observation', 'human model world part must expose recordKind');
   assert.equal(humanNoSnap.itemsByKey.get(hPartsEntry.parts[0].itemKey).candidateOnly, true);
+
+  // (c) 후보 표시만 자리로 옮긴다. 개념을 말한 글은 그 자리의 근거가 아니다.
+  const partWith = (membrainLog) => OntologyMapV2.buildOntologyHumanModel({ ...graph, membrainLog }, { subjectId: 'subj-with-snap' })
+    .focusedTopic.slices.find((s) => s.slice === 'present').entries.find((e) => e.kind === 'snapshot').parts[0];
+  const created = { ...graph.membrainLog[0], provenance: { ...vpcMetaProv, messageSnippet: 'GPU를 달자는 말', conversationId: 'conv-1' } };
+  const marked = partWith([created]);
+  assert.equal(marked.candidateOnly, true);
+  assert.equal(marked.provenance.isSeed, false, 'a candidate must not read as built-in knowledge');
+  assert.doesNotMatch(JSON.stringify(marked.provenance), /GPU를 달자는 말|conv-1/);
+  // 이미 있던 개념에 붙은 후보 사실, 되돌린 기록, 뒤이은 확인 기록, 자리를 직접 적은 기록은 후보로 만들지 않는다
+  const verified = { changeId: 'chg-verified', kind: 'fact_note', aboutConceptId: 'part-gpu', provenance: { ...vpcMetaProv, candidateOnly: false }, added: [] };
+  const placed = { changeId: 'chg-placed', kind: 'person_edit', provenance: { roomName: '장비실' }, added: [{ collection: 'occurrences', key: 'ref-gpu' }] };
+  for (const [name, log] of Object.entries({
+    aboutOnly: [{ ...created, added: [{ collection: 'nodes', key: 'fact-other' }] }],
+    reverted: [{ ...created, revertedAt: '2026-12-18T10:00:00.000Z' }],
+    verified: [created, verified],
+    placed: [created, placed],
+  })) assert.equal(partWith(log).candidateOnly, undefined, name);
 });

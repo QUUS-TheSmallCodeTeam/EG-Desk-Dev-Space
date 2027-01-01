@@ -189,6 +189,42 @@ test('5: the merge button does not add an older version of a memo that is here n
   assert.equal(Recovery.missingDeskRecoveryViews(moved, now.cards.map(card => card.id)).cards.length, 0);
 });
 
+test('5: a card an Agent laid is the same card when only what is kept about that differs', () => {
+  const mark = (more = {}) => ({ by: 'Claude', at: 1, place: ['p'], words: ['w'], ...more }), laid = (view, agentMark) => ({ ...view, ...(agentMark ? { agentMark } : {}) });
+  const added = (then, now) => Recovery.missingDeskRecoveryViews(Recovery.prepareDeskRecoveryMerge(deskOf(then), deskOf(now)), now.map(card => card.id)).cards.map(card => card.type);
+  const page = browser('https://a', '단가표');
+  for (const card of [chart, page]) {
+    assert.deepEqual(added([laid(card, mark())], [card]), [], 'the window was closed and opened since');
+    assert.deepEqual(added([laid(card, mark())], [laid(card, mark({ lines: ['line'] }))]), [], 'a line was drawn to it since');
+  }
+  assert.deepEqual(added([laid(chart, mark())], [{ ...chart, runtimeState: { title: '다른 차트', items: [] } }]), ['widget'], 'another chart behind the same id is still kept');
+  const file = more => ({ id: 'egd-file-card-7', type: 'file', geometry: { ...chart.geometry }, runtimeState: { version: 1, root: { rootId: 'r', directoryId: 'd', name: '견적 비교' }, fileId: 'f', ...more } });
+  assert.deepEqual(added([file()], [file({ name: '가온 견적.md' })]), [], 'the name of its file was not kept yet');
+
+  // Two windows: the Agent's note about its card is no edit of the person, so both windows' work goes into one card.
+  const p = profile(deskOf([laid(chart, mark())])), a = p.open(), b = p.open();
+  a.d.cards[0].agentMark = mark({ lines: ['a'] }); a.d.cards[0].runtimeState.title = '연 차트'; a.save();
+  b.d.cards[0].agentMark = mark({ lines: ['b'] }); b.d.cards[0].geometry.x = 300; b.save();
+  assert.deepEqual([texts(p.read()), p.read().cards[0].geometry.x, b.notices.length], [['연 차트'], 300, 0]);
+
+  // Nor is what is kept about the lines and frames it drew: a name the person gave in one window takes that away there.
+  const frame = { frameId: 'f', subjectId: 's', label: '견적', cardIds: ['chart'], bounds: { x: 0, y: 0, width: 9, height: 9 } };
+  const q = profile(deskOf([chart, page], { canvasConnectors: { version: 1, connectors: [{ ...line('l', 'chart', page.id), agentMark: { run: 'aaaa1111' } }] }, entityFrames: { version: 1, frames: [{ ...frame, agentMark: { run: 'aaaa1111', from: [] } }] } }));
+  const one = q.open(), two = q.open(), rows = desk => [desk.canvasConnectors.connectors[0], desk.entityFrames.frames[0]];
+  for (const row of rows(one.d)) { row.label = '사람이 지은 이름'; delete row.agentMark; }
+  one.save();
+  for (const row of rows(two.d)) row.agentMark = { run: 'bbbb2222' };
+  two.d.cards[0].geometry.x = 300; two.save();
+  assert.deepEqual([rows(q.read()).map(row => row.label), q.read().cards[0].geometry.x, two.notices.length], [['사람이 지은 이름', '사람이 지은 이름'], 300, 0]);
+
+  // Nor about a drawing it made: the words the person wrote on it in one window stay the person's.
+  const drawn = { id: 'egd-shape-9', type: 'highlight', geometry: { x: 10, y: 10, width: 90, height: 60, zIndex: 0 }, sourceRef: null, runtimeState: { text: '확인' }, agentMark: { run: 'aaaa1111' } };
+  const r = profile(deskOf([chart], { shapes: [drawn] })), here = r.open(), there = r.open();
+  Object.assign(here.d.shapes[0], { runtimeState: { text: '금요일까지' }, agentMark: { run: 'aaaa1111', changed: true } }); here.save();
+  there.d.cards[0].geometry.x = 300; there.save();
+  assert.deepEqual([r.read().shapes.map(shape => [shape.runtimeState.text, shape.agentMark.changed]), r.read().cards[0].geometry.x, there.notices.length], [[['금요일까지', true]], 300, 0]);
+});
+
 test('5: one memo changed differently in two windows stays twice, each with its own memo id', () => {
   const p = profile(deskOf([memo(1, 'm', '원본')])), a = p.open(), b = p.open();
   a.d.cards[0].runtimeState.text = '첫 창 글'; a.save();

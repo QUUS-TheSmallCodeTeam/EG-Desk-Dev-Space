@@ -1,0 +1,10 @@
+[
+  {
+    "query": "터미널이 CPU와 RAM을 쓰니까 그 관계를 terminal.md의 고정 정의로 넣어도 돼?",
+    "page": "rule/ontology-authoring-handle-map"
+  },
+  {
+    "query": "같은 장비의 리허설 자료를 composite_snapshot으로 만들면 subject_id를 다시 정해야 돼?",
+    "page": "protocol/ontology-snapshot-authoring"
+  }
+]

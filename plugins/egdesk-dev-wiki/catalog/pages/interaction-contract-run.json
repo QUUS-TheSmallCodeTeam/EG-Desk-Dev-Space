@@ -1,0 +1,553 @@
+{
+  "version": 11,
+  "about": "Agent가 작업을 시작하고 기다리고 다시 잇는 계약",
+  "pages": [
+    {
+      "id": "protocol/task-dependency-await",
+      "kind": "protocol",
+      "area": "runtime",
+      "rankTier": 4,
+      "docStatus": "Locked",
+      "title": "선행 결과를 기다리는 Task와 계속 진행하는 독립 Task",
+      "readWhen": "여러 Agent를 병렬로 실행하거나 앞선 결과·증거·승인을 기다리는 분기에서 실패, 중지, 담당 변경을 다룰 때.",
+      "aliases": [
+        "Await dependency",
+        "waiting-on-dependency",
+        "terminalBlock",
+        "Result completeness",
+        "의존성으로 후속 시작",
+        "Task 선행 조건",
+        "실패한 의존 분기",
+        "부분 결과 보존"
+      ],
+      "summary": "필수 조건을 기다리는 Task만 멈춰 두고, 유효한 선행 결과와 권한을 확인하면 scheduler가 그 후속 작업을 시작한다.",
+      "body": [
+        "- 제안된 Task 그래프와 대상·유효 권한·Ontology를 확인하고 독립 작업을 시작한다. 선행 결과와 증거·승인이 충족되면 waiting-on-dependency에서 ready, scheduler 수락 뒤 queued 또는 running으로 간다. approval-required나 의존 대기 중에는 checkpoint하고 추론 스트림과 자리를 붙들지 않는다.",
+        "- 필수 성공, 허용된 부분 근거, 선택 참고를 구분한다. 필수 Task의 실패나 취소는 해당 후손에만 terminalBlock을 붙인다. [진행 N건] → Task에서 [중지]·[재시도]·[담당 변경]·[다른 경로]의 영향 범위를 확인한다. 독립 성공과 이미 나온 부분 결과를 보존한다.",
+        "- Run의 실행 상태와 Result.completeness는 독립이다. partial 결과가 있어도 가역 조건이면 waiting, 끝내 충족할 수 없는 필수 조건이 남으면 failed다. 파일 도착, OAuth, 사람 확인과 Terminal exit는 각각 조건의 예다.",
+        "- 로컬 Workflow나 Codex Board의 CPU 압박으로 새 작업을 보류하는 동작은 역량 정책이다. Workflow가 다시 확인하는 것과 Board가 미시작 수신자만 다시 지목받는 것을 구분한다."
+      ],
+      "sources": [
+        {
+          "path": "ideas/confirmed/EGDESK_INTERACTION_AND_ORCHESTRATION_CONTRACT.md",
+          "headings": [
+            "9. Agent dependency orchestration과 Await",
+            "11. 병렬 Agent와 여러 Output",
+            "결과 완전성의 별도 축"
+          ],
+          "sha256": "b02c4e0e93edee1c9d270361241463c1451c12cdfb299bfdf81d76a060ba5272"
+        },
+        {
+          "path": "ideas/confirmed/EGDESK_PRODUCT_INTERACTION_TRACE_ATLAS.md",
+          "headings": [
+            "AI-06. 병렬 Agent 및 의존성에 의해 구동되는 후속 작업 시작"
+          ],
+          "sha256": "50764a99360d04ec4cd85f01a7f9b4116261256bb7efbc300cd3a4af8dbda76e"
+        }
+      ],
+      "links": [
+        "vision/interaction-contract",
+        "protocol/run-resume-retry-fork",
+        "protocol/atlas-action-batch"
+      ]
+    },
+    {
+      "id": "protocol/run-resume-retry-fork",
+      "kind": "protocol",
+      "area": "runtime",
+      "rankTier": 4,
+      "docStatus": "Locked",
+      "title": "이지데스크에서 실패한 Task 재시도, 같은 업무 이어가기, Run 분기",
+      "readWhen": "이지데스크에서 자료 버전·모델·계정이 바뀐 실행을 계속할지, 실패한 Task만 재시도할지, 업무 전체를 새 Run으로 분기할지 판단할 때.",
+      "aliases": [
+        "continuesRunId",
+        "continuesTaskId",
+        "진행 중 자료 버전 교체",
+        "실행 epoch",
+        "분기해서 시작",
+        "선택 2개 비교",
+        "Run lineage",
+        "Task attempt"
+      ],
+      "summary": "일반 조정은 같은 Run에 남고, 실제 실패를 다시 실행할 때 해당 Task의 attempt가 늘어난다. 의도적 분기는 새 Run이다.",
+      "body": [
+        "- [진행 N건]에서 원래 snapshot과 현재 가용성을 확인한다. [실패 부분 재시도]는 고른 실패 Task만 실제 dispatch 때 새 attempt로 실행한다. 독립 성공과 이전 실패는 보존한다. [이어가기]에서 완료·취소 Task를 다시 맡길 때는 continuesTaskId로 후속 Task를 연결한다. 종료한 Run의 명시적 계속은 새 execution epoch를 쓴다.",
+        "- 자료·Ontology·모델·Profile·실행 PC의 일반 조정은 같은 업무의 config/context revision에 남긴다. 새 provider turn이나 Reader 재호출도 같은 흐름이다. 모델 설정을 바꿀 때는 다음 provider turn이나 지원하는 재결합 경계를 쓰고, PC 이전은 이전 writer·lease와 미확인 외부 효과를 대조한다.",
+        "- [분기해서 시작]은 선택한 자료와 과거 실행을 참조하는 별도 Run이다. 계정 변경 때문에 adapter가 새 Run을 요구하면 continuesRunId와 원 요청·업무·방·Task 이력을 잇고 자격·승인을 다시 검사한다. 새 선택으로 기존 결과·승인·외부 효과를 자동 실행하지 않는다.",
+        "- 대체 모델·계정·비용·외부 효과 차이를 확정 전에 확인한다. [실행 이력]의 [선택 2개 비교]는 출력·비용·증거·설정과 현재 정본을 구분한다. 불명확한 외부 결과는 먼저 확인한다."
+      ],
+      "sources": [
+        {
+          "path": "ideas/confirmed/EGDESK_INTERACTION_AND_ORCHESTRATION_CONTRACT.md",
+          "headings": [
+            "Run·Task·복구 전이 - §9·11·13 확장",
+            "중앙 상태·사건 전이"
+          ],
+          "sha256": "ea3ad4dce38146450ea9e8df62e00c0d168f14cd685220fe1f70faf4650941c2"
+        },
+        {
+          "path": "ideas/confirmed/EGDESK_PRODUCT_INTERACTION_TRACE_ATLAS.md",
+          "headings": [
+            "AGENT-03. model·tool·Profile 변경 뒤 Run 재시도·재개·분기"
+          ],
+          "sha256": "2b9dd86efdedef2b9f64658be798b54e18406a063ad99824a1e479217f5d71a2"
+        }
+      ],
+      "links": [
+        "protocol/task-dependency-await",
+        "protocol/run-effective-binding",
+        "protocol/atlas-runtime-diagnosis"
+      ]
+    },
+    {
+      "id": "protocol/runtime-unknown-recovery",
+      "kind": "protocol",
+      "area": "runtime",
+      "rankTier": 4,
+      "docStatus": "Locked",
+      "title": "원격 작업의 응답이 끊기면 마지막 상태를 보존한다",
+      "readWhen": "제출 전송 중 응답이 끊겼거나 앱 재접속 후 같은 제출을 다시 누를지, 취소한 실행의 결과가 늦게 올 때",
+      "aliases": [
+        "마지막 확인 시각",
+        "원격 중지 미확인",
+        "늦은 외부 receipt",
+        "전송 중 응답 끊김"
+      ],
+      "summary": "응답 없음은 연결의 관찰이다. 해당 작업의 마지막 상태와 외부 효과를 각각 조회해 이어 붙인다.",
+      "body": [
+        "• Bridge·helper·transport·provider 대화·Terminal·visible View의 상태를 구별한다. 도달 가능한 경계의 새 행동과 재개를 막되, 중지 요청은 종료 receipt 전까지 stopping이나 미확인으로 표현한다. 이전 관찰의 시각·위치·받은 결과는 보존한다.",
+        "• 재연결에서는 계정·대상·같은 process/attempt의 귀속과 receipt를 먼저 확인한다. 이전 실행의 늦은 결과는 원 시도에 남기고 현재 실행 상태나 후속 예약을 깨우지 않는다.",
+        "• 미확인 외부 쓰기는 원천 서비스에서 접수나 멱등 보장을 대조한 뒤에만 재시도한다. 로컬 UUID나 HTTP 응답만으로 중복 실행을 막았다고 표시하지 않는다."
+      ],
+      "sources": [
+        {
+          "path": "ideas/confirmed/EGDESK_INTERACTION_AND_ORCHESTRATION_CONTRACT.md",
+          "headings": [
+            "13. Runtime 실패 표현",
+            "시도 이력 조회·비교"
+          ],
+          "sha256": "ed5340b2a6922403e36921eec8738975d5c7aa582c5b42b8d9a8e7cde66f9e4f"
+        }
+      ],
+      "links": [
+        "protocol/run-resume-retry-fork"
+      ]
+    },
+    {
+      "id": "protocol/run-effective-binding",
+      "kind": "protocol",
+      "area": "runtime",
+      "rankTier": 4,
+      "docStatus": "Locked",
+      "title": "Run에서 실제 적용한 지침·모델·자료·도구 권한 보기",
+      "readWhen": "입력·적용 기준에서 실제 지침·도구를 보거나, 기본 Codex 시작에 Agent 이름과 Profile을 만들어야 하는지 확인할 때.",
+      "aliases": [
+        "Effective Run Binding",
+        "engineProfileId",
+        "context revision",
+        "adapter manifest",
+        "입력 적용 기준",
+        "effective instruction",
+        "Run configuration snapshot",
+        "도구 권한 교집합",
+        "기본 Codex 시작",
+        "프로필 없이 Codex 시작",
+        "기본 Agent 자동 생성"
+      ],
+      "summary": "Run은 첫 시작의 configuration과 각 호출에 실제 적용한 입력·도구·권한을 기록한다. 기본 Codex는 유효한 Engine과 기본 설정으로 시작한다.",
+      "body": [
+        "- 첫 호출 전 최초 요청·위임, Engine과 선택된 Profile revision, 지침, System·provider 정책, budget·sandbox·network·시간·위임 상한을 결합한다. Profile은 재사용 가능한 설정이며 실행·대화·credential·자료 권한은 각자 수명이 있다.",
+        "- [업무 ⋯] → [입력·적용 기준]에서 대화 context·Profile 지침·System 정책·기억 revision과 포함 이유·Ontology 기준을 확인한다. [실행 설정]의 [이번 업무에 적용]은 허용된 변경을 대상에 묶는다. 미전송 초안은 저장만 하고, 전송 때 새 권한과 가용성을 다시 확인한다.",
+        "- 호출마다 실제 모델·도구·adapter version, 계정·승인·가용성, 사용한 원문·Memory·Ontology revision과 전달 이유를 보존한다. 현재 정책과 필수 근거를 확인해 새 자료와 조정을 다음 호출에 반영하고 과거 호출 기록을 보존한다. 설정 존재, adapter discovery, 실제 호출과 전달 성공은 따로 기록한다.",
+        "- 행동 시점에 capability, 가용성, 위임, 계정·리소스 권한, 유효 승인과 실행 제약을 모두 대조한다. Profile이나 prompt가 범위를 늘릴 수 없다. 비밀값 대신 관리되는 credential binding을 쓴다. 공개 화면에는 안전한 요약과 버전·결과를 두고 비밀·내부 정책 원문은 보여 주지 않는다."
+      ],
+      "sources": [
+        {
+          "path": "ideas/confirmed/EGDESK_INTERACTION_AND_ORCHESTRATION_CONTRACT.md",
+          "headings": [
+            "14. Agent Profile·Runtime·Effective Run Binding",
+            "Profile revision과 Engine adapter - §14 확장"
+          ],
+          "sha256": "1fb1b85c0d16c7db66c678cd6082aa078dfdcf84bd4bfdeb5662160f2a1dcfa8"
+        },
+        {
+          "path": "ideas/confirmed/EGDESK_PRODUCT_INTERACTION_TRACE_ATLAS.md",
+          "headings": [
+            "AGENT-02. 요청마다 유효한 Run configuration을 결합하고 도구 행동을 검증",
+            "실행 설정과 공개 설명"
+          ],
+          "sha256": "42e8c8a69b71bd75dbe6b9d5096882a800ffd79d4c21f22ed022e937fc26f966"
+        }
+      ],
+      "links": [
+        "protocol/run-context-admission",
+        "protocol/atlas-profile-revision",
+        "protocol/atlas-run-context-edit"
+      ]
+    },
+    {
+      "id": "protocol/agent-profile-lifecycle",
+      "kind": "protocol",
+      "area": "runtime",
+      "rankTier": 4,
+      "docStatus": "Locked",
+      "title": "Agent Profile을 저장하는 일과 실행에 쓰는 일",
+      "readWhen": "설정 초안을 저장·열거나 프로필을 사용 중단할 때, 새 업무의 설정을 아직 보내지 않았을 때",
+      "aliases": [
+        "Agent Profile 활성화",
+        "Profile draft",
+        "draftConfigRevision",
+        "profile revision pin"
+      ],
+      "summary": "저장만 가능했던 초안이 실행에 사용되려면 실제 계정·도구·정책을 별도로 검증해야 한다.",
+      "body": [
+        "• 초안은 이름·형식·쓰기 권한·기준 revision을 검사하고 미설정 항목은 unresolved로 보존한다. 이름 있는 초안을 다시 열 때 같은 Profile ID와 revision을 사용한다. 저장할 때 Run이나 시험 호출을 생성하지 않는다. 가져온 설정은 새 비활성 ID이며 실행 권한이 따라오지 않는다.",
+        "• lifecycle은 draft, active, disabled, archived, deleted다. 중단·보관·삭제하면 관련 기본값에 unavailable을 함께 기록한다. 재활성화가 과거의 기본값이나 공개 grant를 되살리지 않는다.",
+        "• 모델 적용 순서는 강제 제한, 유효 pin, 명시 요청, 위임된 fallback 순이다. 충돌 또는 증명되지 않은 exact pin은 해소 전 dispatch하지 않는다. [이번 업무에 적용]은 전송 전에는 초안 revision만 갱신한다."
+      ],
+      "sources": [
+        {
+          "path": "ideas/confirmed/EGDESK_INTERACTION_AND_ORCHESTRATION_CONTRACT.md",
+          "headings": [
+            "Profile revision과 Engine adapter - §14 확장",
+            "Profile lifecycle·pin의 원자 적용",
+            "요청 초안의 설정 적용"
+          ],
+          "sha256": "5fbf32c67bebc5a59e0adf4b5879ea1c65b8267104ea1c46be9189089b9ff1ad"
+        }
+      ],
+      "links": [
+        "protocol/run-effective-binding"
+      ]
+    },
+    {
+      "id": "protocol/agent-routing-precedence",
+      "kind": "protocol",
+      "area": "chat",
+      "rankTier": 4,
+      "docStatus": "Locked",
+      "title": "어느 Agent에게 갈지 정하는 순서",
+      "readWhen": "앱 기본 Agent, 방 담당, Board 담당과 이번 업무 지정이 서로 다를 때, 설정된 담당자가 불가해졌을 때",
+      "aliases": [
+        "routing Board",
+        "담당 Agent 상속",
+        "업무 binding 라우팅",
+        "대체 담당 대기"
+      ],
+      "summary": "명시 요청에서 업무·방·Board·앱 순으로 담당을 해소한다. 쓰기로 정한 대상을 자동으로 건너뛰지 않는다.",
+      "body": [
+        "• 명시 요청 → 업무 binding → 방 → routing Board → 앱 순으로 적용한다. 각 scope의 Agent 또는 Profile 참조, 작성자와 위임, revision을 따로 보관하며 수정·해제는 expected revision과 operationId에 묶는다.",
+        "• 미설정이면 다음 범위를 상속한다. 설정한 Agent가 불가하면 사전 위임에 들어 있는 대체만 허용하고 없으면 다른 허용 담당자를 고르거나 기존 설정으로 대기하게 한다.",
+        "• Engine 계정 기본값은 별도 record다. 방 이름이나 담당 설정을 바꿔도 기존 방의 identity, 이미 접수된 업무의 담당, 실행 중 계정까지 바꾸지 않는다."
+      ],
+      "sources": [
+        {
+          "path": "ideas/confirmed/EGDESK_INTERACTION_AND_ORCHESTRATION_CONTRACT.md",
+          "headings": [
+            "경로 설정과 상속"
+          ],
+          "sha256": "a837336ccb2e3a6fe7d3f73e8c4663d60fe9602b9aa40dad6d9ffdc50f6f4a36"
+        }
+      ],
+      "links": [
+        "vision/side-agent-chat",
+        "protocol/room-public-speech"
+      ]
+    },
+    {
+      "id": "protocol/engine-login-verification",
+      "kind": "protocol",
+      "area": "runtime",
+      "rankTier": 4,
+      "docStatus": "Locked",
+      "title": "이지데스크에 Codex·Claude 구독을 연결한 뒤 어느 계정으로 도는지 확인",
+      "readWhen": "이지데스크의 로그인 팝업이 닫힌 뒤 Chat이 어느 구독 계정으로 실행되는지 또는 선택한 플랜·한도를 어디서 확인하는지 볼 때.",
+      "aliases": [
+        "account/read",
+        "Engine Profile 로그인",
+        "managed ChatGPT login",
+        "계정 세대",
+        "AI Engine Profile",
+        "구독 계정 연결",
+        "active account auth mode",
+        "구독 quota와 인증",
+        "로그인 완료 뒤 구독 확인",
+        "이 채팅에 연결된 구독",
+        "Codex 실제 로그인 계정",
+        "로그인 창 닫힌 뒤 계정 확인"
+      ],
+      "summary": "로그인 콜백 뒤 실제 Engine 계정·인증 방식·플랜을 확인하고, 사용량 한도와 해당 Run이 사용하는 계정은 따로 대조한다.",
+      "body": [
+        "- EG-Desk 회원, Engine 구독·API 계정, 연결 서비스, Browser 프로필·컨테이너·사이트 계정, OS 사용자를 각각 확인한다. 전용 Codex는 격리된 App Server와 CODEX_HOME·credential store, Claude는 선택한 CLAUDE_CONFIG_DIR과 공식 CLI 인증을 쓴다. 전용 웹 인증 컨테이너는 목표 흐름이다.",
+        "- Codex의 account/login/completed를 받은 뒤 account/read 또는 account/updated로 실제 계정·auth mode·plan을 확인한다. quota는 별도로 읽으며, 한도 소진은 로그인 실패와 구별한다. 취소·세대 변경 뒤 도착한 콜백은 현재 선택에 반영하지 않는다.",
+        "- 새 Run은 검증한 engineProfileId에 결합한다. 기본 설정 변경은 진행 중 Run을 다른 계정으로 옮기지 않는다. 공유 Codex 계정이 바뀌면 이전 방은 기록을 읽고 [새 방]에서 시작한다. 기존 대화를 재개할 때는 엔진·계정 소유자·대화 귀속을 확인한다.",
+        "- 구독 사용자는 실제 구독 인증과 가용량으로 답변을 생성한다. Decisions의 API 허용과 생성 비용은 별도다. 토큰과 쿠키는 보안 저장소에 두고 대화·스냅샷·로그·내보내기에 담지 않는다."
+      ],
+      "sources": [
+        {
+          "path": "ideas/confirmed/EGDESK_INTERACTION_AND_ORCHESTRATION_CONTRACT.md",
+          "headings": [
+            "14.1 Identity plane·Engine Profile·브라우저 로그인",
+            "계정·credential·콘텐츠 식별 - §14.1·3 확장"
+          ],
+          "sha256": "fd5d4be9efb8d578590a0cfaec7b899b4a445ce29d20f4adc9684cebccec81ba"
+        },
+        {
+          "path": "ideas/confirmed/EGDESK_PRODUCT_INTERACTION_TRACE_ATLAS.md",
+          "headings": [
+            "ENGINE-01. EG-Desk 로그인과 다른 AI Engine 구독 계정을 연결·선택하기"
+          ],
+          "sha256": "bc2047777439827fb66aec5c1093ac10c75d60c05d53cc90c518c102073d67f7"
+        }
+      ],
+      "links": [
+        "rule/bridge-engines",
+        "concept/resource-identity-planes",
+        "protocol/atlas-browser-reauth"
+      ]
+    },
+    {
+      "id": "protocol/usage-mode-memory",
+      "kind": "protocol",
+      "area": "runtime",
+      "rankTier": 4,
+      "docStatus": "Locked",
+      "title": "대화 하네스와 Ontology Agent의 기억 경계",
+      "readWhen": "Codex·Claude를 책상에서 쓰는 것과 Ontology를 적용한 Agent로 쓰는 것을 구분하거나 기록 이동을 제안할 때",
+      "aliases": [
+        "EG-Desk 위 아래",
+        "Ontology Agent 엔티티",
+        "엔진 자체 기억",
+        "사용 모드 분리"
+      ],
+      "summary": "EG-Desk에서 대화하는 엔진과 Ontology가 적용된 Agent는 기억을 각자의 경계에서 사용한다.",
+      "body": [
+        "• 사용자와 대화하는 모드에는 Chat 하네스, 도구 호출, 브라우저·컴퓨터 조작, Desk·Board·카드가 포함된다. 이때는 엔진이나 대화가 본래 가진 기록을 사용한다. 모델이 사용하는 기능 범위만으로 Ontology Agent 엔티티가 생기지 않는다.",
+        "• Ontology가 적용된 Agent의 하네스는 Agent와 Ontology에 기반하고, 기억은 그 Agent가 맡는다. Board나 대화를 오가도 소유자를 바꾸지 않는다. 엔진 자체 기억이나 일반 대화 이력을 Agent·Ontology 기준 지식으로 자동 승격하지 않는다.",
+        "• 위·아래 구분은 2026-11-25~26에 방향이 확정됐으며 이름·전환 UI와 세부 엔진 설정 이관은 미결정이다."
+      ],
+      "sources": [
+        {
+          "path": "ideas/confirmed/EGDESK_INTERACTION_AND_ORCHESTRATION_CONTRACT.md",
+          "headings": [
+            "0.3 기술 stack 기준선",
+            "14.1 Identity plane·Engine Profile·브라우저 로그인"
+          ],
+          "sha256": "01b36862691bef8fbe4198cf5f227540f54e14f2a193b70215490c692d8b171c"
+        }
+      ],
+      "links": [
+        "protocol/agent-llm-wiki",
+        "protocol/run-effective-binding"
+      ]
+    },
+    {
+      "id": "rule/run-explicit-limits",
+      "kind": "rule",
+      "area": "runtime",
+      "rankTier": 4,
+      "docStatus": "Locked",
+      "title": "이지데스크의 Run은 정해 둔 한도와 단순 경과 시간을 구분한다",
+      "readWhen": "이지데스크에서 장시간 Run, token fixture, 하위 작업자 한도, 사용자가 실제로 정한 종료 시각을 처리할 때",
+      "aliases": [
+        "soft watchdog",
+        "hard ceiling",
+        "LimitEnvelope",
+        "Run deadline"
+      ],
+      "summary": "사용자나 소유자가 실제로 설정한 한도만 집행한다. 관측값은 진행과 점검에 쓴다.",
+      "body": [
+        "• 128,000토큰·30분은 인수 fixture다. watchdog은 경과·정체·사용량을 표시하고 checkpoint를 남길 수 있다. 한도가 없는 실행을 그 수치에서 중단·완료시키지 않는다.",
+        "• 명시된 상한에는 값·단위·scope·출처·인가 주체·효력 시점을 남기고 각 executor가 그 한도와 세대를 검사한다. 미설정은 null이다. 자식에게는 부모의 허용 범위보다 넓은 한도를 주지 않는다. 계정을 바꿔도 같은 업무에서 소비한 관측·예약량은 남는다.",
+        "• 명시 deadline에 도달하면 새 dispatch를 막고 중앙 Run 상태로 중지를 요청한다. 종료가 확인돼야 stopped다. 대기 중 추론 slot을 반환한다."
+      ],
+      "sources": [
+        {
+          "path": "ideas/confirmed/EGDESK_INTERACTION_AND_ORCHESTRATION_CONTRACT.md",
+          "headings": [
+            "실행 한도·모델 용량·Reader 복구",
+            "제한별 설정·집행 계약"
+          ],
+          "sha256": "9515da5c2b4867778f8ac1e28e0144ecbba1ae74f2c62012bbf403f4f94136f3"
+        }
+      ],
+      "links": [
+        "protocol/task-dependency-await",
+        "protocol/resource-use"
+      ]
+    },
+    {
+      "id": "protocol/strict-model-capacity",
+      "kind": "protocol",
+      "area": "context",
+      "rankTier": 4,
+      "docStatus": "Locked",
+      "title": "모델이 실제로 받을 수 있는 입력량",
+      "readWhen": "모델의 창 크기가 미확인일 때, Reader 한도와 토큰 목표를 정하거나 설정 오류를 분류할 때",
+      "aliases": [
+        "ModelCapacityV1",
+        "ENGINE_CAPACITY_UNKNOWN",
+        "usable context window",
+        "엄격 admission"
+      ],
+      "summary": "엄격 입장은 선택된 런타임 모델의 검증된 usable window와 실제 비용 상계로 계산한다.",
+      "body": [
+        "• ModelCapacityV1에는 Engine build, 모델과 선택 revision, metadata 출처·hash, fallback 여부, override와 usable window를 기록한다. 로컬 설정이나 model/list에 없는 8,192 같은 창을 가정하지 않는다. 확인 불가면 ENGINE_CAPACITY_UNKNOWN으로 그 호출의 엄격 dispatch를 막는다.",
+        "• 기준 A는 max(0, min(4096, floor(0.8L), Wusable - Hbound - O - S))다. L은 검증된 도구 출력 한도, Hbound는 기존 입력 상계, O는 min(4096, floor(Wusable/4)), S는 max(1024, ceil(0.15×Wusable))이다.",
+        "• 전달 비용 상계가 A를 넘으면 범위를 줄이거나 Reader로 분할한다. 4,096은 초기 목표치이며 전체 문서 범위와 업무 종료 한도가 아니다."
+      ],
+      "sources": [
+        {
+          "path": "ideas/confirmed/EGDESK_INTERACTION_AND_ORCHESTRATION_CONTRACT.md",
+          "headings": [
+            "실행 한도·모델 용량·Reader 복구"
+          ],
+          "sha256": "4d11af3128be98e25218fef0c029a49d48809c3e80e6c37590a2442f5e0a2446"
+        }
+      ],
+      "links": [
+        "protocol/smart-read-admission",
+        "rule/run-explicit-limits"
+      ]
+    },
+    {
+      "id": "protocol/native-input-evidence",
+      "kind": "protocol",
+      "area": "runtime",
+      "rankTier": 4,
+      "docStatus": "Locked",
+      "title": "이벤트에서 관찰한 것과 모델 전송 증거",
+      "readWhen": "엔진 이벤트만 보고 모델이 받은 전체 입력을 주장하거나, 계측 패치의 적용 여부를 확인할 때",
+      "aliases": [
+        "egdesk-input-receipt/v1",
+        "logical_input_lineage",
+        "engine_history_pre",
+        "전송 경계 계측"
+      ],
+      "summary": "정확한 모델 입력을 주장하려면 실행한 build, 입력 변환과 실제 전송 경계가 이어져야 한다.",
+      "body": [
+        "• 엄격 관찰의 제안 기준은 upstream commit, binary·patch·schema·conformance hash, 계측 버전과 transport의 묶음이다. 필요한 증거가 바뀌면 재검증 전 해당 capability는 불가다. 일반 App Server 연결은 이 계측을 증명하지 않는다.",
+        "• raw capture, history 전후, HTTP/WebSocket 최종 전송, logical input lineage, native 출력 event를 구별한다. WebSocket delta와 이전 응답을 결합한 논리 입력을 따로 표시하고 compaction도 독립 변환으로 기록한다.",
+        "• 전송 receipt는 원격 모델의 내부 처리 전체를 관찰한 증거가 아니다. 중개 경계 뒤 잘림이 나오면 bounded result나 Reader로 다시 구성한다."
+      ],
+      "sources": [
+        {
+          "path": "ideas/confirmed/EGDESK_INTERACTION_AND_ORCHESTRATION_CONTRACT.md",
+          "headings": [
+            "버전 고정 계측과 전달 증거"
+          ],
+          "sha256": "e8fb1daf26b0e7c4f1da4292171b04f9b77624f2db7b51e72b0beaf67694353a"
+        }
+      ],
+      "links": [
+        "protocol/observation-fidelity",
+        "protocol/strict-model-capacity"
+      ]
+    },
+    {
+      "id": "protocol/action-approval-scope",
+      "kind": "protocol",
+      "area": "runtime",
+      "rankTier": 4,
+      "docStatus": "Locked",
+      "title": "승인한 자료·계정·수신자에만 실행을 허용한다",
+      "readWhen": "발송 승인 뒤 보내는 사람이나 메일 계정을 바꾸거나, 같은 문안에 수신자·첨부·비용을 수정할 때",
+      "aliases": [
+        "ActionIntent",
+        "reviewedScopeHash",
+        "승인 범위 변경",
+        "외부 행동 승인",
+        "발신 계정 변경",
+        "메일 계정 전환",
+        "승인 뒤 다시 발송"
+      ],
+      "summary": "최종 환경에서 하려는 행동의 대상·내용·수신자·권한이 승인과 맞을 때만 발송한다.",
+      "body": [
+        "• ActionIntent에 요청자·실행자·계정·자료 revision, payload hash, 수신자, 효과·비용·만료를 연결한다. 정확한 범위를 보여 준 상세에서 한 번의 최종 선택으로 허용을 기록할 수 있다. 요약을 열거나 상세를 닫거나 scroll이 끝난 것은 결정으로 취급하지 않는다.",
+        "• 실제 dispatch 직전에 유효 권한과 payload를 다시 대조한다. 승인한 조건이 바뀌면 그 범위를 다시 확인한다. 원문의 관련 없는 필드가 바뀌었다는 이유만으로 유효 승인까지 새로 받지는 않는다.",
+        "• 외부 접수와 이후 업무 반영은 각각 조회한다. 승인 없이 허용되는 기존 위임에는 새 승인 항목을 만들지 않는다."
+      ],
+      "sources": [
+        {
+          "path": "ideas/confirmed/EGDESK_INTERACTION_AND_ORCHESTRATION_CONTRACT.md",
+          "headings": [
+            "유효 권한과 외부 효과 - §9·3 확장",
+            "검토 배치·확정 범위 결합"
+          ],
+          "sha256": "8edac13a88e8b8ab9db4270cbb5e194f9bde5fbe8eecce9b97fa5b344eb0243e"
+        }
+      ],
+      "links": [
+        "protocol/task-dependency-await",
+        "protocol/runtime-unknown-recovery"
+      ]
+    },
+    {
+      "id": "protocol/provider-approval-state",
+      "kind": "protocol",
+      "area": "runtime",
+      "rankTier": 4,
+      "docStatus": "Locked",
+      "title": "검토 창을 닫아도 승인 상태는 그대로다",
+      "readWhen": "승인 상세에서 Esc를 눌렀거나 provider의 승인 요청이 사라졌을 때, 응답을 받은 뒤 실제로 실행됐는지 확인할 때",
+      "aliases": [
+        "provider approval",
+        "serverRequest/resolved",
+        "승인 보류",
+        "acceptForSession"
+      ],
+      "summary": "사용자가 선택한 승인 상태, provider가 받은 응답, 일어난 행동을 독립적으로 확인한다.",
+      "body": [
+        "• 제품 intent의 pending·deferred·authorized·denied·cancelled·expired·revoked와 provider의 pending·response-sent·resolved·cleared·unknown을 따로 기록한다. Esc와 보류는 응답을 보내지 않고, 요청이 닫혀도 미결 결정은 새 요청에만 결합한다.",
+        "• 응답은 원래 JSON-RPC 요청 ID와 Engine Profile·연결 세대·thread/turn/item에 맞춘다. 승인 적용보다 넓거나 오래가는 session 위임은 쓰지 않는다. 지속 허용은 명시 위임이 있을 때만 제공한다.",
+        "• serverRequest/resolved나 빈 응답은 tool 완료 증거가 아니다. 응답 유실 후에는 기존 outbox·item 결과·실제 외부 접수를 확인한다."
+      ],
+      "sources": [
+        {
+          "path": "ideas/confirmed/EGDESK_INTERACTION_AND_ORCHESTRATION_CONTRACT.md",
+          "headings": [
+            "UI 결정과 provider 응답 분리"
+          ],
+          "sha256": "c7f4d9dbbdef0471362ecd810e68521713685e62fdbd669f06d5f8b7310ea736"
+        }
+      ],
+      "links": [
+        "protocol/action-approval-scope"
+      ]
+    },
+    {
+      "id": "protocol/local-host-pressure",
+      "kind": "protocol",
+      "area": "runtime",
+      "rankTier": 4,
+      "docStatus": "Locked",
+      "title": "같은 PC의 CPU 부하로 추가 시작을 잠시 조절한다",
+      "readWhen": "로컬 Workflow나 Codex Board에서 동시 작업을 더 띄울 수 있는지, 측정이 오래됐을 때 어떻게 할지",
+      "aliases": [
+        "local-host-pressure",
+        "CPU 95% 85%",
+        "호스트 CPU 히스테리시스",
+        "실행 호스트 관측"
+      ],
+      "summary": "지속적으로 붐비는 같은 호스트에서는 추가 시작만 보류하고 이미 시작한 작업과 첫 자리를 지킨다.",
+      "body": [
+        "• 베타 기준은 브리지가 1초마다 읽는 로컬 CPU 집계다. 유효 창은 0.5~2.5초, 신선도는 3초 미만이다. 두 창 연속 95% 이상이면 추가를 보류하고 두 창 연속 85% 이하이면 해제한다. 캐시 하나를 두 번 세지 않는다.",
+        "• 호스트가 다르거나 미측정·오래된 표본이면 기존 상한을 적용한다. 메모리·디스크·네트워크 진단, 모델 quota, 원격 전달값은 이 판단의 입력이 아니다. 권한·승인·의존성·고정 상한이 우선한다.",
+        "• Workflow는 완료·부하 완화·만료 때 다시 보고, 로컬 Board는 미접수 수신자를 자동 큐에 넣지 않는다. 시작하지 않은 수신자를 다시 지정하게 알린다."
+      ],
+      "sources": [
+        {
+          "path": "ideas/confirmed/EGDESK_INTERACTION_AND_ORCHESTRATION_CONTRACT.md",
+          "headings": [
+            "실행 호스트의 관측과 로컬 추가 배정",
+            "셸 자원 관측과 표시의 경계"
+          ],
+          "sha256": "d98d18ecddc8f12986e45ada8bca715940f26c7f82c38c87a7f4ccd68655f48d"
+        }
+      ],
+      "links": [
+        "protocol/resource-use"
+      ]
+    }
+  ]
+}

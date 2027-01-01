@@ -518,10 +518,35 @@ function collectMemoTextParts(memo) {
   return parts.filter(Boolean)
 }
 
+// 그림·표 카드에서 사람이 화면으로 읽는 글이 든 칸(EGDeskVisualWidgets 가 글자로 그리는 것). 색·식별자·좌표는 여기 없다.
+const WIDGET_TEXT_KEYS = Object.freeze([
+  'step', 'eyebrow', 'time', 'heading', 'key', 'label', 'title', 'value', 'valueText', 'unit', 'delta', 'text', 'sublabel', 'subtitle',
+  'summary', 'detail', 'caption', 'verdict', 'consequence', 'badge', 'xLabel', 'yLabel', 'footer',
+])
+
+/** 한 칸의 글은 한 줄로 잇고, 안에 든 칸은 다음 줄로 읽는다. */
+function widgetTextLines(node) {
+  if (typeof node === 'string') return [node]
+  if (Array.isArray(node)) return node.flatMap(widgetTextLines)
+  if (!plainObject(node)) return []
+  const own = WIDGET_TEXT_KEYS.map(key => node[key]).filter(value => typeof value === 'string' && value.trim())
+  const inner = Object.entries(node).filter(([key, value]) => key !== 'attrs' && value && typeof value === 'object').flatMap(([, value]) => widgetTextLines(value))
+  return [own.join(' · '), ...inner].filter(Boolean)
+}
+
+/** 허락 카드는 사람이 무엇이라고 답했는지부터 읽고, 무엇을 물었는지를 잇는다. */
+function approvalLines({ status, decidedAt, reason, headline, targetLabel, rejectMode, cancelLabel }) {
+  const said = status === 'approved' ? '승인' : status === 'cancelled' ? (rejectMode === true || String(cancelLabel || '').includes('반려') ? '반려' : '취소') : ''
+  const at = said && Number.isFinite(decidedAt) && decidedAt > 0 ? new Date(decidedAt) : null, two = n => String(n).padStart(2, '0')
+  const answer = at ? `사용자의 답: ${said} (${at.getMonth() + 1}월 ${at.getDate()}일 ${two(at.getHours())}:${two(at.getMinutes())})` : `카드에 적힌 상태: ${said}` // 누른 때가 없으면 사람이 눌렀다고 하지 않는다
+  return [said ? answer : '승인 대기: 사용자가 아직 답하지 않음', said && reason ? `까닭: ${reason}` : '', headline || '', targetLabel ? `대상: ${targetLabel}` : ''].filter(Boolean)
+}
+
 function deskCardText(card, state) {
   const rt = plainObject(card?.runtimeState) ? card.runtimeState : {}
   if (Array.isArray(rt.visibleText)) return rt.visibleText
   if (typeof rt.visibleText === 'string') return rt.visibleText
+  if (card?.type === 'widget') return [...(rt.widgetType === 'approval' ? approvalLines(rt) : []), ...widgetTextLines({ ...rt, title: '' })]
   if (Array.isArray(rt.text)) return rt.text
   if (typeof rt.text === 'string') return rt.text
   if (typeof rt.markdown === 'string') return rt.markdown

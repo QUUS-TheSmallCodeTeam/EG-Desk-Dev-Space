@@ -158,8 +158,22 @@ impl Store {
         }
         let con = Connection::open(path).map_err(|e| e.to_string())?;
         con.busy_timeout(std::time::Duration::from_millis(5000)).map_err(|e| e.to_string())?;
-        con.pragma_update(None, "journal_mode", "WAL").map_err(|e| e.to_string())?;
-        con.execute_batch(SCHEMA).map_err(|e| e.to_string())?;
+        let retry_locked = |mut op: Box<dyn FnMut() -> rusqlite::Result<()>>| -> Result<(), String> {
+            let mut pause_ms = 10u64;
+            for attempt in 0..20 {
+                match op() {
+                    Ok(()) => return Ok(()),
+                    Err(err) if attempt < 19 && (err.to_string().contains("database is locked") || err.to_string().contains("database is busy")) => {
+                        std::thread::sleep(std::time::Duration::from_millis(pause_ms));
+                        pause_ms = (pause_ms + 10).min(100);
+                    }
+                    Err(err) => return Err(err.to_string()),
+                }
+            }
+            unreachable!()
+        };
+        retry_locked(Box::new(|| con.pragma_update(None, "journal_mode", "WAL")))?;
+        retry_locked(Box::new(|| con.execute_batch(SCHEMA)))?;
         let has = |table: &str, column: &str| -> bool {
             con.prepare(&format!("PRAGMA table_info({table})"))
                 .and_then(|mut s| s.query_map([], |r| r.get::<_, String>(1)).map(|rows| rows.flatten().any(|c| c == column)))
@@ -194,6 +208,41 @@ impl Store {
                 Ok(_) => {}
                 Err(_) => return Err("corrupt schema_version in map database".into()),
             },
+        }
+        Ok(Store { con })
+    }
+
+    /// Open an existing map database strictly read-only without creating files or mutating PRAGMAs.
+    pub fn open_readonly(path: &str) -> Result<Store, String> {
+        let db_path = std::path::Path::new(path);
+        reject_symlink_sqlite_files(db_path)?;
+        if let Some(folder) = db_path.parent().filter(|f| !f.as_os_str().is_empty()) {
+            let meta = std::fs::symlink_metadata(folder)
+                .map_err(|err| format!("cannot inspect database folder {}: {err}", folder.display()))?;
+            if meta.file_type().is_symlink() || !meta.file_type().is_dir() {
+                return Err(format!("refusing to use symlink or non-directory database folder: {}", folder.display()));
+            }
+        }
+        let meta = std::fs::symlink_metadata(db_path)
+            .map_err(|err| format!("cannot inspect database file {}: {err}", db_path.display()))?;
+        if meta.file_type().is_symlink() || !meta.file_type().is_file() {
+            return Err(format!("refusing to open symlink or non-regular database file: {}", db_path.display()));
+        }
+        let flags = rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX;
+        let con = Connection::open_with_flags(path, flags).map_err(|e| e.to_string())?;
+        con.busy_timeout(std::time::Duration::from_millis(5000)).map_err(|e| e.to_string())?;
+        let version: Option<String> = con
+            .query_row("SELECT value FROM meta WHERE key = 'schema_version'", [], |r| r.get(0))
+            .optional()
+            .map_err(|e| e.to_string())?;
+        if let Some(v) = version {
+            match v.parse::<i64>() {
+                Ok(num) if num > SCHEMA_VERSION => {
+                    return Err(format!("this map was written by a newer code-map (schema {v})"));
+                }
+                Ok(_) => {}
+                Err(_) => return Err("corrupt schema_version in map database".into()),
+            }
         }
         Ok(Store { con })
     }

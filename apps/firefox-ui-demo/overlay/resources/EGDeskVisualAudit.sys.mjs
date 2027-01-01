@@ -572,6 +572,39 @@ function parseSvgViewBox(raw) {
   return { minX: parts[0], minY: parts[1], width: parts[2], height: parts[3] };
 }
 
+// 글자가 그림 틀 밖으로 나간 만큼(px). 글자 테두리에는 위아래로 빈 자리가 있어 그만큼은 넘쳐도 잘린 것이 아니다.
+function measureSvgClip(rect, frame) {
+  if (!hasPositiveArea(rect)) return null;
+  const tolY = Math.max(2, rect.height * 0.2);
+  const over = {
+    left: frame.left - rect.left,
+    right: rect.right - frame.right,
+    top: frame.top - rect.top,
+    bottom: rect.bottom - frame.bottom,
+  };
+  if (over.left <= 2 && over.right <= 2 && over.top <= tolY && over.bottom <= tolY) return null;
+  return Object.fromEntries(Object.entries(over).map(([side, px]) => [side, round2(Math.max(0, px))]));
+}
+
+// 그린 것이 다 드는 viewBox. 지금 틀(xMidYMid meet 로 놓임)을 그대로 두고 모자란 쪽만 넓힌다.
+// 틀이 바뀌면 배율도 바뀌고 글자 폭은 배율에 꼭 비례하지 않아, 넓히는 쪽에 여유를 둔다(긴 글일수록 넉넉히).
+function viewBoxHoldingAll({ rect, viewBox: vb, scale }, drawnRects) {
+  const originX = rect.left + (rect.width - vb.width * scale) / 2;
+  const originY = rect.top + (rect.height - vb.height * scale) / 2;
+  let [left, top, right, bottom] = [vb.minX, vb.minY, vb.minX + vb.width, vb.minY + vb.height];
+  for (const drawn of drawnRects) {
+    if (!drawn || (drawn.width <= 0 && drawn.height <= 0)) continue;
+    const spare = Math.max(8, (drawn.width / scale) * 0.06);
+    const [x1, y1] = [vb.minX + (drawn.left - originX) / scale, vb.minY + (drawn.top - originY) / scale];
+    const [x2, y2] = [vb.minX + (drawn.right - originX) / scale, vb.minY + (drawn.bottom - originY) / scale];
+    if (x1 < vb.minX) left = Math.min(left, Math.floor(x1 - spare));
+    if (y1 < vb.minY) top = Math.min(top, Math.floor(y1 - 8));
+    if (x2 > vb.minX + vb.width) right = Math.max(right, Math.ceil(x2 + spare));
+    if (y2 > vb.minY + vb.height) bottom = Math.max(bottom, Math.ceil(y2 + 8));
+  }
+  return `${left} ${top} ${round2(right - left)} ${round2(bottom - top)}`;
+}
+
 function resolveAncestorBackground(rootEl, styleReader) {
   const chain = [];
   let cur = rootEl?.parentNode || rootEl?.parentElement || null;
@@ -1101,10 +1134,11 @@ export function extractVisualElementInventory(rootEl, options = {}) {
   const initialBg = resolveAncestorBackground(rootEl, styleReader);
   const candidates = [];
   const widgetContainers = [];
+  const svgFrames = [];
   const visited = new Set();
   let totalCandidates = 0;
 
-  function visit(node, ancestorIds, currentCardId, depth, isRoot, inheritedBg, currentSvgScale) {
+  function visit(node, ancestorIds, currentCardId, depth, isRoot, inheritedBg, currentSvgScale, currentFrame) {
     if (!node || typeof node !== 'object' || depth > MAX_TRAVERSAL_DEPTH || totalCandidates >= MAX_CANDIDATE_SCAN) {
       return;
     }
@@ -1155,6 +1189,7 @@ export function extractVisualElementInventory(rootEl, options = {}) {
 
     // Track SVG viewBox downscale factor for <text> children inside this <svg>.
     let nextSvgScale = currentSvgScale;
+    let nextFrame = currentFrame;
     if (nodeTag === 'svg') {
       const vb = parseSvgViewBox(safeGetAttr(node, 'viewBox'));
       const svgRect = readNodeRect(node, invRectScale);
@@ -1162,6 +1197,11 @@ export function extractVisualElementInventory(rootEl, options = {}) {
         const rawScale = Math.min(svgRect.width / vb.width, svgRect.height / vb.height);
         if (Number.isFinite(rawScale) && rawScale > 0) {
           nextSvgScale = Math.round(rawScale * 10000) / 10000;
+          // AI 가 좌표를 직접 적는 아트보드 그림은 틀 밖이 잘린다. 그 안의 글자를 틀과 견주려고 틀을 내려보낸다.
+          if (classes.has('egd-artboard-svg') && css?.overflow !== 'visible') {
+            nextFrame = { rect: svgRect, viewBox: vb, scale: rawScale, drawn: children, clipped: [] };
+            svgFrames.push(nextFrame);
+          }
         }
       }
     }
@@ -1261,6 +1301,13 @@ export function extractVisualElementInventory(rootEl, options = {}) {
           ...(disabled ? { disabled: true } : {}),
         };
         candidates.push(item);
+        if (isSvgText && nextFrame && item.text) {
+          const svgClip = measureSvgClip(rect, nextFrame.rect);
+          if (svgClip) {
+            item.svgClip = svgClip;
+            nextFrame.clipped.push(item);
+          }
+        }
         nextAncestors = [...ancestorIds, tempId];
       }
     }
@@ -1269,11 +1316,16 @@ export function extractVisualElementInventory(rootEl, options = {}) {
     if (nodeTag === 'text') return;
 
     for (const child of children) {
-      visit(child, nextAncestors, nextCardId, depth + 1, false, childBg, nextSvgScale);
+      visit(child, nextAncestors, nextCardId, depth + 1, false, childBg, nextSvgScale, nextFrame);
     }
   }
 
-  visit(rootEl, [], rootCardId, 0, true, initialBg, null);
+  visit(rootEl, [], rootCardId, 0, true, initialBg, null, null);
+  for (const frame of svgFrames) {
+    if (!frame.clipped.length) continue;
+    const viewBox = viewBoxHoldingAll(frame, frame.drawn.map(node => readNodeRect(node, invRectScale)));
+    for (const item of frame.clipped) item.svgClip.viewBox = viewBox;
+  }
 
   const balanced = selectBalancedVisualElements(candidates, { maxElements, renumber: true });
 
@@ -1362,6 +1414,7 @@ function normalizeElementInput(raw, index) {
     zoom: parsePositiveNumber(raw.zoom) ?? 1,
     cardId: typeof raw.cardId === 'string' && raw.cardId.trim() ? raw.cardId.trim() : null,
     ...(svgScale !== null ? { svgScale } : {}),
+    ...(raw.svgClip && typeof raw.svgClip === 'object' ? { svgClip: raw.svgClip } : {}),
     ...(effectiveFontSizePx !== null ? { effectiveFontSizePx } : {}),
     ...(effectiveFontPx !== null ? { effectiveFontPx } : {}),
     ...(color ? { color } : {}),
@@ -1535,6 +1588,7 @@ function buildVisualAuditRepairSuggestions({
   useWorldRectsForBoard = true,
   rectScale,
   overlapThresholdPx2 = VISUAL_AUDIT_OVERLAP_MIN_PX2,
+  movableCardIds = null,
 }) {
   const suggestions = [];
   const cardRectById = new Map(allBoardCards.map((c) => [c.id, c.rect]));
@@ -1678,7 +1732,12 @@ function buildVisualAuditRepairSuggestions({
     const pairKey = `${finding.cardIds[0]}|${finding.cardIds[1]}|${finding.axis}`;
     if (seenAlignPairs.has(pairKey)) continue;
     seenAlignPairs.add(pairKey);
-    const [anchorId, shiftedId] = finding.cardIds;
+    // 점검을 맡긴 카드만 옮기라고 권한다. 사람이 두고 간 옆 카드가 짝이면 그 카드에 맞춘다.
+    let [anchorId, shiftedId] = finding.cardIds;
+    if (Array.isArray(movableCardIds) && !movableCardIds.includes(shiftedId)) {
+      if (!movableCardIds.includes(anchorId)) continue;
+      [anchorId, shiftedId] = [shiftedId, anchorId];
+    }
     const anchorGeom = useWorldRectsForBoard
       ? readWorldGeomForCard(anchorId, cardRectById.get(anchorId), cardWorldRect, cardWorldRects, cardId)
       : readWorldGeomForCard(anchorId, scaleFallbackRect(cardRectById.get(anchorId)), null, null, cardId);
@@ -1715,6 +1774,7 @@ function buildVisualAuditRepairSuggestions({
       && d.code !== 'placeholder_text'
       && d.code !== 'unreadable_font'
       && d.code !== 'svg_text_scaled_too_small'
+      && d.code !== 'svg_text_clipped'
       && d.code !== 'empty_or_collapsed_widget'
       && d.code !== 'low_contrast'
       && d.code !== 'inner_element_overlap'
@@ -1965,6 +2025,7 @@ export function auditVisualRegionGeometry(inventory, options = {}) {
     cardWorldRect = null,
     cardWorldRects = null,
     strictAlignment = false,
+    movableCardIds = null,
     strictContrast = false,
     strictCollapsedCheck = false,
     checkWidgetBodyScrollOverflow = null,
@@ -2112,6 +2173,19 @@ export function auditVisualRegionGeometry(inventory, options = {}) {
         overflowWidthPx,
         overflowHeightPx,
         detail: `${el.id} (${el.role}) text is clipped: ${parts.join('; ')}`,
+      });
+    }
+
+    // 2b-svg. Text drawn outside its artboard frame (viewBox) is not shown, and a bigger card does not bring it back.
+    if (el.svgClip) {
+      const sides = ['left', 'right', 'top', 'bottom'].filter((side) => el.svgClip[side] > 0).map((side) => `${side} +${el.svgClip[side]}px`);
+      defects.push({
+        code: 'svg_text_clipped',
+        severity: 'high',
+        elementId: el.id,
+        ...(el.cardId || cardId ? { cardId: el.cardId || cardId } : {}),
+        suggestedViewBox: el.svgClip.viewBox,
+        detail: `${el.id} (${el.role}) "${el.text.slice(0, 40)}" is cut off outside the drawing frame by ${sides.join(', ')}; set svg.viewBox to "${el.svgClip.viewBox}" to show everything`,
       });
     }
 
@@ -2784,6 +2858,7 @@ export function auditVisualRegionGeometry(inventory, options = {}) {
     useWorldRectsForBoard: allBoardCardsHaveWorldRects,
     rectScale,
     overlapThresholdPx2: safeOverlapMin,
+    movableCardIds,
   });
 
   const byCode = Object.create(null);

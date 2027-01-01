@@ -187,6 +187,37 @@ test('flag on: desk_inspect and egdesk_canvas_context via the single tool hide l
   }
 })
 
+test('가림 카드의 정보는 지워도 사용자가 닫아야 할 창이 있다는 안내는 남긴다', async () => {
+  const bridge = makeBridge()
+  let obstruction = 'window-dialog'
+  const fetchImpl = (url, init) => new URL(url).pathname === '/v1/desk/inspect'
+    ? Response.json({
+      ok: true, live: true, opaque: true, ontologyMapObstruction: obstruction,
+      note: CANARY.loginTitle, screenEvidence: { source: CANARY.privateTitle, image: true },
+      cards: reportCards(bridge.state),
+    })
+    : bridge.fetchImpl(url, init)
+  const core = createEgdeskMcpServer({ baseUrl: BASE, env: { EGDESK_LEGACY_TOOL_REDACT: 'on' }, fetchImpl, readFile: () => '' })
+  const call = await guided(core)
+  const inspect = async () => {
+    const text = (await call('desk_inspect')).content[0].text
+    assertNoLegacyLeaks(text)
+    const body = JSON.parse(text)
+    assert.equal(body.opaque, true)
+    assert.equal(body.cards.find(c => c.cardId === 'card-lr-auth').opaque, true)
+    return body
+  }
+  const seen = await inspect()
+  assert.equal(seen.visibleCardsRead, false)
+  assert.equal(seen.ontologyMapObstruction, obstruction)
+  assert.deepEqual(seen.screenEvidence, { source: 'obstructed', image: false })
+  assert.match(seen.note, /Firefox 대화상자/)
+  obstruction = null
+  const restored = await inspect()
+  assert.equal(restored.note, undefined)
+  assert.equal(restored.screenEvidence, undefined)
+})
+
 test('flag on: card read tools via the single tool mask PII in titles (login/private already refused by the reader)', async () => {
   const bridge = makeBridge()
   const core = createEgdeskMcpServer({ baseUrl: BASE, env: { EGDESK_LEGACY_TOOL_REDACT: 'on' }, fetchImpl: bridge.fetchImpl, readFile: () => '' })

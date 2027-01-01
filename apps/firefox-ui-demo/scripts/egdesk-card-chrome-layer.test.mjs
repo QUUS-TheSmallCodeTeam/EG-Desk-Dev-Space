@@ -146,6 +146,15 @@ function createMiniDom({ viewportWidth = 1280, viewportHeight = 720 } = {}) {
       this.children.push(child);
       return child;
     }
+    insertBefore(child, reference) {
+      if (!reference) return this.appendChild(child);
+      if (child.parentNode) child.parentNode.removeChild(child);
+      const at = this.children.indexOf(reference);
+      assert.notEqual(at, -1);
+      this.children.splice(at, 0, child);
+      child.parentNode = this;
+      return child;
+    }
     removeChild(child) {
       const idx = this.children.indexOf(child);
       if (idx >= 0) this.children.splice(idx, 1);
@@ -634,6 +643,18 @@ test('5. All card types (browser, terminal, file, memo, ontology), Layer 2 resiz
   assert.equal(ctrl.getItemForCard('c-term').querySelector('[data-chrome-action="close"]').getAttribute('aria-label'), '터미널 닫기');
   assert.equal(ctrl.getItemForCard('c-file').querySelector('.egd-card-chrome-title').textContent, '파일');
   assert.equal(ctrl.getItemForCard('c-onto').querySelector('.egd-card-chrome-title').textContent, '온톨로지');
+
+  const origin = () => ctrl.getItemForCard('c-onto').querySelector('.egd-card-chrome-origin');
+  assert.equal(origin(), null);
+  onto.card._agentMark = { placement: 'new', by: 'Codex' };
+  ctrl.syncNow();
+  assert.equal(origin().textContent, 'AI가 놓음');
+  assert.equal(ctrl.getItemForCard('c-onto').querySelector('.egd-card-chrome-title').textContent, '온톨로지');
+  for (const marker of [{ placement: 'reopened' }, { by: 'AI' }, null]) {
+    onto.card._agentMark = marker;
+    ctrl.syncNow();
+    assert.equal(origin(), null, '다시 연 카드와 출처가 불분명한 카드에는 표시하지 않는다');
+  }
 
   // Memo is fixed-frame (not resizable); Browser is resizable via Layer 2 SE handle
   assert.equal(ctrl.getItemForCard('c-memo').getAttribute('data-resizable'), '0');

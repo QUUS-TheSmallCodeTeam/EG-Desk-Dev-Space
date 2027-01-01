@@ -1,0 +1,113 @@
+{
+  "version": 4,
+  "about": "공용 보드의 기기·계정·Agent 권한과 가상 PC의 출처",
+  "pages": [
+    {
+      "id": "rule/remote-browser-sharing-authority",
+      "kind": "rule",
+      "area": "browser",
+      "rankTier": 4,
+      "docStatus": "Proposed",
+      "title": "같은 업무 사이트의 보기·제어·저장 권한",
+      "readWhen": "같은 주소를 각자 열거나 상대의 로그인된 카드 화면을 보고 입력할 때 설계 경계를 볼 때",
+      "aliases": [
+        "같은 주문 각자 열기",
+        "원격 Browser Card 시청",
+        "공용 보드 조작권",
+        "외부 저장 미확인"
+      ],
+      "summary": "Board 참여, 로그인된 화면 보기, 입력, 외부 저장을 각각 확인한다.",
+      "body": [
+        "- Board 배치는 권한 있는 공유 객체의 상태다. 개인 카메라·확대와 브라우저 계정은 분리한다. 같은 주소를 열면 각자 로그인한 사이트가 해당 주문을 판단한다. 상대 카드 보기·번갈아 입력·대리 조회 결과만 받기는 별도 허가다.",
+        "- 시청자는 승인된 카드에 실제로 나타나는 메뉴·저장 전 입력을 볼 수 있다. 시청에 키 기록, 모델 전송, 녹화, 외부 저장은 포함하지 않는다. 보기권이 끝난 원격 입력을 중지하고, 이미 받은 결과나 단절 장치 상태는 회수로 단정하지 않는다.",
+        "- 사이트 저장은 지정 실행자가 한 번 수행하고 서버 응답·재조회로 확인한다. 열기만으로 읽음이나 작성 중 자동 저장이 가능한 사이트는 승인된 안전한 사본 또는 검증된 읽기 경로를 쓴다. 원격 공유는 문서의 설계 단계다."
+      ],
+      "sources": [
+        {
+          "path": "apps/firefox-ui-demo/docs/BOARD_COLLABORATION_AND_CROSS_AGENT_DESIGN.md",
+          "headings": [
+            "같은 사이트처럼 보여도, 무엇을 함께 쓰는지가 다르다",
+            "입장한 뒤 바뀐 상태는 누가 반영하는가"
+          ],
+          "sha256": "4d259226770e3924867aaaf2498115ac48ec599b76856ddcab79c2f14d339f76"
+        }
+      ],
+      "links": [
+        "protocol/joint-board-card-disclosure",
+        "protocol/browser-grant-continuity"
+      ]
+    },
+    {
+      "id": "rule/peer-agent-work-account-scope",
+      "kind": "rule",
+      "area": "chat",
+      "rankTier": 4,
+      "docStatus": "Proposed",
+      "title": "동료 Agent가 카드에서 일할 때의 계정과 결과 범위",
+      "readWhen": "동료 Agent를 내 업무 카드나 상대 카드에서 실행하거나 제삼자에게 재위임하는 설계를 검토할 때",
+      "aliases": [
+        "동료 Agent 위임",
+        "Agent 소유자 업무 계정",
+        "상대 Agent 실행기",
+        "재위임 공개 범위"
+      ],
+      "summary": "계속되는 협업에서는 Agent 사용, 업무 계정, 카드 열람과 결과 공개를 따로 허용하는 설계를 검토한다.",
+      "body": [
+        "- 동료의 Agent 버전을 쓸 허가와 해당 카드·호스트·사이트 계정에서 작업할 권한을 별도로 확인한다. 모델 처리처·계정의 비용 주체, 조회 조건, 결과 수신자와 만료도 각각 표시한다. 표시 이름이나 현재 전면 계정으로 실행자를 유추하지 않는다.",
+        "- 상대 계정, 개인 DM·온톨로지·설정 원문·별도 Agent의 도구는 넘기지 않는다. 보고는 최소 필드를 코드에서 제한하고, 자료를 재위임할 때는 새 수신자와 처리 장소를 확인한다.",
+        "- 한 카드의 입력권은 한 주체에 두고 같은 주문을 여러 창에서 쓸 때 서비스 차원의 버전을 대조한다. 시작·도구·외부 효과·게시 때 유효한 범위를 확인하고 회수된 답은 미리보기나 알림에도 보내지 않는다. 원격 직접 호출 검증은 미실행이다."
+      ],
+      "sources": [
+        {
+          "path": "apps/firefox-ui-demo/docs/BOARD_COLLABORATION_AND_CROSS_AGENT_DESIGN.md",
+          "headings": [
+            "서로의 Agent 사용: Agent 소유자와 업무 계정을 분리한다",
+            "같은 카드에서 사용자가 알아야 할 최소 표시 (문구 제안)",
+            "구현을 받아들일 때 확인할 사례 (미실행)"
+          ],
+          "sha256": "5d4888bb689bd86984dcc584f39db7174e4a0bbf31a33a1b039eae94beb4d327"
+        }
+      ],
+      "links": [
+        "protocol/board-thread-delivery",
+        "protocol/virtual-pc",
+        "protocol/board-agent-single-delegation"
+      ]
+    },
+    {
+      "id": "protocol/vpc-history-and-provenance",
+      "kind": "protocol",
+      "area": "runtime",
+      "rankTier": 4,
+      "docStatus": "Locked",
+      "title": "가상 PC를 보관하거나 정리한 뒤 대화와 출처 보기",
+      "readWhen": "가상 PC를 해지한 뒤 대화를 다시 열거나 온톨로지의 출처 칩에 정리 상태가 표시될 때",
+      "aliases": [
+        "VPC_PURGED_SOURCE_NOTICE",
+        "VPC_SESSION_NOT_ACTIVE",
+        "vpcSources",
+        "vpc-receipts"
+      ],
+      "summary": "보관한 가상 PC 대화는 읽기 전용으로 열고, 정리 뒤에는 원문 대신 정리 안내와 출처 상태를 본다.",
+      "body": [
+        "- 가상 PC마다 chat/vpc-<slug>.sqlite에서 그 세션의 현재·과거 대화를 읽는다. 활성 세션에서만 새 메시지를 쓰며 보관·해지·정리 상태는 VPC_SESSION_NOT_ACTIVE다. 정리 후에는 원문 대신 읽기 전용 정리 안내를 준다.",
+        "- 검증하고 가린 사실을 소유자 온톨로지로 단방향 보낸다. 가상 PC는 승인된 사람 결정을 덮어쓰지 않는다. 실제 출처 대화가 정리되면 vpcSources와 화면 출처 칩에 정리 상태를 보여 준다.",
+        "- 브로커 영수증은 소유자 전용 0600 정규 파일로 저장하고 6천 줄 또는 2 MiB에서 1.5 MiB로 줄인다. 가상 PC는 같은 기기의 논리 분리이며 원격 OS 화면이나 본인 계정에 자체 접근하지 않는다."
+      ],
+      "sources": [
+        {
+          "path": "apps/firefox-ui-demo/docs/BOARD_COLLABORATION_AND_CROSS_AGENT_DESIGN.md",
+          "headings": [
+            "2. 모듈 구성과 집행 경계",
+            "3. Round 2026-12-17 Part II 완성 항목 (Living Virtual PC 제품화)"
+          ],
+          "sha256": "728f1f671f83b2e41c42f6f59ab815a8ff40c1aca1aaf18c28fb4ce08d562ebd"
+        }
+      ],
+      "links": [
+        "protocol/virtual-pc",
+        "protocol/ontology-capability-evidence-grades"
+      ]
+    }
+  ]
+}

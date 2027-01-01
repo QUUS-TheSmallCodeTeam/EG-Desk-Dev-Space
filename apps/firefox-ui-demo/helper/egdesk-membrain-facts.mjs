@@ -151,12 +151,12 @@ export const SAID_CHARS = 60
 
 /** The listed things a fact may attach to: real targets (never description pages, facts or another Agent's records); things used in a snapshot come first.
  *  focus (L138): only the things used in a snapshot (when there is at least one; otherwise the full list, as before). */
-export function factTargets(graph, { limit = MAX_FACT_TARGETS, focus = false } = {}) {
+export function factTargets(graph, { limit = MAX_FACT_TARGETS, focus = false, agentProfileId = null } = {}) {
   const used = new Set((Array.isArray(graph?.occurrences) ? graph.occurrences : []).map(item => item?.conceptId))
   // focus: a thing the person already recorded a fact about (e.g. one made by EGDESK_MEMBRAIN_NEW_THING) is part of their records too, though no
   // snapshot uses it; without it a later fact about the same thing could never attach to it (found in the real window, round m)
   const recorded = focus ? new Set((Array.isArray(graph?.edges) ? graph.edges : []).filter(edge => (edge?.type ?? edge?.kind) === 'fact').map(edge => edge?.to ?? edge?.target)) : new Set()
-  const pool = conceptPool(graph, { limit: 100000 })
+  const pool = conceptPool(graph, { limit: 100000, agentProfileId })
   const first = pool.filter(item => used.has(item.id) || recorded.has(item.id))
   if (focus && first.length) return first.slice(0, limit)
   return [...first, ...pool.filter(item => !used.has(item.id))].slice(0, limit)
@@ -225,7 +225,7 @@ function resolveFactKind(answers, { changeFact = false, stateChange = false, bro
   return { ...kind, state: 'accepted', value: pChanged >= pFact ? 'changed' : 'fact', confidence: combined, margin }
 }
 
-export async function planFact({ graph, message, client, thresholds: overrides, timeoutMs, signal, recent = [], focus = false, changeFact = false, stateChange = false, broadFact = false, newThing = false, factRecent = false, multiThing = false, guide = false, whole = '', research = false } = {}) {
+export async function planFact({ graph, message, client, thresholds: overrides, timeoutMs, signal, recent = [], focus = false, changeFact = false, stateChange = false, broadFact = false, newThing = false, factRecent = false, multiThing = false, guide = false, whole = '', research = false, agentProfileId = null } = {}) {
   if (!client) return { status: 'skipped', reason: 'not_configured' }
   const thresholds = decisionThresholds(overrides)
   const earlier = factRecent === true ? cleanFactRecent(recent) : cleanRecent(recent)
@@ -236,7 +236,7 @@ export async function planFact({ graph, message, client, thresholds: overrides, 
   const focused = focus === true || changeFact === true
   const stateChangeOn = changeFact === true && (stateChange === true || newThing === true)
   const broadFactOn = broadFact === true
-  const targets = factTargets(graph, { focus: focused })
+  const targets = factTargets(graph, { focus: focused, agentProfileId })
   // L169 (flag EGDESK_MEMBRAIN_NEW_THING): with nothing listed, the kind is still asked (a fact about a new thing); without the flag nothing changes
   if (!targets.length && newThing !== true && guide !== true) return { status: 'none', reason: 'no_target' }
   const options = !targets.length ? null : uniqueOptions([...targets.map(item => ({ label: item.label, description: focused ? focusedDescription(graph, nodes, item, { stateChange: stateChangeOn }) : compactText(nodes.get(item.id)?.summary || item.type || '', 120), item })),
@@ -395,10 +395,10 @@ export const MULTI_RECENT_RULE = 'The message may point at things named before (
 export const MULTI_RECENT_HEADING = 'Earlier messages of the person in this conversation (oldest first):'
 export const MULTI_KNOWN_HEADING = 'Known things of the person (names only):'
 /** The names of the things that already carry a fact (the person's recorded things), at most MAX_MULTI_KNOWN. */
-export function recordedFactNames(graph, { limit = MAX_MULTI_KNOWN } = {}) {
+export function recordedFactNames(graph, { limit = MAX_MULTI_KNOWN, agentProfileId = null } = {}) {
   const recorded = new Set((Array.isArray(graph?.edges) ? graph.edges : []).filter(edge => (edge?.type ?? edge?.kind) === 'fact').map(edge => edge?.to ?? edge?.target))
   const names = []
-  for (const item of conceptPool(graph, { limit: 100000 })) { if (recorded.has(item.id) && item.label && !names.includes(item.label)) names.push(item.label); if (names.length >= limit) break }
+  for (const item of conceptPool(graph, { limit: 100000, agentProfileId })) { if (recorded.has(item.id) && item.label && !names.includes(item.label)) names.push(item.label); if (names.length >= limit) break }
   return names
 }
 export function multiThingPrompt({ message, count, maxChars = 40, max = MAX_MULTI_THINGS, earlier = [], known = [] }) {

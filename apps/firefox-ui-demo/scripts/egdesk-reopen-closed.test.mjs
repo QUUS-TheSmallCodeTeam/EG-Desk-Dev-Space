@@ -69,12 +69,12 @@ test('any visible part leaves the view still; completely outside remembers first
     if (!pan) assert.deepEqual(w.events, [c.record, 'show']); else { assert.deepEqual(w.events, [c.record,'remember',pan]); [...w.timers.values()][0].f(); assert.equal(w.events.at(-1), 'show'); }
   }
 });
-test('chip is replaced, still there after 8 s, stale clicks do nothing, used it stays for the ones closed before and goes with the last', () => {
+test('chip is replaced on close, survives 8 s, and disappears when the shortcut restores the last record', () => {
   const w = world(); w.close([w.card('a')]); const old = w.chips[0]; w.close([w.card('b')]); assert.ok(old.removed); w.press(old); assert.equal(w.events.length, 0);
   const current = w.chips[1]; assert.equal(current.icon, 'reopen'); // Main: its own shape (P13) assert.equal(current.title, current['aria-label']);
   assert.equal(w.timers.size, 0); w.paint(); const timer = [...w.timers.values()][0]; assert.equal(timer.ms, 8000); timer.f(); assert.equal(current.removed, undefined); assert.equal(w.api.session().stack.length, 2);
-  w.close([w.card('c')]); w.press(); assert.equal(w.chips.at(-1).removed, undefined); assert.equal(w.events[0].id, 'c');
-  w.press(); w.press(); assert.ok(w.chips.at(-1).removed); assert.deepEqual(w.events.filter(event => event.id).map(event => event.id), ['c', 'b', 'a']);
+  w.close([w.card('c')]); w.key(); assert.equal(w.chips.at(-1).removed, undefined); assert.equal(w.events[0].id, 'c');
+  w.key(); w.press(); assert.ok(w.chips.at(-1).removed); assert.deepEqual(w.events.filter(event => event.id).map(event => event.id), ['c', 'b', 'a']);
 });
 test('look off leaves keyboard working; text fields, content, terminal, composition and other chords retain their key', () => {
   const w = world(true,false); w.close([w.card('a')]); for (const extra of [{target:{closest:()=>true}}, {target:{isContentEditable:true}}, {target:{ownerDocument:{}}}, {isComposing:true}, {ctrlKey:true}, {metaKey:false}, {shiftKey:false}]) assert.equal(w.key(extra), false);
@@ -144,7 +144,7 @@ test('a null or throwing restorer does not spend the close; retry succeeds', () 
 test('waiting stops when another kept card arrives or the flag turns off', () => {
   const w = world(), a = w.card('a'), b = w.card('b'); a.isConnected = b.isConnected = true;
   w.close([a]); w.press(); w.close([b]); assert.equal(w.observers.size, 0); assert.ok(w.chips[0].removed);
-  w.press(); assert.equal(w.observers.size, 1); w.cap(false); assert.equal(w.observers.size, 0); assert.equal(w.timers.size, 0);
+  w.key(); assert.equal(w.observers.size, 1); w.cap(false); assert.equal(w.observers.size, 0); assert.equal(w.timers.size, 0);
   assert.deepEqual(w.events, []);
 });
 test('a Board-scoped anchor reuses the existing recorded owner, never guesses an owner', () => {

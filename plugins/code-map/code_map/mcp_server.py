@@ -171,6 +171,11 @@ class Server:
             return 'Updated note %s.\n%s' % (note['id'], views.note_line(note))
         if name == 'map_refresh':
             result = scan_mod.scan(store, root)
+            if result.get('skipped_foreign_extractor'):
+                raise ToolError(
+                    'this map is managed by Rust code-map (symbol_extractor=%s); Python v0 will not overwrite it'
+                    % result['skipped_foreign_extractor']
+                )
             return ('Rescanned %s: %d files, %d symbols, %d edges; %d files parsed, %d reused; %d notes became stale.'
                     % (os.path.basename(root), result['files'], result['symbols'], result['edges'], result['parsed'], result['reused'], result['newly_stale']))
         raise ToolError('unknown tool ' + str(name))

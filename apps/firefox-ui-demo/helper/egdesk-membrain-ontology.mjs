@@ -1,7 +1,7 @@
 import { normalizeSubjectKey } from './egdesk-ontology-lint.mjs'
 import { createHash, randomUUID } from 'node:crypto'
 import { candidatesFromOntologyGraph, planTimelineTransition } from './egdesk-context-setup.mjs'
-import { AGENT_SCOPE_TEXT, graphForAgent, sameCommonFactIds, scopeAgentOf, standingCommonFactIds } from './egdesk-ontology-agent-scope.mjs'
+import { AGENT_SCOPE_TEXT, graphForAgent, isProhibitedRecord, sameCommonFactIds, scopeAgentOf, standingCommonFactIds } from './egdesk-ontology-agent-scope.mjs'
 import { MEMBRAIN_FACT_TEXT, MEMBRAIN_GUIDE_TEXT, MEMBRAIN_NEW_THING_TEXT, guideConfirmText, guideNamePrompt, askRememberPrev, cleanPrev, factConfirmText, factStatementPrompt, multiFactConfirmText, MULTI_THING_TEXT, multiThingPrompt, recordedFactNames, cleanFactRecent, newFactConfirmText, newThingNamePrompt, planFact, prevFactConfirmText, readFactStatement, readMultiThings, withPreviousAnswer } from './egdesk-membrain-facts.mjs'
 import { planTimeSuffix } from './egdesk-membrain-plan-time.mjs'
 import { MEMBRAIN_PAST_TEXT, partWithBelow, readChangeTime, checkCreateDraft, conceptPool, createConfirmText, createPrompt, cleanRecent, createWrite, planCreate, subjectsOfGraph } from './egdesk-membrain-create.mjs'
@@ -149,8 +149,9 @@ export function narrativePrompt({ message, plannedTitle, plannedBody, currentTit
  * The labels of the occurrences recorded in that snapshot, in their order, once each, clipped; what the decision model reads beside the plan's title.
  */
 export function planDescription(graph, snapshotId) {
+  const safeGraph = graphForAgent(graph, null)
   const labels = []
-  for (const occurrence of Array.isArray(graph?.occurrences) ? graph.occurrences : []) {
+  for (const occurrence of Array.isArray(safeGraph?.occurrences) ? safeGraph.occurrences : []) {
     if (occurrence?.snapshotId !== snapshotId) continue
     const label = typeof occurrence.label === 'string' ? occurrence.label.replace(/\s+/g, ' ').trim() : ''
     if (label && !labels.includes(label)) labels.push(label)
@@ -175,7 +176,8 @@ export function planDescription(graph, snapshotId) {
  */
 export const PLAN_SUMMARY_MAX = 200
 export function planSnapshotSummary(graph, snapshotId) {
-  const nodes = (Array.isArray(graph?.nodes) ? graph.nodes : []).filter(node => node && node.snapshotId === snapshotId && typeof node.summary === 'string' && node.summary.trim())
+  const safeGraph = graphForAgent(graph, null)
+  const nodes = (Array.isArray(safeGraph?.nodes) ? safeGraph.nodes : []).filter(node => node && node.snapshotId === snapshotId && typeof node.summary === 'string' && node.summary.trim())
   const node = nodes.find(item => item.type === 'composite_snapshot') ?? nodes[0]
   return node ? compactText(node.summary, PLAN_SUMMARY_MAX) : ''
 }
@@ -195,11 +197,12 @@ export function planItemSummary(graph, snapshotId, { rich = false } = {}) {
  */
 export async function planStructureChange({ graph, snapshotId, planTitle, message, client, thresholds: overrides, timeoutMs, signal, recent = [], structureQuestion = false } = {}) {
   const thresholds = decisionThresholds(overrides)
-  const nodes = new Map((Array.isArray(graph?.nodes) ? graph.nodes : []).map(node => [node.id, node]))
+  const safeGraph = graphForAgent(graph, null)
+  const nodes = new Map((Array.isArray(safeGraph?.nodes) ? safeGraph.nodes : []).map(node => [node.id, node]))
   const asked = structureQuestion === true
   const parts = []
   const labelOf = occurrence => compactText(occurrence.label || nodes.get(occurrence.conceptId)?.label || occurrence.conceptId, 80)
-  const occurrences = (Array.isArray(graph?.occurrences) ? graph.occurrences : []).filter(item => item?.snapshotId === snapshotId)
+  const occurrences = (Array.isArray(safeGraph?.occurrences) ? safeGraph.occurrences : []).filter(item => item?.snapshotId === snapshotId)
   // L144 (same flag): only the branches are options (see egdesk-membrain-branch.mjs); the names below a branch and the concept's aliases go into its option text
   const view = asked ? branchView(occurrences, nodes, labelOf) : null
   const branchOf = occurrence => view?.branches.find(entry => entry.occurrence === occurrence)
@@ -260,7 +263,7 @@ export async function planStructureChange({ graph, snapshotId, planTitle, messag
   }
   const from = nodes.get(part.conceptId)
   if (!from) return { status: 'uncertain', receipt }
-  const pool = [...nodes.values()].filter(node => node.id !== from.id && node.layer === from.layer && node.type === from.type && node.snapshotId == null && node.timeSlice == null).slice(0, 253)
+  const pool = [...nodes.values()].filter(node => node.id !== from.id && node.layer === from.layer && node.type === from.type && node.snapshotId == null && node.timeSlice == null && node.scope == null && !isProhibitedRecord(node) && node.type !== 'fact' && node.type !== 'agent_note').slice(0, 253)
   const toOptions = uniqueOptions([...pool.map(node => ({ label: node.label || node.id, description: node.summary, item: node })),
     { label: asked ? CONCEPT_NONE_NEW : CONCEPT_NONE, description: asked ? 'What replaces it is not among the listed concepts: a new concept.' : 'None of the listed concepts is what replaces it.', item: null }])
   let toId = null, toLabel = null
@@ -286,7 +289,7 @@ export async function planStructureChange({ graph, snapshotId, planTitle, messag
  * anything unsure, unreadable, failing, or a different target that cannot be named is 'rest' (nothing is proposed). Nothing is written here.
  * → { status: 'same'|'structure'|'rest', structure?, receipt }
  */
-export async function planCompleteTarget({ graph, snapshotId, planTitle, message, client, thresholds: overrides, timeoutMs, signal, recent = [], richSummary = false, checkValue = false, checkChange = false } = {}) {
+export async function planCompleteTarget({ graph, snapshotId, planTitle, message, client, thresholds: overrides, timeoutMs, signal, recent = [], richSummary = false, checkValue = false, checkChange = false, structureQuestion = false } = {}) {
   const thresholds = decisionThresholds(overrides)
   const hasParts = (Array.isArray(graph?.occurrences) ? graph.occurrences : []).some(item => item?.snapshotId === snapshotId && item.parentRef != null)
   if (!client || (!hasParts && !checkValue && !checkChange)) return { status: checkValue || checkChange ? 'rest' : 'same', receipt: null }
@@ -321,7 +324,7 @@ export async function planCompleteTarget({ graph, snapshotId, planTitle, message
   if (chosen === 'plan_change') return { status: 'plan_change', receipt }
   if (chosen === 'same') return { status: 'same', receipt }
   if (chosen !== 'different') return { status: 'rest', receipt }
-  const named = await planStructureChange({ graph, snapshotId, planTitle, message, client, thresholds: overrides, timeoutMs, signal, recent })
+  const named = await planStructureChange({ graph, snapshotId, planTitle, message, client, thresholds: overrides, timeoutMs, signal, recent, ...(structureQuestion === true ? { structureQuestion: true } : {}) })
   receipt.structure = named.receipt
   return named.status === 'structure' ? { status: 'structure', structure: named.structure, receipt } : { status: 'rest', receipt }
 }
@@ -539,7 +542,7 @@ export function createMembrainOntology({ enabled, dreamFor = null, oneTimeOf = n
     if (plan.proposal?.to === 'present' && completeCheckOn() && factsOn() && changeFactOn()
       && (autoOn() || graphForAgent(graph, agent?.profileId ?? null).nodes?.some(n => n?.type === 'fact'))) {
       const p = plan.proposal
-      checked = await planCompleteTarget({ graph, snapshotId: p.itemId.slice(SNAPSHOT_PREFIX.length), planTitle: p.title, message: text, client: askClient, thresholds, recent: planRecent, richSummary: planSummaryOn(), checkValue: true })
+      checked = await planCompleteTarget({ graph, snapshotId: p.itemId.slice(SNAPSHOT_PREFIX.length), planTitle: p.title, message: text, client: askClient, thresholds, recent: planRecent, richSummary: planSummaryOn(), checkValue: true, ...(structureQuestionOn() ? { structureQuestion: true } : {}) })
       if (resting()) return { status: 'skipped', reason: 'provider_fallback' }
       if (checked.status === 'rest' || (agent && checked.status === 'structure')) return { status: 'uncertain', reason: 'completion_or_fact', receipt: { ...plan.receipt, completeTarget: checked.receipt } }
       if (checked.status === 'fact') plan = { status: 'none', receipt: { ...plan.receipt, completeTarget: checked.receipt } }
@@ -567,7 +570,7 @@ export function createMembrainOntology({ enabled, dreamFor = null, oneTimeOf = n
       if (noted) return { status: 'applied', changeId: noted.changeId }
       const stateChangeFact = changeFactOn() && (newThingOn() || (autoOn() && partialStepOn() && completeCheckOn()))
       const broadFact = conflictOn() || stateChangeFact
-      const found = await planFact({ graph: graphForAgent(graph, agent?.profileId ?? null), message: judged, client: askClient, thresholds, recent: await factEarlierWith(turn, text, whole), ...(whole && factRecentOn() ? { whole } : {}), ...(factTargetsOn() ? { focus: true } : {}), ...(changeFactOn() ? { changeFact: true } : {}), ...(stateChangeFact ? { stateChange: true } : {}), ...(broadFact ? { broadFact: true } : {}), ...(newThingOn() ? { newThing: true } : {}), ...(factRecentOn() ? { factRecent: true } : {}), ...(multiThingOn() ? { multiThing: true } : {}), ...(guideOn() ? { guide: true } : {}), ...(researchOn() ? { research: true } : {}) })
+      const found = await planFact({ graph: graphForAgent(graph, agent?.profileId ?? null), message: judged, client: askClient, thresholds, recent: await factEarlierWith(turn, text, whole), ...(whole && factRecentOn() ? { whole } : {}), ...(factTargetsOn() ? { focus: true } : {}), ...(changeFactOn() ? { changeFact: true } : {}), ...(stateChangeFact ? { stateChange: true } : {}), ...(broadFact ? { broadFact: true } : {}), ...(newThingOn() ? { newThing: true } : {}), ...(factRecentOn() ? { factRecent: true } : {}), ...(multiThingOn() ? { multiThing: true } : {}), ...(guideOn() ? { guide: true } : {}), ...(researchOn() ? { research: true } : {}), ...(agent ? { agentProfileId: agent.profileId } : {}) })
       if (resting()) return { status: 'skipped', reason: 'provider_fallback' }
       // a fact was stated but could not be placed, or nobody could tell: its words may still correct something the memory holds
       if (correctionFirstOn() && (found.status === 'fallback' || (found.status === 'uncertain' && found.receipt?.kind?.state === 'accepted'))) correctionLog.unclear(asked.conversationId, whole ?? text)
@@ -609,7 +612,7 @@ export function createMembrainOntology({ enabled, dreamFor = null, oneTimeOf = n
     const kind = proposal.to === 'present' ? 'complete' : 'cancel'
     // Round l (L129): does the completion speak of the plan's own parts, or of something else? Different and named: proposed as completed WITH the change; different but unsure: rested.
     if (!checked && kind === 'complete' && completeCheckOn()) {
-      checked = await planCompleteTarget({ graph, snapshotId: proposal.itemId.slice(SNAPSHOT_PREFIX.length), planTitle: proposal.title, message: text, client: askClient, thresholds, ...(planRecent.length ? { recent: planRecent } : {}), ...(planSummaryOn() ? { richSummary: true } : {}) })
+      checked = await planCompleteTarget({ graph, snapshotId: proposal.itemId.slice(SNAPSHOT_PREFIX.length), planTitle: proposal.title, message: text, client: askClient, thresholds, ...(planRecent.length ? { recent: planRecent } : {}), ...(planSummaryOn() ? { richSummary: true } : {}), ...(structureQuestionOn() ? { structureQuestion: true } : {}) })
       if (resting()) return { status: 'skipped', reason: 'provider_fallback' }
       if (checked.status === 'rest' || (checked.status === 'structure' && agent)) return { status: 'uncertain', reason: 'complete_target', receipt: { ...plan.receipt, completeTarget: checked.receipt } }
     }
@@ -688,19 +691,20 @@ export function createMembrainOntology({ enabled, dreamFor = null, oneTimeOf = n
       if (entry.multi) {
         // Round m (L182): the engine names the things and one fact line each; a name the graph already has is that thing; everything is one change (one revert removes it all)
         if (!newThingOn() || !multiThingOn()) return fail(job, 'disabled')
-        const named = await ask(multiThingPrompt({ message: entry.message, count: entry.multi.count, maxChars: MAX_CONCEPT_NAME, ...(factRecentOn() ? { earlier: entry.multi.recent ?? [], known: recordedFactNames(graphForAgent(graph, entry.agent?.profileId ?? null)) } : {}) }))
+        const named = await ask(multiThingPrompt({ message: entry.message, count: entry.multi.count, maxChars: MAX_CONCEPT_NAME, ...(factRecentOn() ? { earlier: entry.multi.recent ?? [], known: recordedFactNames(graphForAgent(graph, privateTo?.profileId ?? null), { agentProfileId: privateTo?.profileId ?? null }) } : {}) }))
         if (!('raw' in named)) return fail(job, named.reason)
         const read = readMultiThings(named.raw, { checkName: raw => checkConceptName(raw) })
         if (!read.things) return fail(job, read.reason)
-        const pool = conceptPool(graph, { limit: 100000 })
+        const pool = conceptPool(graph, { limit: 100000, agentProfileId: privateTo?.profileId ?? null })
         const nodesById = new Map((Array.isArray(graph?.nodes) ? graph.nodes : []).map(node => [node?.id, node]))
+        const orderedPool = privateTo ? [...pool.filter(item => scopeAgentOf(nodesById.get(item.id)) === privateTo.profileId), ...pool.filter(item => scopeAgentOf(nodesById.get(item.id)) !== privateTo.profileId)] : pool
         const findSameConcept = (rawName) => {
           const exact = rawName.trim().toLowerCase()
-          const hitExact = pool.find(item => item.label.trim().toLowerCase() === exact)
+          const hitExact = orderedPool.find(item => item.label.trim().toLowerCase() === exact)
           if (hitExact) return hitExact
           const normWant = normalizeSubjectKey(rawName)
           if (!normWant) return null
-          return pool.find(item => {
+          return orderedPool.find(item => {
             if (normalizeSubjectKey(item.label) === normWant) return true
             const rawNode = nodesById.get(item.id)
             return Array.isArray(rawNode?.aliases) && rawNode.aliases.some(alias => normalizeSubjectKey(alias) === normWant)
@@ -732,18 +736,33 @@ export function createMembrainOntology({ enabled, dreamFor = null, oneTimeOf = n
         if (!('raw' in named)) return fail(job, named.reason)
         const checkedName = checkConceptName(named.raw)
         if (!checkedName.name) return fail(job, checkedName.reason)
-        const poolAll = conceptPool(graph, { limit: 100000 })
+        const poolAll = conceptPool(graph, { limit: 100000, agentProfileId: privateTo?.profileId ?? null })
         const nodesByIdAll = new Map((Array.isArray(graph?.nodes) ? graph.nodes : []).map(node => [node?.id, node]))
+        const orderedPoolAll = privateTo ? [...poolAll.filter(item => scopeAgentOf(nodesByIdAll.get(item.id)) === privateTo.profileId), ...poolAll.filter(item => scopeAgentOf(nodesByIdAll.get(item.id)) !== privateTo.profileId)] : poolAll
         const exactWant = checkedName.name.trim().toLowerCase()
         const normWant = normalizeSubjectKey(checkedName.name)
-        const same = poolAll.find(item => item.label.trim().toLowerCase() === exactWant)
-          || (normWant ? poolAll.find(item => {
+        const same = orderedPoolAll.find(item => item.label.trim().toLowerCase() === exactWant)
+          || (normWant ? orderedPoolAll.find(item => {
             if (normalizeSubjectKey(item.label) === normWant) return true
             const rawNode = nodesByIdAll.get(item.id)
             return Array.isArray(rawNode?.aliases) && rawNode.aliases.some(alias => normalizeSubjectKey(alias) === normWant)
           }) : null)
         if (same) { aboutId = same.id; about = graph.nodes.find(node => node.id === same.id) }
         else { about = { id: null, label: checkedName.name }; newConcept = { label: checkedName.name, body: `# ${checkedName.name}\n\n${(entry.guide ? MEMBRAIN_GUIDE_TEXT : MEMBRAIN_NEW_THING_TEXT).thingBody(checkedName.name)}` } }
+      } else if (about && about.scope != null && !privateTo) {
+        const commonPool = conceptPool(graph, { limit: 100000 })
+        const nodesByIdCommon = new Map((Array.isArray(graph?.nodes) ? graph.nodes : []).map(node => [node?.id, node]))
+        const promotedLabel = typeof about.label === 'string' && about.label.trim() ? about.label.trim() : about.id
+        const exactWant = promotedLabel.toLowerCase()
+        const normWant = normalizeSubjectKey(promotedLabel)
+        const commonMatch = commonPool.find(item => item.label.trim().toLowerCase() === exactWant)
+          || (normWant ? commonPool.find(item => {
+            if (normalizeSubjectKey(item.label) === normWant) return true
+            const rawNode = nodesByIdCommon.get(item.id)
+            return Array.isArray(rawNode?.aliases) && rawNode.aliases.some(alias => normalizeSubjectKey(alias) === normWant)
+          }) : null)
+        if (commonMatch) { aboutId = commonMatch.id; about = graph.nodes.find(node => node.id === commonMatch.id) }
+        else { aboutId = null; about = { id: null, label: promotedLabel }; newConcept = { label: promotedLabel, body: `# ${promotedLabel}\n\n${(entry.guide ? MEMBRAIN_GUIDE_TEXT : MEMBRAIN_NEW_THING_TEXT).thingBody(promotedLabel)}` } }
       }
       if (!about) return fail(job, 'concept_missing')
       const name = privateTo ? (privateTo.label ?? AGENT_SCOPE_TEXT.unknownAgent) : null

@@ -1106,7 +1106,7 @@ test('the look: one block of its own after every other, only in the approved loo
   const END = '/* EGD-DESIGN-V9-MULTIMODALDOCS-END */\n', BEGIN = '\n/* EGD-DESIGN-V9-BOARDMULTICOLLAB-BEGIN */\n', CLOSE = '\n/* EGD-DESIGN-V9-BOARDMULTICOLLAB-END */\n';
   const at = css.indexOf(END) + END.length, begin = css.indexOf(BEGIN), close = css.indexOf(CLOSE);
   assert.ok(at > END.length && begin === at && close > begin, 'right after the block before it');
-  assert.match(css.slice(close + CLOSE.length), /^(?:\n\/\* (EGD-DESIGN-V9-\w+)-BEGIN \*\/\n[\s\S]*?\n\/\* \1-END \*\/\n)*\n\/\* ==== EGD-DESIGN-VIRTUAL-END ==== \*\/\s*$/, 'and only named blocks before the end');
+  assert.match(css.slice(close + CLOSE.length), /^(?:\n\/\* (EGD-DESIGN-V9-\w+(?:-\w+)*)-BEGIN \*\/\n[\s\S]*?\n\/\* \1-END \*\/\n)*\n\/\* ==== EGD-DESIGN-VIRTUAL-END ==== \*\/\s*$/, 'and only named blocks before the end');
   const block = css.slice(begin, close), rules = readCssRules(block);
   assert.ok(rules.length > 5);
   for (const rule of rules) for (const selector of rule.selectors) assert.match(selector, /^:root\.egd-design-virtual (?:button)?(?::is\()?\.egd-(?:board-collab|codex-thread-member-engine)/);

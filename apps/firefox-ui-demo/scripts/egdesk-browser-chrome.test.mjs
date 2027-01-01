@@ -13,6 +13,9 @@ test('Browser status separates the security kind from the Korean text it shows',
   assert.equal(browserSecurityKind('https://example.test/path'), 'secure');
   assert.equal(browserSecurityKind('http://example.test/'), 'insecure');
   assert.equal(browserSecurityKind('file:///Users/me/a.txt'), 'local');
+  // As in Firefox, a page served by this computer carries no warning; a name that only looks like it does.
+  for (const url of ['http://127.0.0.1:8080/a', 'http://localhost/', 'http://app.localhost:3000/', 'http://[::1]:9/']) assert.equal(browserSecurityKind(url), 'local', url);
+  for (const url of ['http://127.0.0.1.example.test/', 'http://localhost.example.test/', 'http://notlocalhost/', 'http://192.168.0.2/']) assert.equal(browserSecurityKind(url), 'insecure', url);
   assert.equal(browserSecurityKind('about:blank'), 'internal');
   assert.equal(browserSecurityKind('chrome://userchrome/content/egdesk-start.html'), 'site');
   assert.equal(browserSecurityKind('not a url'), 'site');

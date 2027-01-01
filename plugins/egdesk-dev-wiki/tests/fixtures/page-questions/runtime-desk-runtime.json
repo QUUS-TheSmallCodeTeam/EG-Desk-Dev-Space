@@ -1,0 +1,18 @@
+[
+  {
+    "query": "보드 경계 안에 브라우저를 놓았는데 자동으로 그 보드에 들어가?",
+    "page": "protocol/board-membership-edit"
+  },
+  {
+    "query": "전에 열었던 창 두 개만 지금 작업에 돌아오게 하려면 복구 전체를 덮어써야 돼?",
+    "page": "protocol/desk-recovery-generations"
+  },
+  {
+    "query": "온톨로지 창만 닫았는데 책상이 비어. 어댑터에서 자기 DOM을 지워도 돼?",
+    "page": "protocol/desk-window-shell-lifecycle"
+  },
+  {
+    "query": "검색 결과에서 이미 열어 둔 파일을 찍었어. Tab과 Enter가 같은 창으로 가야 돼?",
+    "page": "concept/source-ref-identity-boundary"
+  }
+]

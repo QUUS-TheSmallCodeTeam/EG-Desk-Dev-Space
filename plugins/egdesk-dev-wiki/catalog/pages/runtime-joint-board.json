@@ -1,0 +1,133 @@
+{
+  "version": 3,
+  "about": "공용 카드 공개, 개인 배치 변경과 팀 앱 권한",
+  "pages": [
+    {
+      "id": "protocol/joint-board-card-disclosure",
+      "kind": "protocol",
+      "area": "canvas",
+      "rankTier": 4,
+      "docStatus": "Locked",
+      "title": "공용 Board 참여, 카드 한 장 공개와 회신",
+      "readWhen": "사람과 공용 보드를 열거나 보드 없이 카드 하나만 보내고, 회신과 공개 회수를 확인할 때.",
+      "aliases": [
+        "공유 보드 만들기",
+        "공개·회신 관리",
+        "단독 카드 초대",
+        "이 사람에게 회신",
+        "사람과 공유",
+        "보드 없이 받은 카드",
+        "공용 Board 구성 자료",
+        "공개 회신 관리"
+      ],
+      "summary": "공용 Board는 두 개설자가 수락하면 열리고, 카드는 제공자가 공개한 수신자에게만 보인다.",
+      "body": [
+        "- 운영자가 준비한 협업 서비스에 보드 목록 → [더보기] → [사람과 공유]로 연결하고 [공유 보드 만들기]의 상대가 수락하면 한 Board를 공유한다. 카드 추가는 제목·본문을 서비스에 올린다. 다른 사람에게 보여 줄 때는 별도로 [공개·회신 관리]에서 수신자와 내용을 확인한다.",
+        "- 단독 수신은 수락 전 초대 표제·보낸 이·기한, 수락 뒤 [보드 없이 받은 카드]의 지정 카드만 보인다. 부모 Board 이름·배치·인원·이웃·관계를 숨긴다. 원문이 바뀐 미수락 초대는 다시 보낸다. 카드가 아래에 있으면 상단이나 Board 메뉴의 [구성/자료]에서 권한 있는 행동으로 간다. 선행·참고는 양쪽 끝점이 모두 허용된 때만 보여 준다.",
+        "- [이 일 맡기] 뒤의 회신 쪽지는 메모리의 개인 초안이다. [이 사람에게 회신]으로 보내야 제공자가 본다. 카드 위치의 공용 적용은 제공자가 명시적으로 한다. 개인 배치·메모·창 닫기와 회신 전송, 공용 배치 게시, 탈퇴는 각각 별도다.",
+        "- 회수는 서버가 즉시 적용하고 연결된 화면은 재조회 결과로 카드와 편집기를 내린다. 약 3초마다 확인하고 네트워크 요청은 7초 뒤 만료한다. 끊어진 화면·이미 받은 사본을 회수했다고 표시하지 않는다. 현재 공유는 권한별 텍스트 카드·회신 경로이며 라이브 Browser 화면과 원격 입력은 별도 범위다."
+      ],
+      "sources": [
+        {
+          "path": "apps/firefox-ui-demo/docs/JOINT_BOARD_RUNTIME.md",
+          "headings": [
+            "처음부터 다시 들어오기까지",
+            "구현 결정과 한계",
+            "소속·업무 관계·도달성",
+            "카드가 다른 창 아래에 있을 때"
+          ],
+          "sha256": "2436d2a07cd92bb085d1bf2bd9e973f39ac62128d5ede1754ceffeaf1e105f9d"
+        },
+        {
+          "path": "ideas/confirmed/EGDESK_PRODUCT_INTERACTION_TRACE_ATLAS.md",
+          "headings": [
+            "다른 사람과 설정이나 답을 나누기",
+            "COL-01. 다른 사람이 Desk에 참여해 작업"
+          ],
+          "sha256": "a1f9a6fd4f21b0ad9fe03899ab042eda925b7575af154480304d8b55d916ce90"
+        }
+      ],
+      "links": [
+        "protocol/board-membership-edit",
+        "protocol/desk-render-reachability",
+        "protocol/atlas-team-review-card",
+        "protocol/atlas-joint-board-reconnect"
+      ]
+    },
+    {
+      "id": "protocol/joint-board-photo-layout",
+      "kind": "protocol",
+      "area": "canvas",
+      "rankTier": 4,
+      "docStatus": "Locked",
+      "title": "빠른 책상 정리의 사진과 개인 미리보기",
+      "readWhen": "보드 배치 사진으로 배열을 추천받거나 카드·메모의 전송 허락과 적용을 확인할 때",
+      "aliases": [
+        "배치 사진으로 추천받기",
+        "지금 책상 빠른 정리",
+        "이 보드 빠른 정리",
+        "내 화면에 적용"
+      ],
+      "summary": "대상과 사진을 승인받아 후보 하나만 고른 뒤 개인 화면에서 미리 보고 적용한다.",
+      "body": [
+        "- 빠른 정리는 로컬 점선 미리보기부터 연다. 옵션의 사진은 승인한 창의 글꼴·줄바꿈·위치를 Desk에서 재합성한 PNG이며 본문이 픽셀에 실릴 수 있다. 일반 Desk 메모는 현재 선택과 화면·저장 리비전·글자가 맞고 편집·조합 중이 아닐 때만 담는다. 최대 12개, 768×512다.",
+        "- 제공자의 해당 수신자 사진 허락과 요청자의 1회 사진·수신처·비용 확인을 둘 다 받는다. 없거나 회수됐거나 배치·원문·권한이 바뀌면 늦은 답을 적용하지 않는다.",
+        "- 모델에는 가능한 배치 보기만 준다. off는 로컬, advisory는 검토, on은 개인 미리보기까지다. 인계 순서는 명시한 waits 근거로 정하며 좌표를 모델이 만들지 않는다. 개인 적용·되돌리기와 공용 게시를 따로 둔다."
+      ],
+      "sources": [
+        {
+          "path": "apps/firefox-ui-demo/docs/JOINT_BOARD_RUNTIME.md",
+          "headings": [
+            "빠른 책상 정리"
+          ],
+          "sha256": "7c502a561fb8087325b278c79a43fb4ebc3b78b9c3f17722dbced027a85beb11"
+        },
+        {
+          "path": "apps/firefox-ui-demo/docs/DECISION_MODEL_CONTEXT_SETUP.md",
+          "headings": [
+            "Board 배치와 발표 구성을 닫힌 선택으로 다루기"
+          ],
+          "sha256": "6371fbd238eda6f5fb86417349d6a6da95cf70512abaaed5fd4fa9fc09711e27"
+        }
+      ],
+      "links": [
+        "protocol/viewport-safe-area",
+        "protocol/joint-board-card-disclosure"
+      ]
+    },
+    {
+      "id": "protocol/joint-board-team-app-write",
+      "kind": "protocol",
+      "area": "canvas",
+      "rankTier": 4,
+      "docStatus": "Locked",
+      "title": "공용 카드의 팀 앱 상태를 바꿀 수 있는 범위",
+      "readWhen": "배송과 검수 카드에서 읽기에서 상태 변경으로 올리거나 늦은 결과의 적용을 볼 때",
+      "aliases": [
+        "joint-first-party-release.json",
+        "상태 변경 허용",
+        "팀 앱 항목 놓기",
+        "EGDESK_TEAM_APPS_DESCRIPTOR"
+      ],
+      "summary": "서버에 검토된 계산 앱을 한 번 연결하고 수신 대상과 상태 버전을 매번 확인한다.",
+      "body": [
+        "- 검토된 배송과 검수 앱만 서버의 고정된 릴리스 지문으로 실행한다. 설치는 지정 서버에 한 번 한다. 참가자 Firefox에서는 다운로드하거나 코드를 실행하지 않는다. 앱 변환기와 권한 및 상태 소유 서버는 따로 둔다.",
+        "- 공개는 읽기 전용으로 시작한다. Board에 참여한 사람 중 따로 선택한 상태 변경 수신자만 지원 동작을 확인 후 보낸다. 단독 카드 수신자는 읽기 전용이다.",
+        "- 서버는 참여·수신권·원문과 앱 버전·요청 id를 재검사하고 성공한 동작만 같은 거래에 쓴다. 회수·강등·충돌·재기동이면 늦은 결과를 폐기하고 다른 앱, 개인 Firefox 상태, 외부 배송이나 결제에 번지지 않는다."
+      ],
+      "sources": [
+        {
+          "path": "apps/firefox-ui-demo/docs/JOINT_BOARD_RUNTIME.md",
+          "headings": [
+            "검토된 팀 앱 두 종류",
+            "운영자 실행"
+          ],
+          "sha256": "928f42938e95a5d955fc3c856094d9f9e9865600c7a29d0c5c4a31434c2c0bf1"
+        }
+      ],
+      "links": [
+        "protocol/joint-board-card-disclosure"
+      ]
+    }
+  ]
+}

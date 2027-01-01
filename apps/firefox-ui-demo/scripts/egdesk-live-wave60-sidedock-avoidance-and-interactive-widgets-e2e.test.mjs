@@ -12,8 +12,8 @@
  *        (`dataset.egdAvoid` non-empty, skips `top-row`), sets `--egd-design-bar-avoid-right`, keeps
  *        `designBarRect.right <= dockRect.left - 8` (`0px²` overlap against `#egd-side-dock`), and achieves
  *        `0px²` overlap against EVERY visible card AND EVERY card's `-32px` Layer-2 chrome bar.
- *      - Closing/collapsing `#egd-side-dock` and clearing overlapping cards removes `--egd-design-bar-avoid-right`
- *        and restores `#egd-canvas-design-bar` cleanly to its resting default slot.
+ *      - Closing/collapsing `#egd-side-dock` brings `#egd-canvas-design-bar` back, without being asked, to its one place:
+ *        the free end of the dock's own row (`bottom-row`, 14px from the right and the bottom of the window).
  *   2. Live Real-Firefox Async P7-Honest `approval` Widget Error Rollback + Real Click Approval:
  *      - Negative path (async decision rejection): transient pending state -> honest rollback to `'pending'`,
  *        visible alert error message, `aria-live="polite"` status restoration, buttons re-enabled, focus preserved.
@@ -830,8 +830,8 @@ test(
       //   - Verify relocation avoids top-row (-32px headroom), sets --egd-design-bar-avoid-right,
       //     designBarRect.right <= dockRect.left - 8 (0px² vs Side-Dock), AND 0px² vs EVERY
       //     visible card & EVERY card's -32px Layer-2 chrome bar
-      //   - Collapse/close Side-Dock + clear overlapping cards -> removes --egd-design-bar-avoid-right
-      //     and restores resting default slot cleanly
+      //   - Collapse/close Side-Dock + clear overlapping cards -> the bar returns to its one place at the
+      //     free end of the dock's own row, 14px from the right and the bottom of the window
       // ----------------------------------------------------------------------
       const memoRes = await bridgeJsonRequest(bridge.baseUrl, 'POST', '/v1/desk/annotate', {
         kind: 'memo',
@@ -1062,7 +1062,8 @@ test(
         `#W60-1: 0px² overlap required after widening #egd-side-dock (bar=${JSON.stringify(w601ResizeReport.barRect)}, dock=${JSON.stringify(w601ResizeReport.dockRect)})`,
       )
 
-      // Collapse/close #egd-side-dock and clear overlapping cards -> design bar removes --egd-design-bar-avoid-right and returns to resting default slot
+      // Collapse/close #egd-side-dock and clear overlapping cards -> the tools leave the slot they had beside the Side-Dock and lie again, by themselves,
+      // in their one place: the free end of the dock's own row. (Until 2026-12-24 that place was the middle of the right edge, with no data-egd-avoid.)
       const a81ResetReport = await firefox.callChrome(async (memoId) => {
         for (const id of ['w60-a81-overlap-card', 'w60-a81-top-headroom-card']) {
           const card = document.getElementById(id)
@@ -1078,34 +1079,54 @@ test(
         const bar = document.getElementById('egd-canvas-design-bar')
         const autoResetAvoidMode = bar?.dataset?.egdAvoid || ''
         const autoResetAvoidRightProp = bar?.style?.getPropertyValue('--egd-design-bar-avoid-right')?.trim() || ''
+        const toBox = (el) => {
+          const box = el?.getBoundingClientRect?.()
+          return box && box.width >= 1 && box.height >= 1
+            ? { left: box.left, top: box.top, right: box.right, bottom: box.bottom, width: box.width, height: box.height }
+            : null
+        }
+        const autoResetBarRect = toBox(bar)
 
         window.__egdesk.state.canvasDesignBar.syncClearance({ immediate: true })
         await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))
 
-        const r = bar?.getBoundingClientRect?.()
         return {
           sideDockVisible: window.__egdesk.state.sideDock.isVisible(),
           autoResetAvoidMode,
           autoResetAvoidRightProp,
+          autoResetBarRect,
           avoidMode: bar?.dataset?.egdAvoid || '',
           avoidRightProp: bar?.style?.getPropertyValue('--egd-design-bar-avoid-right')?.trim() || '',
           avoidTopProp: bar?.style?.getPropertyValue('--egd-design-bar-avoid-top')?.trim() || '',
           avoidBottomProp: bar?.style?.getPropertyValue('--egd-design-bar-avoid-bottom')?.trim() || '',
           ariaOrientation: bar?.getAttribute('aria-orientation') || '',
-          barRect: r ? { left: r.left, top: r.top, right: r.right, bottom: r.bottom, width: r.width, height: r.height } : null,
+          barRect: toBox(bar),
+          dockRect: toBox(document.getElementById('egd-dock')),
           vw: window.innerWidth,
+          vh: window.innerHeight,
         }
       }, MEMO_ID)
 
       assert.equal(a81ResetReport.sideDockVisible, false, '#A8-1 reset: Side-Dock must be closed/hidden')
-      assert.equal(a81ResetReport.autoResetAvoidMode, '', '#W60-1 auto-reset: Side-Dock close/collapse must auto-clear dataset.egdAvoid without manual syncClearance')
-      assert.equal(a81ResetReport.autoResetAvoidRightProp, '', '#W60-1 auto-reset: Side-Dock close/collapse must auto-clear --egd-design-bar-avoid-right without manual syncClearance')
-      assert.equal(a81ResetReport.avoidMode, '', '#A8-1 reset: dataset.egdAvoid must be cleared at resting slot')
-      assert.equal(a81ResetReport.avoidRightProp, '', '#A8-1 reset: --egd-design-bar-avoid-right must be cleanly removed')
-      assert.equal(a81ResetReport.ariaOrientation, 'vertical', '#A8-1 reset: resting design bar must restore vertical orientation')
+      assert.notEqual(w601ResizeReport.avoidMode, 'bottom-row', '#W60-1 auto-reset: beside the open Side-Dock the row is too short, so the tools must have had another slot to come back from')
+      assert.equal(a81ResetReport.autoResetAvoidMode, 'bottom-row', '#W60-1 auto-reset: Side-Dock close/collapse must bring the tools back to the dock\'s own row without manual syncClearance')
+      assert.equal(a81ResetReport.autoResetAvoidRightProp, '14px', '#W60-1 auto-reset: Side-Dock close/collapse must give back the room --egd-design-bar-avoid-right kept for it without manual syncClearance')
+      assert.equal(a81ResetReport.avoidMode, 'bottom-row', '#A8-1 reset: asked again, the tools must stay in their place')
+      assert.equal(a81ResetReport.avoidRightProp, '14px', '#A8-1 reset: --egd-design-bar-avoid-right must keep no room for a closed Side-Dock')
+      assert.equal(a81ResetReport.avoidTopProp, '', '#A8-1 reset: nothing of the slot beside the Side-Dock may be left')
+      assert.equal(a81ResetReport.ariaOrientation, 'horizontal', '#A8-1 reset: the resting design bar lies in the row, so it must say it is horizontal')
+      assert.deepEqual(a81ResetReport.barRect, a81ResetReport.autoResetBarRect, '#A8-1 reset: the tools must have been in their place before anyone asked')
       assert.ok(
         a81ResetReport.barRect && Math.abs((a81ResetReport.vw - a81ResetReport.barRect.right) - 14) <= 4,
         `#A8-1 reset: resting design bar right edge must return near vw - 14px (got right=${a81ResetReport.barRect?.right}, vw=${a81ResetReport.vw})`,
+      )
+      assert.ok(
+        Math.abs((a81ResetReport.vh - a81ResetReport.barRect.bottom) - 14) <= 4,
+        `#A8-1 reset: resting design bar must lie 14px over the bottom of the window (got bottom=${a81ResetReport.barRect.bottom}, vh=${a81ResetReport.vh})`,
+      )
+      assert.ok(
+        a81ResetReport.dockRect && a81ResetReport.barRect.left >= a81ResetReport.dockRect.right + 48,
+        `#A8-1 reset: the tools must leave the dock and its close button their room (dock=${JSON.stringify(a81ResetReport.dockRect)}, bar=${JSON.stringify(a81ResetReport.barRect)})`,
       )
 
       // ----------------------------------------------------------------------

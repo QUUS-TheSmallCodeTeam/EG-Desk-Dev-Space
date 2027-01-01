@@ -13,7 +13,10 @@
  *   7. desk_audit_visual
  */
 
+import crypto from 'node:crypto'
 import { extractErrorText } from './egdesk-error-text.mjs'
+import { DESK_WIDGET_SHAPES, widgetShapeFor } from './egdesk-desk-widget-shapes.mjs'
+import { withInspectObstruction } from './egdesk-project-look.mjs'
 import { maskSecrets } from './egdesk-secret-mask.mjs'
 import { redactLocalPathsInSnippet, redactSensitiveText } from '../overlay/resources/EGDeskTextSanitizer.sys.mjs'
 
@@ -24,6 +27,8 @@ export const DESK_MCP_SERVER_INFO = Object.freeze({
 })
 export const DESK_DEFAULT_BRIDGE_PORT = 39218
 const DESK_DEFAULT_FETCH_TIMEOUT_MS = 15000
+// The visual audit waits for the board (up to 4 s) and then for the decision model (6 s); giving up before that would lose the overlap and clipping result too.
+const DESK_VISUAL_AUDIT_FETCH_TIMEOUT_MS = 15000
 const DESK_MAX_RESPONSE_BYTES = 4 * 1024 * 1024
 const DESK_ARRANGE_MODES = new Set(['manual', 'storyline'])
 const DESK_STORYLINE_TEMPLATES = new Set(['row', 'grid', 'hub-and-spoke', 'compare-pair', 'swimlane', 'hero-grid'])
@@ -212,7 +217,7 @@ export function resolveDeskBridgeBaseUrl({ baseUrl = null, port = null, env = pr
 export const DESK_MCP_TOOLS = Object.freeze([
   Object.freeze({
     name: 'desk_inspect',
-    description: '현재 EG-Desk 보드의 열린 카드, 엔티티 프레임, 자석 커넥터, 시각 위젯, 카메라 줌, 빈 공간 좌표 스냅샷을 읽기 전용으로 조회합니다(PII/시크릿 자동 살균).',
+    description: '책상에 펼쳐진 카드의 이름과 자리, 화면에 보이는지(inView), 누가 언제 왜 놓았는지(laidBy, laidAt, why, near), 폴더 카드에 보이는 파일 이름(files), 카드를 잇는 선(connectors)과 메모가 이어진 카드(linkedTo), 사용자가 고른 카드(selectedCardId), 보이는 빈 자리(emptyPlaces), 오늘 전에 마지막으로 쓴 때와 그 뒤 닫힌 카드(lastDay)를 읽습니다.',
     inputSchema: {
       type: 'object',
       additionalProperties: false,
@@ -221,12 +226,14 @@ export const DESK_MCP_TOOLS = Object.freeze([
   }),
   Object.freeze({
     name: 'desk_arrange',
-    description: '책상 위 실물 카드를 내용·흐름에 따라 배치/재배치하거나 Entity Frame을 생성·묶기·접기·펼치기합니다. 모든 변경은 undoGroupId로 묶여 사용자가 ⌘Z 1회로 원복할 수 있습니다.',
+    description: '카드를 열고(openCards), 옮기고(placements), 묶고(frames), 놓은 것을 거둡니다(takeBack). 여러 장은 한 번에 열면 나란히 놓입니다. 사용자는 ⌘Z로 되돌릴 수 있습니다. 답의 cards에서 inView가 false이면 화면 밖에 있다고 사용자에게 알리세요.',
     inputSchema: {
       type: 'object',
       additionalProperties: false,
       properties: {
-        undoGroupId: { type: 'string', description: '동일한 ID로 묶인 연속 연출을 ⌘Z 1회로 일괄 되돌립니다.' },
+        takeBack: { type: 'array', maxItems: 64, items: { type: 'string' }, description: '치워 달라거나 처음으로 되돌려 달라고 할 때 이것만 보냅니다. ["all"]은 이 대화에서 놓고 옮긴 전부, 카드 id를 적으면 그 카드만. 사용자가 옮기거나 고치거나 쓴 것은 남고 까닭이 kept에 옵니다.' },
+        undoGroupId: { type: 'string', description: '같은 ID로 보낸 변경은 ⌘Z 한 번에 함께 되돌아갑니다.' },
+        undoReceipt: { type: 'string', description: '방금 받은 undoReceipt만 보내면 마지막 변경 하나를 되돌립니다. 여러 번 바꾼 것을 되돌릴 때는 takeBack을 쓰세요.' },
         mode: {
           type: 'string',
           enum: ['manual', 'storyline'],
@@ -286,6 +293,8 @@ export const DESK_MCP_TOOLS = Object.freeze([
         },
         placements: {
           type: 'array',
+          maxItems: 32,
+          description: '옮길 카드. 이 보드에 없는 카드와 묶음의 ID는 응답의 notFound에 적힙니다.',
           items: {
             type: 'object',
             required: ['cardId', 'x', 'y'],
@@ -300,6 +309,7 @@ export const DESK_MCP_TOOLS = Object.freeze([
         },
         frames: {
           type: 'array',
+          maxItems: 16,
           items: {
             type: 'object',
             properties: {
@@ -308,20 +318,29 @@ export const DESK_MCP_TOOLS = Object.freeze([
               subjectId: { type: 'string' },
               label: { type: 'string' },
               layerDescription: { type: 'string' },
-              cardIds: { type: 'array', items: { type: 'string' } },
+              cardIds: { type: 'array', maxItems: 32, items: { type: 'string' } },
               cardId: { type: 'string' },
             },
           },
         },
         openCards: {
           type: 'array',
+          maxItems: 8,
+          description: 'browser는 url, memo는 text, file은 desk_inspect에 보이는 폴더 카드 id(folder)와 파일 이름(name)으로, 어제 하던 것처럼 닫힌 카드는 earlier와 lastDay에 있는 id로 다시 엽니다. ontology는 위키의 공개 개념 ID(subjectId)와 직접 이어진 이웃(relatedId, 선택)을 기억 지도 한 장에서 엽니다. 예: egdesk.card와 source.ref. ontologyInView로 두 끝이 실제 화면에서 보이는지 확인하세요. 기존 지도와 시야는 이동하지 않습니다.',
           items: {
             type: 'object',
             properties: {
-              kind: { type: 'string', enum: ['browser', 'memo'] },
+              kind: { type: 'string', enum: ['browser', 'memo', 'file', 'earlier', 'ontology'] },
+              id: { type: 'string' },
+              subjectId: { type: 'string', minLength: 1, maxLength: 160 },
+              relatedId: { type: 'string', minLength: 1, maxLength: 160 },
               url: { type: 'string' },
               text: { type: 'string' },
-              geometry: { type: 'object' },
+              folder: { type: 'string' },
+              name: { type: 'string' },
+              near: { type: 'array', maxItems: 8, items: { type: 'string' }, description: '무엇에 대한 카드인지. 그 카드 옆에 놓이고, 메모는 선으로 이어집니다.' },
+              topic: { type: 'string', description: '왜 놓는지 한 줄' },
+              geometry: { type: 'object', description: '적지 않으면 보이는 빈 자리에 놓입니다. 사용자가 자리나 크기를 말했을 때만 적으세요.' },
             },
           },
         },
@@ -357,11 +376,16 @@ export const DESK_MCP_TOOLS = Object.freeze([
       properties: {
         kind: { type: 'string', enum: ['widget', 'memo', 'highlight', 'arrow'] },
         id: { type: 'string' },
-        spec: { type: 'object', description: 'kind=widget일 때 공용 위젯 사양({ widgetType: compare|chart|diagram|approval, ... })' },
+        targetCardId: { type: 'string', description: '이미 놓은 카드의 내용만 고칩니다. 위젯은 spec, 메모는 text를 함께 보냅니다. 자리를 바꾸려면 desk_arrange를 쓰세요.' },
+        spec: {
+          type: 'object',
+          description: `kind=widget일 때의 내용. ${DESK_WIDGET_SHAPES.compare}. ${DESK_WIDGET_SHAPES.chart}. ${DESK_WIDGET_SHAPES.diagram}. 승인은 ${DESK_WIDGET_SHAPES.approval}. 직접 그리는 그림은 { widgetType: "diagram", variant: "artboard", title, svg: { viewBox: "0 0 너비 높이", children: [{ tag, attrs, text, children }] } }이고, viewBox 밖은 보이지 않습니다. 색은 var(이름)으로만 씁니다. 이름: --egd-surface, --egd-surface-elevated, --egd-on-surface, --egd-on-surface-variant, --egd-outline, --egd-outline-variant, --egd-primary, --egd-primary-container, --egd-success-ink, --egd-success-bg, --egd-warning-ink, --egd-danger-ink, --egd-danger-bg`,
+        },
         text: { type: 'string', description: 'kind=memo일 때 간결한 메모 본문' },
         label: { type: 'string' },
         geometry: {
           type: 'object',
+          description: '적지 않으면 보이는 빈 자리에 놓입니다. 사용자가 자리나 크기를 말했을 때만 적으세요.',
           properties: {
             x: { type: 'number' },
             y: { type: 'number' },
@@ -372,7 +396,7 @@ export const DESK_MCP_TOOLS = Object.freeze([
         placementIntent: {
           type: 'object',
           additionalProperties: false,
-          description: '보드 전체 지형을 고려한 맥락 배치 의도(앵커 기준 배치·중복 갱신 방지)',
+          description: '무엇에 대한 것인지(anchorIds)와 왜 놓는지(topic). 그 카드 옆의 보이는 빈 자리에 놓이고, 나중에 왜 여기 있는지 답할 수 있게 카드에 남습니다.',
           properties: {
             anchorIds: { type: 'array', maxItems: 16, items: { type: 'string' } },
             relation: { type: 'string', enum: ['auto', 'explain-anchor', 'explain-beside', 'compare-with', 'extend-flow', 'annotate-near', 'update-existing', 'standalone'] },
@@ -475,6 +499,13 @@ export function createDeskMcpServer({
   vpcLeaseRevision = null,
 } = {}) {
   const origin = resolveDeskBridgeBaseUrl({ baseUrl, port, env })
+  // One server speaks for one conversation of one Agent. The Desk keeps both with the cards it lays, so they can be told apart and taken back later.
+  const run = crypto.randomBytes(5).toString('hex')
+  let agentProgram = 'AI'
+  function introduce(clientInfo) {
+    const name = typeof clientInfo?.name === 'string' ? clientInfo.name.replace(/[^A-Za-z0-9 ._-]/g, '').trim().slice(0, 40) : ''
+    if (name) agentProgram = name
+  }
   const effectiveTimeoutMs = Number.isFinite(timeoutMs) && timeoutMs > 0 ? Math.floor(timeoutMs) : DESK_DEFAULT_FETCH_TIMEOUT_MS
   const effectiveMaxBytes = Number.isSafeInteger(maxResponseBytes) && maxResponseBytes > 0 ? maxResponseBytes : DESK_MAX_RESPONSE_BYTES
   const hasExplicitVpcId = vpcId !== null && vpcId !== undefined
@@ -499,9 +530,9 @@ export function createDeskMcpServer({
     else if (hasExplicitVpcRev && rawVpcRev !== '') effectiveVpcLeaseRevision = '<invalid>'
   }
 
-  async function bridgeFetch(path, { method = 'GET', body = null, signal = null } = {}) {
+  async function bridgeFetch(path, { method = 'GET', body = null, signal = null, atLeastMs = 0 } = {}) {
     const controller = new AbortController()
-    const timer = setTimeout(() => controller.abort(new Error('Bridge request timed out')), effectiveTimeoutMs)
+    const timer = setTimeout(() => controller.abort(new Error('Bridge request timed out')), Math.max(effectiveTimeoutMs, atLeastMs))
     timer.unref?.()
     const onAbort = () => controller.abort(signal?.reason || new Error('Bridge request aborted'))
     if (signal?.aborted) {
@@ -518,7 +549,7 @@ export function createDeskMcpServer({
           Origin: origin,
           'Sec-Fetch-Site': 'same-origin',
           ...(body !== null ? { 'Content-Type': 'application/json' } : {}),
-          ...(effectiveVpcId ? { 'X-EGDesk-VPC-Id': effectiveVpcId } : {}),
+          ...(effectiveVpcId ? { 'X-EGDesk-VPC-Id': effectiveVpcId } : { 'X-EGDesk-Agent': `${agentProgram}/${run}` }),
           ...(effectiveVpcId && effectiveVpcLeaseRevision !== null ? { 'X-EGDesk-VPC-Lease-Revision': effectiveVpcLeaseRevision } : {}),
         },
         ...(body !== null ? { body: JSON.stringify(body) } : {}),
@@ -543,7 +574,18 @@ export function createDeskMcpServer({
     const safeArgs = plainObject(args) ? (stripDangerousKeysDeep(args, 0, 28) || {}) : {}
     try {
       if (name === 'desk_inspect') {
-        return replyFrom(await bridgeFetch('/v1/desk/inspect', { signal }))
+        const seen = await bridgeFetch('/v1/desk/inspect', { signal })
+        // Older bridges only sent the obstruction code. Use this read, not the
+        // first guidance call, as dialogs can open or close between the two.
+        if (seen.ok && seen.data?.live === true) {
+          seen.data = withInspectObstruction(seen.data, seen.data.ontologyMapObstruction)
+        }
+        // The cards already say who laid them and what they are about. The second list of the same cards only made the answer longer.
+        if (Array.isArray(seen.data?.emptyPlaces) && plainObject(seen.data.topography)) {
+          const { existingArtifacts, ...topography } = seen.data.topography
+          return replyFrom({ ...seen, data: { ...seen.data, topography } })
+        }
+        return replyFrom(seen)
       }
       if (name === 'desk_arrange') {
         if (safeArgs.mode !== undefined && (typeof safeArgs.mode !== 'string' || !DESK_ARRANGE_MODES.has(safeArgs.mode))) {
@@ -570,13 +612,28 @@ export function createDeskMcpServer({
             }
           }
         }
+        if (Array.isArray(safeArgs.openCards) && safeArgs.openCards.some(card => card?.kind === 'ontology')) {
+          const snapshot = await bridgeFetch('/v1/desk/inspect', { signal })
+          if (!snapshot.ok) return replyFrom(snapshot)
+          if (effectiveVpcId || snapshot.data?.vpcBrokered) {
+            return toolContent({ ok: false, code: 'ONTOLOGY_UNAVAILABLE', error: '공유 보드에서는 개인 기억 지도를 열 수 없습니다.' }, { isError: true })
+          }
+          if (snapshot.data?.live === false) {
+            return toolContent({ ok: false, code: 'DESK_SURFACE_OFFLINE', error: 'EG-Desk 화면이 연결되어 있지 않습니다. 기억 지도를 지원하는 화면을 열고 다시 시도하세요.' }, { isError: true })
+          }
+          if (snapshot.data?.ok !== true || snapshot.data?.live !== true || snapshot.data?.capabilities?.ontologyMap !== 1) {
+            return toolContent({ ok: false, code: 'ONTOLOGY_MAP_UNSUPPORTED', error: '현재 화면과 브리지에서 기억 지도 열기를 확인할 수 없습니다. 두 버전을 확인하세요. 책상은 바뀌지 않았습니다.' }, { isError: true })
+          }
+        }
         return replyFrom(await bridgeFetch('/v1/desk/arrange', { method: 'POST', body: safeArgs, signal }))
       }
       if (name === 'desk_connect') {
         return replyFrom(await bridgeFetch('/v1/desk/connect', { method: 'POST', body: safeArgs, signal }))
       }
       if (name === 'desk_annotate') {
-        return replyFrom(await bridgeFetch('/v1/desk/annotate', { method: 'POST', body: safeArgs, signal }))
+        const reply = await bridgeFetch('/v1/desk/annotate', { method: 'POST', body: safeArgs, signal })
+        if (reply.ok || !['invalid-widget', 'invalid-widget-type'].includes(reply.data?.reason)) return replyFrom(reply)
+        return toolContent({ ...sanitizeDeskErrorPayload(reply.data, reply.status), writeLike: widgetShapeFor(safeArgs.spec?.widgetType) }, { isError: true })
       }
       if (name === 'desk_choreograph') {
         return replyFrom(await bridgeFetch('/v1/desk/choreograph', { method: 'POST', body: safeArgs, signal }))
@@ -600,7 +657,7 @@ export function createDeskMcpServer({
             return toolContent({ ok: false, error: 'cardId must be a valid non-empty string' }, { isError: true })
           }
         }
-        return replyFrom(await bridgeFetch('/v1/desk/visual-audit', { method: 'POST', body: safeArgs, signal }))
+        return replyFrom(await bridgeFetch('/v1/desk/visual-audit', { method: 'POST', body: safeArgs, signal, atLeastMs: DESK_VISUAL_AUDIT_FETCH_TIMEOUT_MS }))
       }
       return toolContent({ ok: false, error: `Unknown tool: ${sanitizeDeskErrorText(String(name)).slice(0, 64)}` }, { isError: true })
     } catch (err) {
@@ -617,6 +674,7 @@ export function createDeskMcpServer({
     const { method, params } = msg
 
     if (method === 'initialize') {
+      introduce(params?.clientInfo)
       return okResult(id, {
         protocolVersion: DESK_MCP_PROTOCOL_VERSION,
         capabilities: { tools: {} },
@@ -649,6 +707,7 @@ export function createDeskMcpServer({
   return {
     handleMessage,
     callTool,
+    introduce,
     tools: DESK_MCP_TOOLS,
     baseUrl: origin,
   }

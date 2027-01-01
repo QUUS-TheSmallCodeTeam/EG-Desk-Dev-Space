@@ -123,7 +123,7 @@ test('the one allowed camera mover: this section writes no card place or size, n
   assert.equal((apply.match(/\+\+cardZ/g) || []).length, 1);
   assert.doesNotMatch(decl('showByTalkPlan') + decl('showByTalkCards'), /setCanvasPanTarget|\+\+cardZ|\.style\./, 'planning and listing only read');
   assert.match(decl('showByTalkPlan'), /revealRectPan: SurfaceState\.revealRectPan/, 'the existing reveal helper');
-  assert.match(source, /if \(kind === 'show'\) return fx\.pulse\(facts\.view\);/, 'the TALKFX ring');
+  assert.match(source, /if \(kind === 'show'\) return fx\.pulse\(facts\.view, \{ quiet: facts\.reopened === true \}\);/, 'the TALKFX ring, quieter for a card that was just reopened');
   assert.doesNotMatch(section, /appendChild|textContent|innerText|boardNotice|createElement/, 'no receipt sentence and no new element');
 });
 

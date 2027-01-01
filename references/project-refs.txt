@@ -1,5 +1,5 @@
 # EG-Desk-Dev-Space references (one name per line)
-# Names must match ~/.claude/reference-registry.tsv name column
+# Names must match ~/.claude/eg-library.tsv name column
 #
 # Format:
 #   name              Flat reference
@@ -47,6 +47,7 @@ agent-orchestration/
   ruflo
   724-office
   dot-studio
+  anthill
 agent-tools/
   awesome-openclaw-agents
   nvidia-nemoclaw

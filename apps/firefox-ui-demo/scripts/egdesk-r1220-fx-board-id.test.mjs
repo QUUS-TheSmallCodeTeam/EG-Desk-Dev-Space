@@ -15,6 +15,7 @@ for (const path of ['widget', 'restore']) {
         const state = {}, used = new Set(['egd-widget-card-1', 'egd-widget-card-2']);
         const document = { getElementById: id => used.has(id) };
         const unregisterSourceRefCard = () => {}, syncDeskWindowBoardMetadata = () => {};
+        const VisualWidgets = {};
         ${restore}
         function widget(options = {}) { ${alloc}\nreturn cardId; }
         const id = 'egd-widget-card-' + suffix;

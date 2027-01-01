@@ -392,8 +392,8 @@ test('W14-05 [P1]: syncDesignBarClearance treats #egd-board-notice as HUD obstac
 
   // CSS offset when design bar is already in top-row or top-right before notice fires
   const w14Css = sliceBetween(surfaceCss, '/* -- Wave 14 Overlay Fixes BEGIN -- */', '/* -- Wave 14 Overlay Fixes END -- */');
-  assert.match(w14Css, /:root\.egd-design-virtual:has\(#egd-canvas-design-bar\[data-egd-avoid="top-row"\]:not\(\[hidden\]\)\) #egd-board-notice#egd-board-notice\s*\{\s*top:\s*112px;/);
-  assert.match(w14Css, /:root\.egd-design-virtual:has\(#egd-canvas-design-bar\[data-egd-avoid="top-right"\]:not\(\[hidden\]\)\) #egd-board-notice#egd-board-notice\s*\{\s*right:\s*84px;/);
+  assert.match(w14Css, /:root\.egd-design-virtual:has\(> #egd-canvas-design-bar\[data-egd-avoid="top-row"\]:not\(\[hidden\]\)\) #egd-board-notice#egd-board-notice\s*\{\s*top:\s*112px;/);
+  assert.match(w14Css, /:root\.egd-design-virtual:has\(> #egd-canvas-design-bar\[data-egd-avoid="top-right"\]:not\(\[hidden\]\)\) #egd-board-notice#egd-board-notice\s*\{\s*right:\s*84px;/);
 });
 
 // ---------------------------------------------------------------------------

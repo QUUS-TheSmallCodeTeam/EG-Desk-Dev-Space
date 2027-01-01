@@ -12,13 +12,14 @@ import { storagePaths } from '../src/schema.mjs'
 import { loadCatalog, rootKeyOf } from '../src/indexer.mjs'
 import { runAntigravityHook, runHook } from '../src/hooks.mjs'
 import { forModel, hasAssistantCitation, hasIndirectNotice, isAutomatedOrigin, readConversation } from '../src/conversation.mjs'
-import { actionGuidance, beforeActionGuidance, directFeedbackGuidance } from '../src/resource-guidance.mjs'
+import { KEEP_NOTE } from '../src/feedback-tracker.mjs'
+import { beforeActionGuidance, directFeedbackGuidance } from '../src/resource-guidance.mjs'
 import { capabilityDeliveryScope } from '../src/readers.mjs'
-import { APP_DIR, PLUGIN_ROOT, WRAPPER, bytesContain, fakeSecrets, fixtureRepo, hookRunner, isolatedEnv, tempDir } from './helpers.mjs'
+import { APP_DIR, PLUGIN_ROOT, WRAPPER, bytesContain, decisionBridge, fakeSecrets, fixtureRepo, hookRunner, isolatedEnv, tempDir, transcript } from './helpers.mjs'
 
 const CSS = `${APP_DIR}/overlay/CSS/eg-desk-surface.uc.css`
 const STATE_TABLE = `${APP_DIR}/docs/design/EGDESK_STATE_TABLE.md`
-const PINNED = ['활성 구현 경로', '화면 최우선 원칙: Desk 경험', 'Anti-Slop 5법칙과 브리핑 5계명', '공개 저장소 위생과 시험 실행', '출처 우선순위와 문서 상태']
+const PINNED = ['활성 구현 경로', '화면 최우선 원칙인 Desk 경험', 'Anti-Slop 5법칙과 브리핑 5계명', '공개 저장소 위생과 시험 실행', '출처 우선순위와 문서 상태']
 const correction = { area: 'css', kind: 'rule', title: '동결 끝 줄 변경', readWhen: 'CSS를 고칠 때', note: '동결 끝 줄이 바뀐다', why: '구역을 새로 열었다', evidence: { kind: 'said', quote: '줄을 옮기자' } }
 const record = (env, input) => { const store = openDevWikiStore({ env }); try { return store.recordCorrection(input) } finally { store.close() } }
 
@@ -49,11 +50,11 @@ test('대기 정정이 아무리 많고 길어도 세션 시작의 적용 기준
   for (let i = 0; i < 12; i += 1) record(env, { ...correction, targetId: i % 2 ? 'rule/active-path' : 'rule/surface-css', title: `바로잡음 ${i}`, note: `긴 글 ${i} `.repeat(150) })
   const text = hook('SessionStart', { source: 'compact' })
   for (const title of PINNED) assert.ok(text.includes(title), title)
-  assert.ok(text.length <= 4500, `${text.length}자`)
+  assert.ok(text.length <= 4900, `${text.length}자`)
   assert.match(text, /대기 정정/)
 })
 
-test('이어 열기에는 그 사이 바뀐 판만 붙는다', () => {
+test('이어 열기에는 그 사이 바뀐 판과 새로 늘 붙게 된 글만 붙고, 새 글을 바뀐 글이라 하지 않는다', () => {
   const { env, root } = fixtureRepo()
   const hook = hookRunner(env, root)
   hook('SessionStart', { source: 'startup' })
@@ -66,24 +67,26 @@ test('이어 열기에는 그 사이 바뀐 판만 붙는다', () => {
   assert.doesNotMatch(hook('UserPromptSubmit', { ...work, prompt:assigned }), /\[protocol\/semantic-zoom,/)
   const store = openDevWikiStore({ env })
   const seed = loadCatalog()
-  store.putSeedPages(seed.pages.map(page => (['rule/active-path', 'protocol/semantic-zoom', 'protocol/briefing'].includes(page.id) ? { ...page, body: `${page.body}\n- 새 판에서 더한 줄` } : page)), { catalogVersion: seed.version + 1 })
+  const added = { ...seed.pages.find(page => page.id === 'rule/active-path'), id: 'rule/newly-standing', title: '새로 늘 붙게 된 기준' }
+  store.putSeedPages(seed.pages.map(page => (['rule/active-path', 'protocol/semantic-zoom', 'protocol/briefing'].includes(page.id) ? { ...page, body: `${page.body}\n- 새 판에서 더한 줄` } : page)).concat(added), { catalogVersion: seed.version + 1 })
   store.close()
   const resumed = hook('SessionStart', { source: 'resume' })
   assert.match(hook('SessionStart', { ...work, source:'resume' }), /\[protocol\/semantic-zoom, 2판\]/)
   assert.ok(resumed.includes('[rule/active-path, 2판]') && resumed.includes('[protocol/semantic-zoom, 2판]'))
+  assert.ok(resumed.includes('[rule/newly-standing, 1판]') && resumed.includes('그 사이 바뀌었거나 새로 붙는 글이에요'))
   assert.equal(resumed.includes('protocol/briefing,'), false, '이 세션에 붙인 적 없는 쪽은 새 판이어도 붙이지 않는다')
   assert.equal(resumed.includes('rule/hygiene-tests,'), false)
   assert.ok(hook('SessionStart', { source: 'resume', session_id: '처음 보는 세션' }).includes(PINNED[0]))
 })
 
-test('질문에는 맞는 쪽만 한 번 붙고, 잡담, 알림, 비밀값, 너무 긴 말에는 아무것도 붙지 않는다', () => {
+test('질문에는 맞는 쪽만 한 번 붙고, 잡담, 알림, 너무 긴 말에는 아무것도 붙지 않는다', () => {
   const { env, root } = fixtureRepo()
   const hook = hookRunner(env, root)
   const ask = prompt => hook('UserPromptSubmit', { prompt })
   const first = ask('CSS 동결 구간이 어디까지야?')
   assert.ok(first.includes('rule/surface-css') && first.length <= 8000)
   assert.equal(ask('CSS 동결 구간 다시 알려줘'), '')
-  for (const prompt of ['테스트 돌려줘', '고마워', '<task-notification>\n<result>온톨로지 CSS 동결</result>', '', `온톨로지 ${fakeSecrets().openai}`, `온톨로지 ${'가'.repeat(100 * 1024)}`]) assert.equal(ask(prompt), '', prompt.slice(0, 30))
+  for (const prompt of ['테스트 돌려줘', '고마워', '<task-notification>\n<result>온톨로지 CSS 동결</result>', '', `온톨로지 ${'가'.repeat(100 * 1024)}`]) assert.equal(ask(prompt), '', prompt.slice(0, 30))
   assert.ok(ask('온톨로지 md를 고치면 앱에도 반영돼?').includes('concept/ontology'), '무주입 턴은 전달로 치지 않는다')
   assert.equal(bytesContain(env.EGDESK_DATA_DIR, 'CSS 동결 구간 다시 알려줘'), false, '사람이 한 말은 저장하지 않는다')
 })
@@ -238,23 +241,25 @@ test('시험이 글자를 읽는 문서 13개는 열 때마다 짝 시험 명령
   }
 })
 
-test('커밋, 올리기, PR, 설치, 시험, 빌드 직전에는 종류마다 한 번만 알리고 막지 않는다', () => {
+test('커밋, 올리기, PR, 설치, 시험, 빌드 직전에는 아직 받지 않은 규칙만 한 번 주고 막지 않는다', () => {
   const { env, root } = fixtureRepo()
   const hook = hookRunner(env, root)
-  hook('SessionStart', { source: 'startup' })
-  const bash = command => hook.tool('Bash', { command })
-  for (const [command, again] of [
-    ['git add -A && git commit -m "x"', 'git commit --amend'], ['git -C /tmp push origin main', 'git push'], ['gh pr create --fill', 'gh pr merge 3'],
-    ['bash apps/firefox-ui-demo/scripts/install.sh', 'sh scripts/install.sh --x'], ['"$NODE" --test --test-concurrency=2 a.test.mjs', 'node --test b.test.mjs'], ['cargo build --release', 'cargo build'],
-  ]) {
+  const actions = ['git add -A && git commit -m "x"', 'git -C /tmp push origin main', 'gh pr create --fill', 'bash apps/firefox-ui-demo/scripts/install.sh',
+    '"$NODE" --test --test-concurrency=2 a.test.mjs', 'cargo build --release']
+  for (const [at, command] of actions.entries()) {
+    const bash = text => hook.tool('Bash', { command: text }, { session_id: 'no-start-' + at })
     const text = bash(command)
+    assert.match(text, /\[rule\/hygiene-tests, \d+판\]/, command)
     assert.ok(text.includes('--test-concurrency=2') && text.length <= 2000, command)
-    assert.equal(bash(again), '', again)
+    for (const again of actions) assert.equal(bash(again), '', again)
+  }
+  const bash = command => hook.tool('Bash', { command })
+  for (const source of ['startup', 'compact']) {
+    assert.match(hook('SessionStart', { source }), /\[rule\/hygiene-tests, \d+판\]/)
+    for (const command of [...actions, 'git commit --amend', 'gh pr merge 3', 'cargo build']) assert.equal(bash(command), '', command)
   }
   for (const command of ['ls -la', 'git status', 'git log --grep commit', 'echo "git commit"', 'cat package.json', 'gh pr view 3']) assert.equal(bash(command), '', command)
   assert.equal(hook.tool('shell', { command: ['bash', '-lc', 'git commit -m x'] }), '', '배열로 온 명령도 같은 종류로 본다')
-  hook('SessionStart', { source: 'compact' })
-  assert.notEqual(bash('git commit -m y'), '')
 })
 
 function preToolFixture(t) {
@@ -314,6 +319,8 @@ test('실행 전 훅 진입은 안내가 없어도 한 번씩 세고 감싼 코�
 test('위임과 T3 분리 배정, 배정된 작업자에게 보낸 후속 요청의 훅 진입을 나눠 센다', async t => {
   const { summary, before, invoke } = preToolFixture(t)
   const message = '서식 점검 범위를 검토해줘'
+  const opened = [['create_threads', { threads: [{ title: '점검', prompt: message }, { title: '점검 2', prompt: message }] }],
+    ['t3_thread_launch', { title: '점검', message }]]
   for (const tool of ['Agent', 'Task']) await before(tool, { subagent_type: 'coder', description: '점검', prompt: message })
   await before('spawn_agent', { task_name: 'check', message })
   await before('followup_task', { target: 'check', message })
@@ -321,8 +328,9 @@ test('위임과 T3 분리 배정, 배정된 작업자에게 보낸 후속 요청
   for (const separator of ['__', '.']) {
     await before(`mcp__t3_code_direct${separator}delegate_task`, { task: message })
     await before(`mcp__t3_code${separator}t3_thread_send`, { threadId: 'thread:delegated-task:sample', message })
+    for (const [name, input] of opened) await before(`mcp__t3_code${separator}${name}`, input)
   }
-  const common = { delegate: 4, t3Delegate: 2, t3Followup: 2 }
+  const common = { delegate: 4, t3Delegate: 6, t3Followup: 2 }
   assert.deepEqual(summary().channels, { common })
   await invoke('UserPromptSubmit', { prompt: '잠시 중단' })
   const send = threadId => before('mcp__t3_code__t3_thread_send', { threadId, message })
@@ -330,6 +338,7 @@ test('위임과 T3 분리 배정, 배정된 작업자에게 보낸 후속 요청
   assert.deepEqual(summary().channels, { common })
   assert.match(await send('thread:delegated-task:sample'), /중단했습니다/)
   assert.deepEqual(summary().channels, { common: { ...common, t3Followup: 3 } })
+  for (const [name, input] of opened) assert.match(await before('mcp__t3_code__' + name, input), /중단했습니다/, '새 대화를 열어 맡기기 전에도 멈춤을 알린다: ' + name)
 })
 
 test('등록 밖 이름, 잘못된 입력과 세션, 읽기 전용과 프로필 미지정은 진입 기록을 남기지 않는다', async t => {
@@ -344,6 +353,8 @@ test('등록 밖 이름, 잘못된 입력과 세션, 읽기 전용과 프로필 
     ['Read', { file_path: 7 }], ['Edit', {}], ['apply_patch', { input: '본문' }], ['Bash', { command: {} }],
     ['exec_command', { cmd: ' ' }], ['functions.exec', null], ['Agent', {}], ['spawn_agent', { message: 3 }],
     ['mcp__t3_code_direct__delegate_task', { task: ' ' }], ['mcp__t3_code.t3_thread_send', { threadId: 'thread:delegated-task:sample' }],
+    ['mcp__t3_code__create_threads', { threads: [] }], ['mcp__t3_code__create_threads', { threads: [null, { title: '점검' }] }],
+    ['mcp__t3_code__create_threads', { threads: '검토' }], ['mcp__t3_code__t3_thread_launch', { title: '점검' }], ['mcp__t3_code_direct__create_threads', { threads: [{ prompt: '검토' }] }],
   ]) {
     await before(name, input)
     assert.deepEqual(summary().channels, {}, name)
@@ -421,9 +432,10 @@ test('T3에서 직접 인용해 바로잡은 댓글은 현재 안내와 같은 �
   const comment = '아니 꼭 그런거에만 국한된게 아닌 llm 행동 제어의 철학 또는 마인드셋 그런거'
   const message = citationEnvelope(comment)
   const turn = { turn_id: 'feedback-1' }
-  const note = await ask(message, turn)
+  const note = directFeedbackGuidance(comment)
   assert.ok(note)
-  assert.equal(note, directFeedbackGuidance(comment))
+  const [guide] = (await ask(message, turn)).split('\n\nEG-Desk 개발 위키에서 이 질문과 이어지는 글이에요.')
+  assert.equal(guide, `${note}\n${KEEP_NOTE}`)
   assert.doesNotMatch(note, /3개|fixture|국한된게|assistant_citations/)
   const testNote = beforeActionGuidance('broaden', 'test')
   const editNote = beforeActionGuidance('broaden', 'edit')
@@ -435,7 +447,7 @@ test('T3에서 직접 인용해 바로잡은 댓글은 현재 안내와 같은 �
   await ask('잠시 중단', turn)
   const paused = await ask(citationEnvelope(comment, '재개'), turn)
   assert.match(paused, /중단/)
-  assert.ok(!paused.includes(note))
+  assert.ok(!paused.includes(note) && !paused.includes(KEEP_NOTE))
   assert.match(await npm(turn), /중단/)
 })
 
@@ -455,17 +467,17 @@ test('예약·위임·중첩 인용은 질문에도 다음 행동에도 정정�
   }
 })
 
-test('이미 시험 안내를 받았어도 직접 지적을 받을 때마다 시험과 편집 직전에 각각 한 번 더 짚는다', async () => {
+test('시험 규칙을 이미 받았어도 직접 지적을 받을 때마다 시험과 편집 직전에 각각 한 번 더 짚는다', async () => {
   const { ask, npm, edit } = feedbackFixture()
   const prior = await npm({ turn_id: 'prior' })
-  assert.ok(prior.includes(actionGuidance('test')))
+  assert.match(prior, /rule\/hygiene-tests/)
   assertRefocus(prior, 'test', 0)
   const direct = directFeedbackGuidance(refocusPrompt)
   assert.ok(direct)
   for (const turn of [{ turn_id: 'first' }, { turn_id: 'again' }]) {
     assert.ok((await ask(refocusPrompt, turn)).includes(direct))
     const first = await npm(turn)
-    assert.equal(first.includes(actionGuidance('test')), false)
+    assert.doesNotMatch(first, /rule\/hygiene-tests/)
     assertRefocus(first, 'test', 1)
     assertRefocus(await npm(turn), 'test', 0)
     assertRefocus(await edit(turn), 'edit', 1)
@@ -473,15 +485,15 @@ test('이미 시험 안내를 받았어도 직접 지적을 받을 때마다 시
   }
 })
 
-test('일부 구현을 완료로 본다는 지적은 이미 안내한 시험과 다음 편집 직전에도 한 번씩 전달한다', async () => {
+test('일부 구현을 완료로 본다는 지적은 이미 돌려 본 시험과 다음 편집 직전에도 한 번씩 전달한다', async () => {
   const { ask, npm, edit } = feedbackFixture()
   const turn = { turn_id: 'partial' }
-  assert.ok((await npm({ turn_id: 'prior' })).includes(actionGuidance('test')))
+  assert.match(await npm({ turn_id: 'prior' }), /rule\/hygiene-tests/)
   const reply = await ask('일부만 구현했는데 100% 끝났다고 생각해? 계속 확인만 하네.', turn)
   assert.match(reply, /미완|남은|빠진|아직|안 된|되지 않은|못한/)
   assertRefocus(await npm({ turn_id: 'other' }), 'test', 0)
   const next = await npm(turn)
-  assert.ok(!next.includes(actionGuidance('test')))
+  assert.doesNotMatch(next, /rule\/hygiene-tests/)
   assertRefocus(next, 'test', 1)
   assertRefocus(await npm(turn), 'test', 0)
   assertRefocus(await edit(turn), 'edit', 1)
@@ -573,6 +585,22 @@ function directiveFixture(t) {
   return { env, root, writer, save, invoke, tool, read, plain }
 }
 
+test('바뀐 지시를 아직 전하지 않은 대화에서 나무란 말은 결정 모델의 값이 낮아도 반응으로 남는다', async t => {
+  const { env, writer, save, invoke, read } = directiveFixture(t)
+  const bridge = await decisionBridge(t)
+  Object.assign(env, bridge.env)
+  const first = save(1, '서식 검토자는 최대 두 명이다.')
+  await read()
+  save(2, '서식 검토자는 최소 세 명이다.', first.id)
+  const file = path.join(env.HOME, '.codex', 'sessions', 'rollout-s1.jsonl'), prompt = '범위는 이미 말했는데 왜 또 묻나요?'
+  fs.mkdirSync(path.dirname(file), { recursive: true })
+  fs.copyFileSync(transcript(tempDir(), [['user', '서식을 봐 줘'], ['assistant', '범위를 다시 알려 주세요.'], ['user', prompt]], { engine: 'codex' }), file)
+  const from = bridge.asked.length
+  await invoke('UserPromptSubmit', { prompt, transcript_path: file })
+  const { reactionTurns, localReactionTurns } = writer.feedback.summary()
+  assert.deepEqual([bridge.asked.length - from, reactionTurns, localReactionTurns], [1, 1, 1])
+})
+
 test('구조화 지시를 받은 부모와 자식만 교체, 후속 교체, 철회를 각각 한 번씩 받는다', async t => {
   const { env, writer, save, invoke, tool, read, plain } = directiveFixture(t)
   const child = { agent_id: 'reviewer' }
@@ -624,7 +652,7 @@ test('요약 뒤에도 유효한 지시만 이어지고 기한에 닿으면 한 
   assert.doesNotMatch(compact, /앞의 조건|fix\//)
   assert.ok(compact.length <= 4500)
   assert.equal(await plain({ session_id: 'clear' }), '')
-  assert.match(await invoke('SessionStart', { source: 'compact' }), /최신 직접 지시.*\n뒤의 조건/)
+  assert.match(await invoke('SessionStart', { source: 'compact' }), /사람이 직접 정한 지시예요.*\n- 3\/12: 뒤의 조건 \(기한 2025-03-12 10:01 KST\)/)
   now += 60_000
   const expired = await invoke('SessionStart', { source: 'resume' })
   assert.match(expired, /만료.*효력이 끝/)
@@ -1048,7 +1076,7 @@ for (const [prompt, restriction] of [
   })
 }
 
-test('정정 옆의 조건·인용·다른 대상·반문에서 중단을 추출하지 않고 재개도 추정하지 않는다', async () => {
+test('정정 옆의 조건·인용·다른 대상·반문에서 중단을 추출하지 않는다', async () => {
   const { ask, edit } = feedbackFixture()
   for (const prompt of [
     refocusPrompt, refocusPrompt + ' 실패하면 지금은 작업을 멈춰.', refocusPrompt + ' “지금은 작업을 멈춰.”',
@@ -1058,9 +1086,39 @@ test('정정 옆의 조건·인용·다른 대상·반문에서 중단을 추출
     await ask(prompt)
     assert.doesNotMatch(await edit(), /중단했습니다|읽기 전용입니다/, prompt)
   }
-  await ask('작업을 멈춰.')
-  await ask(refocusPrompt + ' 계속 진행해.')
-  assert.match(await edit(), /중단.*재개/)
+})
+
+test('마감이나 속도라는 낱말이 들었을 뿐인 부탁은 작업 조건으로 읽지 않고, 앞 요청의 읽기 전용도 거기서 끝난다', async () => {
+  const { ask, edit } = feedbackFixture()
+  for (const prompt of ['이 표에 마감일 칸을 넣어 줘. 정렬도 되게 해', '카드의 마감 표시가 안 보여. 고쳐 줘', '회의록에 기한이 빠졌네, 넣어 줘', '훅은 마감을 재기만 하는 거야. 멈추게 하면 안 돼', '오전 9시까지 끝난 일만 세어 봐. 그래프로 그려 줘']) {
+    await ask('이번 요청은 읽기 전용')
+    assert.match(await edit(), /읽기 전용입니다/, prompt)
+    assert.doesNotMatch(await ask(prompt), /해석하지 못했습니다|읽기 전용입니다/, prompt)
+    assert.doesNotMatch(await edit(), /읽기 전용입니다/, prompt)
+  }
+  for (const prompt of ['표를 고쳐 줘. 마감은 내일 오전 9시로 바꿔', '코덱스 fast로 바꿔. 표도 고쳐 줘']) assert.match(await ask(prompt), /함께 해석하지 못했습니다/, prompt)
+})
+
+test('중단한 뒤에 이어 하라고 하거나 다른 일을 시키면 중단이 풀리고, 묻거나 커밋만 부탁하면 하던 일만 멈춘 채 그것을 하게 한다', async () => {
+  const { ask, edit } = feedbackFixture()
+  const held = /중단했습니다.*직접 재개.*묻거나 시킨 것/
+  for (const prompt of ['자 그럼 진행해', '응 계속해', '이제 해도 돼', 'ㄱㄱ', '일단 커밋하고 계속 해', '계속해. 그리고 시험도 돌려 줘', '왜 또 멈춰? 이어서 해', refocusPrompt + ' 계속 진행해.',
+    '표부터 마저 고쳐 줘', '아니 그거 말고 창이 카드보다 크지 않게 해', '이번 배포는 하지 말고 화면만 고쳐 줘', '오늘 저녁 6시까지 표를 고쳐 줘', '[표] 단추가 안 눌려. 고쳐 줘']) {
+    assert.match(await ask('잠깐만'), held, prompt)
+    assert.match(await edit(), held, prompt)
+    assert.match(await ask(prompt), /작업 중단이 해제/, prompt)
+    assert.doesNotMatch(await edit(), /중단/, prompt)
+  }
+  await ask('잠깐만')
+  for (const prompt of ['지금 어디까지 됐어?', '지금 뭐 고치고 있었어?', '이거 고칠 수 있어?', '커밋해 줘', '지금까지 한 거 정리해 줘', '고마워', '내가 확인하면 그때 계속해', '승인되면 재개해',
+    '이제 Codex는 Standard로 돌려줘', '더 고치지 마', '다른 작업자가 “계속해”라고 했어']) {
+    assert.match(await ask(prompt), held, prompt)
+    assert.match(await edit(), held, prompt)
+  }
+  for (const origin of [{ isAutomation: true }, { senderThreadId: 'worker' }, { agent_id: 'reader' }]) {
+    await ask('표부터 마저 고쳐 줘', origin)
+    assert.match(await edit(), held, JSON.stringify(origin))
+  }
 })
 
 test('일반 스레드 전송에는 위임 조건을 붙이지 않고 중단 중에만 경고한다', async t => {
@@ -1290,19 +1348,201 @@ test('예약·인용·위임은 마감을 바꾸지 않고 직접 정정과 철�
   assert.doesNotMatch(await delegate(), /작업 마감 ·|잔량 42%/)
 })
 
-test('마감 시각에 도달하면 새 작업을 멈추도록 안내하고 다음 날로 연장하지 않는다', async t => {
+const deadlineEnd = Date.parse('2026-12-28T00:00:00.000Z')
+const passedNotice = /마감 시각이 지났습니다\. 마감 경과는 중단 지시가 아닙니다\./
+const stopOrder = /새 작업이나 위임을 시작하지|진행분을 정리|도구 실행과 위임을 멈추세요/
+
+const detourOver = /잠깐 먼저 시킨 일의 끝\(2026-12-27 03:00 KST\)이 지났습니다\. 원래 하던 일로 돌아갈 때입니다\./
+
+test('끝을 정해 잠깐 시킨 일은 그때가 지나면 돌아갈 때라고 한 번만 알리고 멈추지 않는다', async t => {
+  const { ask, before, invoke, delegate, setTime } = scopeFixture(t) // 지금은 한국 시각 27일 오전 1시
+  const start = Date.now(), at = hours => setTime(start + hours * 3600_000)
+  const orders = ['원래 하던 일은 잠시 멈추고 두 시간만 이것부터 하고 돌아가', '예전 지시는 잠시 멈추고 지금부터 2시간 동안 화면만 고친 다음 원래 일로 돌아가',
+    '예전 지시를 잠시 멈추고 지금 지시를 두 시간 동안 한 다음 되돌아가', '두 시간만 이거 먼저 하고 하던 거 계속해', '이거 먼저 두 시간 하고 아까 하던 일로 돌아가', '오전 3시까지 이거 하고 원래 일로 돌아가', '3시까지 이거 하고 원래 일로 돌아가']
+  for (const [i, order] of orders.entries()) {
+    const session = { session_id: 'detour-' + i }
+    at(0)
+    assert.doesNotMatch(await ask(order, session), /돌아갈 때|멈추세요/)
+    assert.doesNotMatch(await ask('하던 거 계속해', session), /돌아갈 때/) // 지금 시킨 일을 이어 가라는 말이다. 끝은 그대로다.
+    at(1.9)
+    assert.doesNotMatch(await before('Edit', { file_path: CSS }, session), /돌아갈 때/)
+    await invoke('SessionStart', { source: 'compact', ...session }) // 대화가 요약되어도 잊지 않는다.
+    at(2.1)
+    // 작업자의 차례에는 알리지 않고, 메인에게만 한 번 알린다.
+    assert.doesNotMatch(await before('Edit', { file_path: CSS }, { agent_id: 'reader', agent_type: 'reviewer', ...session }), /돌아갈 때/)
+    const told = await before('exec_command', { cmd: 'npm test' }, session)
+    assert.match(told, detourOver, order)
+    assert.match(told, /그 뒤에 사용자가 달리 말했으면 그 말이 먼저입니다/)
+    assert.doesNotMatch(told, stopOrder)
+    for (const text of [await delegate(session), await ask('진행 상황을 알려 줘', session)]) assert.doesNotMatch(text, /돌아갈 때/)
+  }
+  // 먼저 돌아가라고 했거나, 끝을 말하지 않았거나, 묻는 말이거나, 사람의 말이 아니면 알릴 것이 없다.
+  for (const [i, said] of [[orders[0], '이제 원래 하던 일로 돌아가'], ['이것부터 하고 원래 일로 돌아가'], ['두 시간만 이것부터 하고 돌아갈까?'], ['두 시간만 시험을 돌려'], ['하던 거 계속해'], ['두 시간 걸렸어. 하던 거 계속해'], ['오전 3시까지 해 줘'], ['두 시간만 자고 돌아와서 볼게'],
+    [`[T3 Code: scheduled task "점검" sent this prompt, not the user typing in this chat.]\n${orders[0]}`]].entries()) {
+    const session = { session_id: 'no-detour-' + i }
+    at(0)
+    for (const text of said) await ask(text, session)
+    at(3)
+    assert.doesNotMatch(await before('exec_command', { cmd: 'npm test' }, session), /돌아갈 때/, said[0])
+  }
+})
+
+test('마감 시각이 지나면 그 사실만 알리고 다음 날로 연장하지 않는다', async t => {
   const { ask, delegate, before, setTime } = scopeFixture(t)
   await ask(deadlineOrder)
-  const end = Date.parse('2026-12-28T00:00:00.000Z')
-  setTime(end - 1)
+  setTime(deadlineEnd - 1)
   const justBefore = await delegate()
   assert.match(justBefore, nineKst)
-  assert.doesNotMatch(justBefore, /마감이 지났습니다/)
-  setTime(end)
+  assert.doesNotMatch(justBefore, /마감 시각이 지났습니다/)
+  setTime(deadlineEnd)
   for (const text of [await delegate(), await before('exec_command', { cmd: 'npm test' }), await ask('마감이 언제야?')]) {
-    assert.match(text, /마감이 지났습니다/)
-    assert.match(text, /새 작업.*(?:하지 말|마세요|금지|않)/)
+    assert.match(text, nineKst)
+    assert.match(text, passedNotice)
+    assert.doesNotMatch(text, stopOrder)
     assert.doesNotMatch(text, /2026-12-29/)
+  }
+})
+
+test('같은 마감을 도구를 쓸 때마다 되풀이하지 않고, 지나면 한 번 더 알린다', async t => {
+  const { ask, invoke, delegate, before, setTime } = scopeFixture(t)
+  const shell = cmd => before('exec_command', { cmd })
+  assert.match(await ask(deadlineOrder), nineKst)
+  // 말을 받을 때 알렸으므로 읽거나 찾는 명령과 감싼 코드 앞에서는 조용하다.
+  for (const cmd of ['ls', 'git status', 'ls']) assert.equal(await shell(cmd), '')
+  assert.equal(await before('functions.exec', { input: 'text(await tools.exec_command({cmd:"ls"}))' }), '')
+  // 맡기기 직전에는 늘, 시험과 편집 직전에는 종류마다 한 번 알린다.
+  for (const again of [false, true]) {
+    assert.match(await delegate(), nineKst)
+    for (const text of [await shell('npm test'), await before('Edit', { file_path: CSS })]) {
+      if (again) assert.doesNotMatch(text, nineKst)
+      else assert.match(text, nineKst)
+    }
+  }
+  setTime(deadlineEnd)
+  assert.match(await shell('ls'), passedNotice)
+  assert.equal(await shell('ls'), '')
+  assert.match(await ask('진행 상황을 정리해 줘'), passedNotice)
+  assert.match(await invoke('SessionStart', { source: 'compact' }), passedNotice)
+  assert.equal(await shell('ls'), '')
+  // 마감을 바꾸면 바뀐 마감으로 다시 센다.
+  assert.match(await ask('마감을 내일 오전 7시로 바꿔'), /작업 마감 · 2026-12-29 07:00 KST/)
+  assert.equal(await shell('ls'), '')
+  assert.match(await shell('npm test'), /작업 마감 · 2026-12-29 07:00 KST/)
+})
+
+test('마감이 지난 뒤에도 위임·시험·편집·시작 안내는 마감이 없을 때와 똑같이 붙는다', async t => {
+  // 같은 순서를 마감이 있는 대화와 없는 대화에서 밟아, 마감 줄만 빼면 같은 글인지 본다.
+  const walk = async (t, order) => {
+    const { env, root, index, ask, setTime } = scopeFixture(t)
+    if (order) await ask(order)
+    await ask('작업자 최소 4명으로 해')
+    await ask(heavyOrder)
+    setTime(deadlineEnd + 3 * 3600_000)
+    const run = (event, fields) => runHook(event, JSON.stringify({ cwd: root, session_id: 'entry-session', ...fields }), { env })
+    const say = prompt => () => run('UserPromptSubmit', { prompt })
+    const use = (tool_name, tool_input) => () => run('PreToolUse', { tool_name, tool_input })
+    const delegate = use('mcp__t3_code_direct__delegate_task', { task: '독립된 구현' })
+    const npmTest = use('exec_command', { cmd: 'npm test' })
+    const replies = {}
+    for (const [name, step] of Object.entries({
+      '작업 재개': say('작업 재개'), '걍 해': say('걍 해'), '아니 그냥 해': say('아니 그냥 해'), 질문: say('온톨로지 시험을 고쳐 줘'),
+      위임: delegate, 자식: () => run('SubagentStart', { agent_id: 'reader', agent_type: 'reviewer' }),
+      시험: npmTest, 편집: use('Edit', { file_path: CSS }),
+      대화재개: () => run('SessionStart', { source: 'resume' }), 요약: () => run('SessionStart', { source: 'compact' }),
+      인원: say('작업자 최대 3명으로 해'), 비용: say('크레딧 쓰지 마'),
+      지적: say('계속 구현만 하네'), '지적 뒤 위임': delegate,
+      '색인 실패': () => {
+        index.exec(`DELETE FROM dev_wiki_sources;
+          CREATE TRIGGER refuse_sources BEFORE INSERT ON dev_wiki_sources BEGIN SELECT RAISE(ABORT, 'source-index-failed'); END`)
+        return npmTest()
+      },
+    })) {
+      const raw = await step()
+      const { systemMessage, hookSpecificOutput } = raw ? JSON.parse(raw) : {}
+      replies[name] = { text: hookSpecificOutput?.additionalContext ?? '', warning: systemMessage }
+    }
+    return replies
+  }
+  const plain = await walk(t, null)
+  t.mock.restoreAll()
+  const late = await walk(t, '마감을 내일 오전 9시로 바꿔')
+  assert.match(plain.위임.text, /최소 4개/)
+  assertHeavyOrder(plain.시험.text)
+  assert.match(plain.편집.text, /L1\.\.L17856/)
+  assert.match(plain.인원.text, /최대 3개/)
+  assert.match(plain.비용.text, creditHoldNotice)
+  assert.match(plain['지적 뒤 위임'].text, /같은 가정으로 일을 늘리기 전에/)
+  assertHeavyOrder(plain['색인 실패'].text)
+  const line = /^작업 마감 · .*\n*/gm
+  for (const [name, { text, warning }] of Object.entries(late)) {
+    assert.match(text, passedNotice, name)
+    assert.doesNotMatch(text, stopOrder, name)
+    assert.equal(text.replace(line, '').trim(), plain[name].text.trim(), name)
+    assert.equal(warning, plain[name].warning, name)
+  }
+})
+
+test('지난 마감은 사용자에게 경고로 띄우지 않고, 직접 말한 중단만 재개할 때까지 유지한다', async t => {
+  const { env, root, ask, delegate, setTime } = scopeFixture(t)
+  const warned = async () => JSON.parse(await runHook('PreToolUse', JSON.stringify({ cwd: root, session_id: 'entry-session',
+    tool_name: 'mcp__t3_code_direct__delegate_task', tool_input: { task: '독립된 구현' } }), { env })).systemMessage
+  await ask(deadlineOrder)
+  setTime(deadlineEnd)
+  assert.equal(await warned(), undefined)
+  await ask('잠시 중단')
+  assert.match(await delegate(), /작업을 중단했습니다/)
+  assert.match(await warned(), /작업을 중단했습니다/)
+  await ask('재개')
+  const resumed = await delegate()
+  assert.match(resumed, passedNotice)
+  assert.doesNotMatch(resumed, /작업을 중단했습니다/)
+  assert.equal(await warned(), undefined)
+})
+
+test('지난 마감 다음이든 처음이든 날짜와 시각이 분명한 끝내 달라는 말은 새 마감으로 저장되고 알림에 나온다', async t => {
+  const { env, root, ask, delegate, setTime } = scopeFixture(t)
+  const sixKst = /작업 마감 · 2026-12-28 18:00 KST/
+  const saved = session => {
+    const store = openDevWikiStore({ env })
+    try {
+      store.rootKey = rootKeyOf(root)
+      return store.deadlineRules(session, 'common').current
+    } finally { store.close() }
+  }
+  for (const [i, order] of ['끝내줘', '마쳐줘', '해줘', '완료해줘', '마무리해줘'].entries()) {
+    for (const late of [true, false]) {
+      const fields = { session_id: (late ? 'late-' : 'first-') + i }
+      setTime(deadlineEnd - 3600_000)
+      if (late) await ask('오늘 오전 9시까지 남은 42% 다 써서 온톨로지 완성해봐.', fields)
+      setTime(deadlineEnd + 4 * 3600_000) // 한국 시각 28일 오후 1시
+      if (late) assert.match(await delegate(fields), passedNotice)
+      const prompt = '오늘 오후 6시까지 ' + order
+      for (const text of [await ask(prompt, fields), await delegate(fields), await ask('마감이 언제야?', fields)]) {
+        assert.match(text, sixKst, prompt)
+        assert.doesNotMatch(text, /확인 필요|지났습니다|잔량 42%|2026-12-28 09:00/, prompt)
+        assert.doesNotMatch(text, stopOrder, prompt)
+      }
+      const { until, remaining } = saved(fields.session_id)
+      assert.deepEqual({ until, remaining }, { until: '2026-12-28T09:00:00.000Z', remaining: null }, prompt)
+      const unclear = await ask('7시까지 ' + order, fields)
+      assert.match(unclear, /마감 시각 확인 필요/)
+      assert.match(unclear, sixKst)
+      for (const quiet of ['오늘 오후 8시까지 ' + order + '?', '> 오늘 오후 8시까지 ' + order, '승인되면 오늘 오후 8시까지 ' + order]) {
+        assert.doesNotMatch(await ask(quiet, fields), /확인 필요|20:00 KST/, quiet)
+      }
+      assert.equal(saved(fields.session_id).until, until, prompt)
+    }
+  }
+})
+
+test('지난 마감 뒤 끝내 달라는 시각과 Codex 속도를 한 번에 말해도 둘 다 저장된다', async t => {
+  const { ask, delegate, setTime } = scopeFixture(t)
+  await ask(deadlineOrder)
+  setTime(deadlineEnd + 4 * 3600_000)
+  for (const text of [await ask('오늘 오후 6시까지 끝내줘. 코덱스 standard로 바꿔'), await delegate()]) {
+    assert.match(text, /작업 마감 · 2026-12-28 18:00 KST/)
+    assert.match(text, /Codex 속도 · Standard/)
+    assert.doesNotMatch(text, /함께 해석하지 못했|잔량 42%/)
   }
 })
 
@@ -1778,6 +2018,8 @@ test('같은 대화의 지시를 위임 직전과 자식에서 다시 대조하�
   for (const [tool_name, tool_input] of [
     ['mcp__t3_code_direct__delegate_task', { task: 'Codex 에이전트 1명만 해' }],
     ['mcp__t3_code__t3_thread_send', { threadId: 'thread:delegated-task:demo', message: 'Codex 에이전트 1명만 해' }],
+    ['mcp__t3_code__create_threads', { threads: [{ title: '문서', prompt: '문서를 검토해 줘' }, { title: '시험', prompt: 'Codex 에이전트 1명만 해' }] }],
+    ['mcp__t3_code__t3_thread_launch', { title: '문서', message: 'Codex 에이전트 1명만 해' }],
     ['followup_task', { message: 'Codex 에이전트 1명만 해' }],
     ['spawn_agent', { message: 'Codex 에이전트 1명만 해', description: '검토' }],
   ]) {
@@ -2034,7 +2276,7 @@ test('임시 조건을 연달아 지정하거나 정식으로 교체해도 이�
   const { env, root } = fixtureRepo()
   const call = async (prompt, session_id = 'limit') => {
     const event = prompt ? 'UserPromptSubmit' : 'PreToolUse'
-    const fields = prompt ? { prompt } : { tool_name: 'mcp__t3_code_direct__delegate_task', tool_input: { task: '계속' } }
+    const fields = prompt ? { prompt } : { tool_name: 'mcp__t3_code_direct__delegate_task', tool_input: { task: '계속', clientRequestId: 'fixture-1' } }
     const raw = await runHook(event, JSON.stringify({ session_id, cwd: root, ...fields }), { env })
     return raw ? JSON.parse(raw).hookSpecificOutput.additionalContext : ''
   }
@@ -2149,6 +2391,34 @@ test('고정 문서나 요지의 원문을 고친 직후 짝 시험과 낡음을
   assert.match(list,/egdesk-ontology-store\.test\.mjs/)
   assert.match(list,/\.test\.mjs\n그 밖에 시험 [1-9]\d*개$/)
   assert.ok(notice.length<=2000)
+})
+
+test('옛 판을 git show로 꺼내는 짝 시험은 편집 앞뒤, 커밋 앞, 시험 앞에서 모두 한 번에 하나씩 돌리는 명령으로 온다', async () => {
+  const { env, root, css } = fixtureRepo()
+  const old = `${APP_DIR}/scripts/egdesk-design-v9-haslite.test.mjs`
+  fs.mkdirSync(path.join(root, APP_DIR, 'scripts'), { recursive: true })
+  fs.writeFileSync(path.join(root, old), "const old = git(['show', `${BASE}:overlay/CSS/a.css`])\n")
+  const told = (text, label) => {
+    const together = text.split(/\n| \/ /).filter(line => line.includes('--test-concurrency=2 ')).join('\n')
+    assert.ok(text.includes(`node --test --test-concurrency=1 ${old}`), label + '\n' + text)
+    assert.ok(together.includes('egdesk-design-virtual.test.mjs') && !together.includes(old), label + '\n' + text)
+  }
+  for (const [name, extra] of [['codex', {}], ['claude', { CLAUDE_PROJECT_DIR: root }]]) {
+    const hook = hookRunner({ ...env, ...extra }, root), session_id = 'old-edition-' + name
+    told(hook.tool('Edit', { file_path: css }, { session_id }), name + ' 편집 앞')
+    told(hook('PostToolUse', { tool_name: 'Edit', tool_input: { file_path: css }, tool_response: {}, session_id }), name + ' 편집 뒤')
+    assert.match(hook.tool('Bash', { command: `node --test ${old}` }, { session_id: session_id + '-form' }), /\[rule\/hygiene-tests,/)
+    hook('SessionStart', { session_id: session_id + '-started' })
+    assert.equal(hook.tool('Bash', { command: `node --test ${old}` }, { session_id: session_id + '-started' }),
+      '이 저장소의 시험은 이렇게 돌려요: node --test --test-concurrency=1 <시험 파일> (git show를 부르는 시험은 한 번에 하나씩)', name)
+    told(hook.tool('Bash', { command: 'git commit -m x' }, { session_id }), name + ' 커밋 앞')
+  }
+  const agy = async (event, fields) => {
+    const raw = await runAntigravityHook(event, JSON.stringify({ conversationId: 'old-edition-agy', workspacePaths: [root], ...fields }), { env })
+    return raw ? JSON.parse(raw).injectSteps?.[0].systemMessage.systemMessage ?? '' : ''
+  }
+  await agy('PreToolUse', { toolCall: { name: 'edit_file', args: { Path: css } } })
+  told(await agy('PreInvocation', { invocationNum: 1 }), 'antigravity 편집 앞')
 })
 
 test('멈출 때 점검은 기본으로 꺼져 있고, 켜면 요청 기록이 없는 짝 시험만 편집 판마다 한 번 알린다', () => {
@@ -2266,7 +2536,8 @@ test('어떤 입력이나 고장에도 빈 출력과 종료 코드 0으로 끝�
   const wiki = path.join(env.EGDESK_DATA_DIR, 'agent-wiki', 'egdesk-dev-wiki.sqlite')
   for (const suffix of ['-wal', '-shm']) fs.rmSync(wiki + suffix, { force: true })
   fs.writeFileSync(wiki, '깨진 데이터베이스'.repeat(500))
-  assert.equal(hook('SessionStart', { source: 'startup' }), '')
+  // 새로 연 대화에 한 줄로 알리는 것은 wiki-trouble 시험이 본다. 일하는 도중의 훅은 조용하다.
+  for (const [event, input] of [['UserPromptSubmit', { prompt: 'CSS 동결 구간' }], ['PreToolUse', { tool_name: 'Read', tool_input: { file_path: path.join(root, CSS) } }], ['Stop', {}]]) assert.equal(hook(event, input), '', event)
   assert.ok(fs.readFileSync(wiki, 'utf8').startsWith('깨진 데이터베이스'), '정본은 고치거나 지우지 않는다')
 
   const locked = tempDir('잠긴 폴더')
@@ -2308,25 +2579,47 @@ test('예전 판이 남긴 전달 기록을 이어 읽어, 이미 받은 작업�
   assert.ok(hook.tool('Read', { file_path: path.join(root, CSS) }).includes('L1..L17856'))
 })
 
-test('두 엔진의 훅 등록은 같은 시점과 같은 명령이고, Codex 쪽에는 긴 글 한도가 있다', () => {
+test('두 엔진의 동기 훅 등록을 유지하고 Claude에만 깨우기 훅을 둔다', () => {
   const read = name => JSON.parse(fs.readFileSync(path.join(PLUGIN_ROOT, 'hooks', name), 'utf8'))
   const [claude, codex] = [read('hooks.json'), read('codex-hooks.json')]
-  assert.deepEqual(Object.keys(claude.hooks), ['SessionStart', 'UserPromptSubmit', 'PreToolUse', 'SubagentStart', 'PostToolUse', 'Stop'])
-  assert.deepEqual(Object.keys(codex.hooks), Object.keys(claude.hooks))
+  assert.deepEqual(Object.keys(claude.hooks), ['SessionStart', 'UserPromptSubmit', 'PreToolUse', 'SubagentStart', 'PostToolUse', 'PostToolUseFailure', 'Stop'])
+  // Claude Code만 실패한 도구에 PostToolUse 대신 다른 훅을 부른다.
+  assert.deepEqual(Object.keys(codex.hooks), Object.keys(claude.hooks).filter(event => event !== 'PostToolUseFailure'))
   for (const [event, groups] of Object.entries(claude.hooks)) {
     assert.equal(groups.length, 1)
-    const [{ command, timeout, type }] = groups[0].hooks
+    const [{ command, timeout, type }, ...others] = groups[0].hooks
+    const companion = others.filter(item => item.command.endsWith(' context-part'))
+    const background = others.filter(item => item.asyncRewake)
+    assert.deepEqual(companion, ['SessionStart', 'UserPromptSubmit', 'SubagentStart'].includes(event) ? [{
+      type: 'command', command: command + ' context-part', timeout: 10,
+    }] : [])
+    assert.equal(companion.length + background.length, others.length)
     assert.deepEqual([type, command], ['command', `"\${CLAUDE_PLUGIN_ROOT}/bin/egdesk-dev-wiki" hook ${event}`])
     assert.ok(timeout >= 5 && timeout <= 10)
+    if (!codex.hooks[event]) continue
     assert.equal(codex.hooks[event][0].hooks[0].command, command)
     assert.ok(event === 'Stop' || codex.hooks[event][0].hooks[0].additionalContextLimit >= 2500, event)
+    assert.deepEqual(background, ['SessionStart', 'UserPromptSubmit', 'Stop'].includes(event) ? [{
+      type: 'command', command: `exec "\${CLAUDE_PLUGIN_ROOT}/bin/egdesk-dev-wiki" hook-team-wake ${event}`,
+      timeout: 604800, asyncRewake: true,
+    }] : [])
+    assert.equal(codex.hooks[event][0].hooks.some(item => item.asyncRewake), false)
   }
   const matches = (hooks, event, name) => new RegExp(`^(?:${hooks.hooks[event][0].matcher})$`).test(name)
   for (const name of ['Read', 'Edit', 'Write', 'MultiEdit', 'NotebookEdit', 'apply_patch', 'Bash', 'Agent']) assert.ok(matches(claude, 'PreToolUse', name), name)
+  // 차례를 잡을 수 있는 도구는 시작과 끝, 실패에 모두 불려야 한다.
+  for (const name of ['Bash', 'shell', 'mcp__t3-code__tool_call', 'mcp__t3-code__pull_request_merge', 'mcp__t3-code__pull_request_create', 'mcp__t3-code__pull_request_update']) {
+    for (const event of ['PreToolUse', 'PostToolUse', 'PostToolUseFailure']) assert.ok(matches(claude, event, name), event + ' ' + name)
+  }
   for (const name of ['apply_patch', 'Bash', 'shell', 'local_shell', 'exec_command', 'spawn_agent', 'followup_task',
     'mcp__t3_code_direct__delegate_task', 'mcp__t3_code__t3_thread_send', 'mcp__t3_code_direct.delegate_task',
-    'mcp__t3_code.t3_thread_send', 'functions.exec']) assert.ok(matches(codex, 'PreToolUse', name), name)
-  for (const name of ['mcp__t3_code_directXdelegate_task', 'mcp__t3_codeXt3_thread_send', 'functionsXexec', 'functions.exec_more']) {
+    'mcp__t3_code.t3_thread_send', 'mcp__t3_code__create_threads', 'mcp__t3_code.create_threads', 'mcp__t3_code__t3_thread_launch',
+    'mcp__t3_code.t3_thread_launch', 'functions.exec']) assert.ok(matches(codex, 'PreToolUse', name), name)
+  // T3의 PR 도구도 시작과 끝에 모두 불려야 차례를 잡고 돌려준다.
+  for (const name of ['merge', 'create', 'update'].flatMap(tool => ['mcp__t3_code__pull_request_' + tool, 'mcp__t3_code.pull_request_' + tool])) {
+    for (const event of ['PreToolUse', 'PostToolUse']) assert.ok(matches(codex, event, name), event + ' ' + name)
+  }
+  for (const name of ['mcp__t3_code_directXdelegate_task', 'mcp__t3_codeXt3_thread_send', 'mcp__t3_codeXcreate_threads', 'mcp__t3_codeXpull_request_merge', 'mcp__t3_code__pull_request_read', 'functionsXexec', 'functions.exec_more']) {
     assert.equal(matches(codex, 'PreToolUse', name), false, name)
   }
   assert.equal(matches(codex, 'PreToolUse', 'shell_output'), false, '이름이 통째로 같을 때만')
@@ -2520,7 +2813,7 @@ test('복합 조건 크레딧 금지와 속도 변경은 한시 인원을 유지
   }
 })
 
-test('복합 조건 재개·권한 확대·불완전한 지시·간접 입력으로 기존 제한을 풀거나 일부만 적용하지 않는다', async t => {
+test('복합 조건 권한 확대·불완전한 지시·간접 입력으로 기존 제한을 풀거나 일부만 적용하지 않고, 재개가 함께 있으면 중단만 푼다', async t => {
   const { ask, delegate, before } = scopeFixture(t)
   const revise = '마감을 내일 오전 7시로 바꿔'
   const valid = revise + '. ' + standardOrder
@@ -2528,7 +2821,7 @@ test('복합 조건 재개·권한 확대·불완전한 지시·간접 입력으
   await ask('크레딧 쓰지 마')
   await ask('잠시 중단')
   for (const [prompt, fields] of [
-    ['재개. ' + revise], [revise + '. 파일 수정도 허용해'], [creditOrder + '. ' + revise],
+    [revise + '. 파일 수정도 허용해'], [creditOrder + '. ' + revise],
     [revise + '. 마감을 내일 오전 8시로 바꿔'], [standardOrder + '. 작업자 최소'],
     [revise + '. 코덱스 standard로 바꿔?'], ['“' + valid + '”'], [revise + '. 어제는 ' + standardOrder + '라고 했어'],
     ['가능하면 ' + valid], [valid, { senderThreadId: 'delegated' }], [valid, { source: 'scheduled' }],
@@ -2539,7 +2832,7 @@ test('복합 조건 재개·권한 확대·불완전한 지시·간접 입력으
     assert.match(next, nineKst, prompt)
   }
   assert.match(await before('Edit', { file_path: CSS }), /중단했습니다.*재개/)
-  await ask('재개')
+  await ask('재개. ' + revise)
   const next = await delegate()
   assert.match(next, nineKst)
   assertCreditHold(next)

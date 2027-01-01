@@ -201,6 +201,13 @@ test('a talk opened from the list of the other card is written in next: the keys
   }
 })
 
+test('a card that goes to its list, or to another conversation, is looked at again for what it is joined to, at once and under a hand that never left it', () => {
+  let asked = 0
+  const w = desk(['a', 'b', 'c'], { deskPhysicsScheduleRelations: () => { asked += 1 } }), a = w.first, b = lay(w, a, 'b'), by = act => { asked = 0; act(); w.flush(); return asked > 0 }
+  assert.deepEqual([by(() => w.list(a)), by(() => w.click(a, () => w.bridge.selectThread('c', { openConversation: true })))], [true, true])
+  assert.deepEqual([by(() => w.bridge.emit()), by(() => w.click(b)), by(() => w.type(b, '둘째'))], [false, false, false], 'as long as each card shows the same, nothing is')
+})
+
 test('drawing along with the Space key held presses nothing in the card', () => {
   const w = desk(), a = w.first, b = lay(w, a, 'b'); w.state.panModifier = true; a.press('pointerdown'); assert.equal(w.writtenChatCard(), b)
 })
@@ -212,6 +219,13 @@ test('a conversation is left when its card closes, not when another is worked in
   const c = lay(w, a, 'c'); w.calls.length = 0 // going back to the list left a, as ever
   w.close(a); assert.equal(w.writtenChatCard(), c); assert.deepEqual(left(), ['a'])
   w.close(c); assert.deepEqual(left(), ['a'], 'the last card put away is the Chat put away, not a conversation left'); assert.equal(w.state.codex.chatCardEntityId, null)
+})
+
+test('an attach window left open is told when a chat card is put away, not when it moves to the side panel', () => {
+  const w = desk(), a = w.first, b = lay(w, a, 'b'), find = w.document.getElementById; let told = 0
+  w.document.getElementById = id => id === 'egd-codex-input-panel' ? { _closeWithChat: () => { told += 1 } } : find(id)
+  w.close(b); assert.equal(told, 1)
+  a._chatToPanel = true; w.close(a); assert.equal(told, 1)
 })
 
 test('moved to the side panel, a conversation is not left and no other card is written in instead', () => {

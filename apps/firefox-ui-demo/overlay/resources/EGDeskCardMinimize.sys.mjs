@@ -396,6 +396,7 @@ function resolveCardTitleAndSubtitle(card, kind, sensitive) {
     ).trim();
     const baseName = extractBasename(rawPath);
     const candidates = [
+      card?._fileRecord?.name,
       baseName,
       card?.title,
       card?.dataset?.title,

@@ -670,7 +670,7 @@ test('a new Library window is closed when safe routing cannot be installed', () 
   assert.equal(f.notices.length, 1);
 });
 
-test('production Browser menu invokes only its native Library and import entries', () => {
+function browserMenuFixture() {
   const duplicate = section('    const duplicateBrowser = () => spawnBrowserCard(', '    const selectBrowserForChat =');
   const menu = section('    const showBrowserMenu =', '    card._browserState =');
   const actions = [], document = { body: { isConnected: true }, documentElement: {} };
@@ -678,7 +678,8 @@ test('production Browser menu invokes only its native Library and import entries
     tag, ...attrs, children, dataset: attrs.data || {}, isConnected: false, disabled: !!attrs.disabled,
     contains(node) { return node === this || this.children.includes(node); },
     remove() { this.isConnected = false; document.activeElement = document.body; },
-    addEventListener() {}, removeEventListener() {}, setAttribute() {}, focus() { document.activeElement = this; },
+    addEventListener() {}, removeEventListener() {}, setAttribute(name, value) { this[name] = value; },
+    querySelector() { return null; }, focus() { document.activeElement = this; },
   });
   document.documentElement.appendChild = node => { node.isConnected = true; for (const child of node.children) child.isConnected = true; };
   document.querySelector = () => null;
@@ -695,11 +696,23 @@ test('production Browser menu invokes only its native Library and import entries
     isCardFullscreen: () => false, toggleCardFullscreen() {}, endAgentHold() {},
     // No conversation is bound here, so the menu holds no standing grant (BRW-11).
     browserToolGrantFor: () => null,
+    boardNotice(message) { actions.push(['notice', message]); },
     openFirefoxBrowserLibrary(section, opener) { actions.push(['library', section, opener]); },
     openFirefoxBrowserImport() { actions.push(['import']); },
   };
   const api = runInNewContext(`let browserMenuPanel = null;\n${duplicate}\nconst selectBrowserForChat = () => {};\n${menu}
     ({ showBrowserMenu })`, context);
+  const press = (panel, key, extra = {}) => {
+    const event = { key, target: document.activeElement, ...extra, defaultPrevented: false,
+      preventDefault() { this.defaultPrevented = true; }, stopPropagation() {} };
+    panel._keydownHandler(event);
+    return event;
+  };
+  return { api, anchor, card, document, window: context.window, actions, press };
+}
+
+test('production Browser menu invokes only its native Library and import entries', () => {
+  const { api, anchor, card, document, actions } = browserMenuFixture();
   for (const [id, expected] of [['browser-library-bookmarks', 'AllBookmarks'], ['browser-library-history', 'History'],
     ['browser-library-import', null]]) {
     document.activeElement = anchor;
@@ -713,6 +726,69 @@ test('production Browser menu invokes only its native Library and import entries
     assert.equal(document.activeElement, document.body, 'opening a native window does not refocus the Browser trigger');
   }
   assert.equal(actions.length, 3);
+});
+
+test('the Browser menu closes before opening Firefox downloads for all cards by keyboard or pointer', () => {
+  const { api, window, anchor, document, actions, press } = browserMenuFixture();
+  for (const input of ['Enter', ' ', 'click']) {
+    window.DownloadsPanel = { showPanel(manual) {
+      actions.push([manual, panel.isConnected, anchor['aria-expanded']]);
+    } };
+    const panel = api.showBrowserMenu(anchor, { focusFirst: true });
+    const item = panel.children.find(node => node.dataset.testid === 'browser-downloads');
+    assert.equal(item.role, 'menuitem');
+    assert.match(item.children[0], /다운로드….*모든 카드/);
+    assert.match(item.title, /Firefox 전체 다운로드 목록/);
+    assert.equal(item.disabled, false);
+    if (input !== 'click') {
+      panel.children.find(node => node.dataset.testid === 'browser-library-history').focus();
+      press(panel, 'ArrowDown');
+      assert.equal(document.activeElement, item);
+      for (const extra of [{ isComposing: true }, { keyCode: 229 }, { repeat: true }]) {
+        assert.equal(press(panel, 'Enter', extra).defaultPrevented, true);
+      }
+      assert.equal(press(panel, input).defaultPrevented, false, 'native button dispatches the click');
+    } else {
+      item.onmousedown({ button: 0, currentTarget: item, preventDefault() {} });
+    }
+    assert.deepEqual(actions, []);
+    item.onclick({ detail: input === 'click' ? 1 : 0, stopPropagation() {} });
+    assert.deepEqual(actions.splice(0), [[true, false, 'false']]);
+    assert.equal(document.activeElement, document.body, 'leave focus to Firefox while its panel opens');
+  }
+});
+
+test('arrows skip unavailable downloads and focus returns if the panel disappears before activation', () => {
+  const { api, window, anchor, document, actions, press } = browserMenuFixture();
+  const panel = api.showBrowserMenu(anchor);
+  const item = panel.children.find(node => node.dataset.testid === 'browser-downloads');
+  assert.equal(item.disabled, true);
+  assert.match(item.title, /사용할 수 없습니다/);
+  panel.children.find(node => node.dataset.testid === 'browser-library-history').focus();
+  press(panel, 'ArrowDown');
+  assert.ok(panel.children.indexOf(document.activeElement) > panel.children.indexOf(item));
+  press(panel, 'Escape');
+  assert.equal(document.activeElement, anchor);
+  assert.deepEqual(actions, []);
+
+  window.DownloadsPanel = { showPanel() {} };
+  const reopened = api.showBrowserMenu(anchor);
+  delete window.DownloadsPanel;
+  reopened.children.find(node => node.dataset.testid === 'browser-downloads').onclick({ stopPropagation() {} });
+  assert.equal(reopened.isConnected, false);
+  assert.equal(document.activeElement, anchor);
+  assert.deepEqual(actions, [['notice', 'Firefox 다운로드 목록을 열지 못했습니다.']]);
+});
+
+test('a late Firefox download panel failure leaves the new focus alone', async () => {
+  const { api, window, anchor, document, card, actions } = browserMenuFixture();
+  window.DownloadsPanel = { showPanel: async () => { throw new Error('unavailable'); } };
+  const panel = api.showBrowserMenu(anchor);
+  panel.children.find(node => node.dataset.testid === 'browser-downloads').onclick({ stopPropagation() {} });
+  card.focus();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(document.activeElement, card);
+  assert.deepEqual(actions, [['notice', 'Firefox 다운로드 목록을 열지 못했습니다.']]);
 });
 
 test('menu selectors and Firefox history policy stay within the requested boundary', () => {

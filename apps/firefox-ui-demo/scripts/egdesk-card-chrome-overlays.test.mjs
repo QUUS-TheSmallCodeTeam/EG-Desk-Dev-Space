@@ -1798,3 +1798,32 @@ test('9. CHROMESMALL (P1FE-r3): quickbar first unmeasured frame uses conservativ
   assert.equal(geckoRes.frame1CloseRightOwner, 'quickbar', 'Gecko Frame 1: uncovered close button beyond 228px stays clickable');
   assert.match(geckoRes.convergedClip, /^polygon\(evenodd, /, 'Frame 2 converges to exact measured clip-path');
 });
+
+test('10. 화면 위 막대 하나만 쓰면, 앞 카드 위의 빈 자리가 뒤 카드의 고름 테두리를 자르지 않는다', () => {
+  const clip = (oneBar, frontTop, initialOcclusionCache) => {
+    const { doc, win, viewport, layer, chromeLayer } = createMockDom();
+    if (oneBar) doc.documentElement.setAttribute('data-egd-edge-context-bar', '1');
+    for (const [id, className, top, zIndex] of [['memo', 'egd-canvas-card egd-entity-active egd-entity-selected', 160, 10], ['table', 'egd-canvas-card', frontTop, 20]]) {
+      const card = Object.assign(doc.createElement('section'), { id, className, offsetWidth: 300, offsetHeight: 200 });
+      Object.assign(card.style, { left: '200px', top: `${top}px`, width: '300px', height: '200px', zIndex: String(zIndex) });
+      card.appendChild(doc.createElement('div')).className = 'egd-card-header';
+      layer.appendChild(card);
+    }
+    const overlays = ChromeOverlays.createCardChromeOverlaysController({
+      window: win, document: doc, viewport, layer, chromeLayerHost: chromeLayer, initialEnabled: true, initialOcclusionCache,
+      state: { activeEntityId: 'memo', zoom: 1, pan: { x: 0, y: 0 }, cardFullscreen: null, surface: {} },
+      getCamera: () => ({ pan: { x: 0, y: 0 }, zoom: 1 }),
+      occlusionHelpers: { computeChromeOcclusion: CardChromeLayer.computeChromeOcclusion, collectChromeOccluders: CardChromeLayer.collectChromeOccluders },
+    });
+    overlays.syncNow();
+    overlays.syncNow(); // and again, from what it kept
+    const { clipPath } = overlays.getRingForCard('memo').style;
+    overlays.destroy();
+    return clipPath;
+  };
+  for (const kept of [false, true]) {
+    assert.match(clip(false, 372, kept), /^polygon/, 'twelve pixels under the memo stands a card with a bar of its own above it');
+    assert.equal(clip(true, 372, kept), '');
+    assert.match(clip(true, 300, kept), /^polygon/, 'the card itself still lies over the memo');
+  }
+});

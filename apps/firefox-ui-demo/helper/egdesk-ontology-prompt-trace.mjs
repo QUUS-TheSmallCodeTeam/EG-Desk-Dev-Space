@@ -152,8 +152,7 @@ function keepsRequestOpen(type,p) {
 
 // Keep sequence evidence apart from the original receipt. Do not cross an
 // input boundary, read another span or extend the reader's byte budget.
-function followingWindow(lines,args,{lo,data},pos,decoder) {
-  const stop = args.rows.find(r => r.serial === args.serial).cursor+afterCursor
+function followingWindow(lines,args,{lo,data},pos,decoder,stop) {
   const prefix = lines.slice()
   let reply, call, output, cut, expected, lastAt, awaitingReply
   try {
@@ -233,6 +232,17 @@ function normalizeId(id) {
   return typeof id === 'string' && id.startsWith('msg_') ? id.slice(4) : id
 }
 
+// Only size the inline URL here. The receipt parser validates the complete
+// pair, including the image format, before any following events are used.
+function cursorImageUrl(input) {
+  const user = input?.payload
+  if (input?.type !== 'response_item' || user?.type !== 'message' || user.role !== 'user' ||
+      !Array.isArray(user.content) || user.content.length !== 2) return
+  const image = user.content[1]
+  if (image?.type === 'input_image' && image.detail === 'original' &&
+      typeof image.image_url === 'string' && /^data:image\/[a-z0-9.+-]+;base64,./.test(image.image_url)) return image.image_url
+}
+
 // During a long-running turn, each direct submission can have its own
 // preparation and cursor. Treat only an exact aligned triple as a receipt.
 // Neither a nearby timestamp nor another input sharing the turn can fill a gap.
@@ -252,32 +262,51 @@ function cursorSubmissions({header,blocks},options) {
     // and complete adjacent records in this range, never a joined suffix.
     const {lo,data} = span
     const lines = [header]
-    let pos = offset-lo, pairEnd
+    let pos = offset-lo, stop = offset+afterCursor
     if (data[pos] !== 10) continue
-    for (let i = 0; i < (receiptPossible ? 3 : 2); i++) {
+    const take = bound => {
       const next = data.indexOf(10,pos+1)
-      if (next < 0 || next-pos-1 > eventBytes || lo+next-offset > afterCursor) break
-      try { lines.push(decoder.decode(data.subarray(pos+1,next))) } catch { break }
+      if (next < 0 || next-pos-1 > eventBytes || lo+next > bound) return
+      const line = decoder.decode(data.subarray(pos+1,next))
+      lines.push(line)
       pos = next
-      if (i === 1) pairEnd = lo+pos
+      return JSON.parse(line)
     }
-    if (lines.length < 3) continue
+    let input, completion, delivery, notice
+    try {
+      // Probe only within this already-read block. Charge every byte except
+      // the two identical URLs, including delimiters and JSON escape overhead.
+      input = take(receiptPossible ? lo+data.length-1 : stop)
+      if (!input) continue
+      const url = receiptPossible && cursorImageUrl(input)
+      const bytes = url ? Buffer.byteLength(url) : 0
+      if (lo+pos > stop+bytes) continue
+      completion = take(stop+2*bytes)
+      const done = completion?.payload
+      if (!done) continue
+      const item = done.item
+      notice = typeof item?.client_id === 'string' && item.client_id.startsWith('message:thread:')
+      if (!notice && url && completion.type === 'event_msg' && done.type === 'item_completed' &&
+          item?.type === 'UserMessage' && Array.isArray(item.content) && item.content.length === 2 &&
+          item.content[1]?.type === 'image' && item.content[1].image_url === url) stop += 2*bytes
+      if (lo+pos > stop) continue
+      if (!notice) {
+        if (!receiptPossible) continue
+        delivery = take(stop)
+        if (!delivery) continue
+      }
+    } catch { continue }
     const args = {...options,serial:row.serial}
-    let completion
-    try { completion = JSON.parse(lines[2]) } catch { continue }
-    const done = completion?.payload
-    const notice = typeof done?.item?.client_id === 'string' && done.item.client_id.startsWith('message:thread:')
-    if (!notice && lines.length !== 4) continue
-    const result = notice ? measureCompletionNotice(lines.slice(0,3),args) : measureSteeredReceipt(lines,args)
+    const result = notice ? measureCompletionNotice(lines,args) : measureSteeredReceipt(lines,args)
     if (result.status !== (notice ? 'prepared' : 'matched') || result.serial !== row.serial) continue
-    const input = JSON.parse(lines[1])
+    const done = completion.payload
     const ids = [input.payload.id.slice(4),done.item.id,done.item.client_id]
-    if (!notice) ids.push(JSON.parse(lines[3]).payload.id.slice(4))
+    if (!notice) ids.push(delivery.payload.id.slice(4))
     for (const id of ids) uses.set(id,0)
-    const follow = !notice && options.includeSequence ? followingWindow(lines,args,span,pos,decoder) : null
+    const follow = !notice && options.includeSequence ? followingWindow(lines,args,span,pos,decoder,stop) : null
     if (follow?.reply) uses.set(normalizeId(follow.reply),0)
     if (follow?.call) callUses.set(follow.call,{requests:0,outputs:0,turn:follow.cut && done.turn_id})
-    pending.push({result,ids,follow,row,inputAt:input.timestamp,end:notice ? pairEnd : lo+pos,
+    pending.push({result,ids,follow,row,inputAt:input.timestamp,end:lo+pos,
       endAt:notice ? completion.timestamp : result.receivedAt})
   }
   // Count IDs in the whole bounded read, including triples that could not
@@ -439,14 +468,66 @@ function savedConditions(row, observation) {
   return deadline === undefined && tier === undefined ? {} : { saved }
 }
 
+// The public projection only carries an ordinal and two observed clocks.
+// The session-specific page and edition fingerprints never enter a reader.
+function connectEditions(entries, snapshots) {
+  const unique = row => entries.filter(e => (e.submittedAt ?? e.at) === row.submittedAt).length === 1
+  for (const [i,row] of entries.entries()) {
+    const marks = snapshots.get(row)
+    if (!marks) continue
+    row.editions = marks.map(({pageHash,editionHash,rev,stale}) => {
+      const mark = {rev,stale}
+      if (!unique(row)) return mark
+      for (let j = i+1; j < entries.length; j++) {
+        const prior = entries[j], earlier = snapshots.get(prior)
+        if (!earlier) continue
+        const slot = earlier.findIndex(page => page.pageHash === pageHash)
+        if (slot < 0) continue
+        // A conflicting or concurrent observation cannot be bypassed by
+        // jumping to an older, more convenient version of the same page.
+        const previous = earlier[slot]
+        if (!unique(prior) || !(prior.receivedAt < row.submittedAt) ||
+            (rev === previous.rev) !== (editionHash === previous.editionHash)) break
+        const {submittedAt,receivedAt} = prior
+        mark.prior = {submittedAt,receivedAt,slot:slot+1}
+        break
+      }
+      return mark
+    })
+  }
+}
+
+function editionEvidence(prepared, observation) {
+  if (observation.status !== 'matched' || observation.hookReceipt !== true) return
+  const source = prepared?.editions
+  if (!Array.isArray(source) || !source.length || source.length > 32 || source.length !== prepared.included) return
+  const seen = new Set()
+  const hash = key => typeof key === 'string' && /^[a-f0-9]{64}$/.test(key)
+  const picked = []
+  for (const record of source) {
+    if (!record || typeof record !== 'object' || Array.isArray(record) || Reflect.ownKeys(record).length !== 4) return
+    const get = key => Object.getOwnPropertyDescriptor(record,key)?.value
+    const pageHash = get('pageHash'), editionHash = get('editionHash'), rev = get('rev'), stale = get('stale')
+    if (!hash(pageHash) || !hash(editionHash) || seen.has(pageHash) ||
+        !Number.isSafeInteger(rev) || rev < 1 || typeof stale !== 'boolean') return
+    picked.push({pageHash,editionHash,rev,stale})
+    seen.add(pageHash)
+  }
+  return picked
+}
+
 function observedEntries(windows,options) {
   const {sessionId,scope,rows} = options
   const prepared = new Map(rows.map(row => [row.serial,{status:'prepared',...preparation(row)}]))
   const earliest = Math.min(...rows.map(row => Date.parse(row.at)))
-  const observed = []
+  const observed = [], snapshots = new Map()
   const add = (serial, observation) => {
-    const conditions = options.includeSequence ? savedConditions(rows.find(row => row.serial === serial), observation) : {}
-    observed.push({...prepared.get(serial),...observation,...conditions})
+    const source = rows.find(row => row.serial === serial)
+    const conditions = options.includeSequence ? savedConditions(source, observation) : {}
+    const entry = {...prepared.get(serial),...observation,...conditions}
+    const editions = options.includeSequence && editionEvidence(source, observation)
+    if (editions) snapshots.set(entry,editions)
+    observed.push(entry)
     prepared.delete(serial)
   }
   for (const [turn,lines] of windows ?? []) {
@@ -464,8 +545,10 @@ function observedEntries(windows,options) {
     if (!prepared.has(serial)) continue
     add(serial,observation)
   }
-  return [...observed,...prepared.values()]
+  const entries = [...observed,...prepared.values()]
     .sort((a,b) => Date.parse(b.submittedAt ?? b.at) - Date.parse(a.submittedAt ?? a.at)).slice(0,limit)
+  if (snapshots.size) connectEditions(entries,snapshots)
+  return entries
 }
 
 // Read only in the local command invoked by the owner of this conversation.
@@ -485,7 +568,9 @@ export function currentPromptTrace({env,root,store,now=Date.now(),onValidate,inc
     const boundary = store.promptTraceBoundary(sessionId,scope)
     if (!boundary || !Number.isSafeInteger(boundary.count) || boundary.count < 0 || boundary.count > limit ||
         typeof boundary.hasOtherScope !== 'boolean' || typeof boundary.atLimit !== 'boolean') return unavailable()
-    const readRows = current => current.promptTraces(sessionId,scope,{includeConditions:includeSequence === true})
+    const readRows = current => current.promptTraces(sessionId,scope,{
+      includeConditions:includeSequence === true,includeEditions:includeSequence === true,
+    })
     const rows = readRows(store)
     if (rows.length !== boundary.count || rows.some(r => !(Date.parse(r.at) >= cutoff && Date.parse(r.preparedAt) <= now)))
       return unavailable()

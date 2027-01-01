@@ -53,6 +53,23 @@ test('with the switch off the list is the one it was, to the letter', async (t) 
   assert.doesNotMatch(was.join(''), /egd-codex-(?:people|person|agent-intro|past)/);
 });
 
+test('the new conversation button fits one line below a short HUD list and stays a plus in a long list header', async t => {
+  const threads = Array.from({ length: 9 }, (_, i) => room('r' + i, '대화 ' + i, i, '견적'));
+  await inPage(t, async draw => {
+    const button = `(() => {
+      rail.style.width = '220px';
+      const add = rail.querySelector('.egd-codex-thread-home-new'), label = add.querySelector('.egd-codex-thread-home-new-words');
+      const text = document.createRange(); text.selectNodeContents(label);
+      const lines = new Set([...text.getClientRects()].map(rect => Math.round(rect.top))).size;
+      return [add.parentElement === rail ? 'rail' : add.parentElement.className, add.getAttribute('aria-label'), lines,
+        label.scrollWidth <= label.clientWidth + 1 && add.getBoundingClientRect().right <= rail.getBoundingClientRect().right + 1];
+    })()`;
+    assert.deepEqual(await draw({ mode: 'hud', threads: threads.slice(0, 8) }, button), ['rail', '새 대화', 1, true]);
+    assert.deepEqual(await draw({ mode: 'hud', threads }, button), ['egd-codex-thread-home-title-row', '새 대화', 0, true]);
+    assert.deepEqual(await draw({ mode: 'canvas', threads: threads.slice(0, 4) }, button), ['egd-codex-thread-home-foot', '새 대화', 1, true]);
+  });
+});
+
 test('the switch: the bridge lists it only when asked to, and the screen reads nothing else', () => {
   const surface = surfaceSource(), bridge = read('../helper/codex-bridge-server.mjs');
   assert.match(bridge, /process\.env\.EGDESK_AGENT_CHAT_LIST === 'on' \? \{ agentChatList: true \}/);
@@ -225,7 +242,7 @@ test('the Agent that waits for an answer is first, and its row says in yellow wh
   });
 });
 
-test('the notice over the Desk is called after the Agent that waits, and 보기 goes to the question in that talk; off, it is the one it was', async (t) => {
+test('the notice over the Desk is called after the Agent that waits and says what it asks, and 보기 goes to the question in that talk; off, it is a press on the notice that goes there', async (t) => {
   const threads = [room('a', '12월 급여', 60, '정리했습니다.', { agentProfileId: 'p-jian' }), room('d', '설치 날짜', 30, '1월 8일 오전이에요.', { agentProfileId: 'p-doyun' }), room('x', '평수', 9, '약 40평입니다.')].map(thread => ({ ...thread, conversationId: `c-${thread.id}` }));
   await inPage(t, async (draw, session) => {
     const walk = async (on) => {
@@ -243,16 +260,33 @@ test('the notice over the Desk is called after the Agent that waits, and 보기 
         const out = { first, size, after, calls: [...calls], left: !!look() };
         look()?.remove();
         return out;
-      }, [asks('a'), asks('x'), asks('d')]);
+      }, [asks('a'), asks('x'), asks('d', { command: 'open 세금계산서' })]);
     };
     const on = await walk(true), off = await walk(false);
-    assert.equal(on.first[0], '<strong class="egd-attention-notice-agent">도윤</strong><span class="egd-attention-notice-line">승인을 기다리고 있습니다. 외 2건</span><button type="button" class="egd-attention-notice-look">보기</button>');
-    assert.deepEqual([on.first[1], on.first[2], on.size], [-1, '도윤: 승인을 기다리고 있습니다. 외 2건 대화 열기', [true, true, true]]);
+    assert.equal(on.first[0], '<strong class="egd-attention-notice-agent">도윤</strong><span class="egd-attention-notice-line">승인 대기: open 세금계산서 외 2건</span><button type="button" class="egd-attention-notice-look">보기</button>');
+    assert.deepEqual([on.first[1], on.first[2], on.size], [-1, '도윤: 승인 대기: open 세금계산서 외 2건 대화 열기', [true, true, true]]);
     assert.match(on.after[0], /agent">Codex<.*외 1건/, 'asked without an Agent, it is Codex; what else waits keeps its line');
     assert.deepEqual(on.after.slice(1), [true, { threadId: 'd', runId: 'run-d', asks: true }]);
     assert.deepEqual([on.calls, on.left], [[['open talk', 'd'], ['open talk', 'x']], true]);
-    assert.deepEqual(off, { first: ['<strong class="egd-attention-notice-agent">Codex</strong><span class="egd-attention-notice-line">승인을 기다리고 있습니다. 외 2건</span>', 0, 'Codex: 승인을 기다리고 있습니다. 외 2건 대화 열기'], size: null,
-      after: [null, null, null], calls: [['toggleHUD', 'chat', '대화']], left: false });
+    assert.deepEqual(off, { first: ['<strong class="egd-attention-notice-agent">Codex</strong><span class="egd-attention-notice-line">승인 대기: open 세금계산서 외 2건</span>', 0, 'Codex: 승인 대기: open 세금계산서 외 2건 대화 열기'], size: null,
+      after: ['<strong class="egd-attention-notice-agent">Codex</strong><span class="egd-attention-notice-line">승인을 기다리고 있습니다. 외 1건</span>', null, { threadId: 'd', runId: 'run-d', asks: true }], calls: [['open talk', 'd'], ['open talk', 'x']], left: true });
+    // A long question goes on in a second line, whole; a short one stays on the one it has.
+    const shape = run => session.call((run) => {
+      window.inside('state').noteChatAttention({ event: 'approval.required', runId: run.runId, details: {} }, run);
+      const notice = document.getElementById('egd-attention-notice'), line = notice.querySelector('.egd-attention-notice-line'), words = document.createRange(), box = notice.getBoundingClientRect();
+      words.selectNodeContents(line);
+      const out = [new Set([...words.getClientRects()].map(rect => Math.round(rect.top))).size, line.scrollWidth <= line.clientWidth, box.left >= 0 && box.right <= innerWidth];
+      window.inside('dismissAttentionNotice')();
+      return out;
+    }, run);
+    assert.deepEqual(await shape(asks('d', { reason: '방문 견적을 부탁하는 메일을 하늘테크와 바다산업 두 곳에 함께 보내려고 합니다.' })), [2, true, true]);
+    assert.deepEqual(await shape(asks('d', { reason: '메일을 보낼까요?' })), [1, true, true]);
+    // It answers the hand: a press on it goes to the question.
+    const under = async (x, y) => { await session.mouseMove(x, y); return session.call(() => { const notice = document.getElementById('egd-attention-notice'), box = notice.getBoundingClientRect(); return [getComputedStyle(notice).backgroundColor, box.left + box.width / 2, box.top + box.height / 2]; }); };
+    await session.call((run) => { window.inside('state').noteChatAttention({ event: 'approval.required', runId: run.runId, details: {} }, run); }, asks('d', { reason: '메일을 보낼까요?' }));
+    const [rest, x, y] = await under(2, 600), [pointed] = await under(x, y);
+    assert.notEqual(pointed, rest);
+    await session.call(() => { window.inside('dismissAttentionNotice')(); });
     // In the talk, the question itself is what comes into view, once.
     const reveal = runId => session.call((runId) => {
       const log = document.createElement('div'), state = window.inside('state');

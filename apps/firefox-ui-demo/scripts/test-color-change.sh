@@ -11,7 +11,11 @@ LOCAL_PROFILE="$HOME/Library/Caches/Firefox/Profiles/$PROFILE_LEAF"
 
 echo "[1] 색상 변경: #F5F3EF → #E8F4FD (연한 파란색)"
 sed -i '' "s/#F5F3EF/#E8F4FD/g" "$OVERLAY"
-grep -n "#E8F4FD" "$OVERLAY" | head -5
+if command -v rg >/dev/null 2>&1; then
+  rg --no-config --encoding none --color=never --no-heading -nF -m 5 -- '#E8F4FD' "$OVERLAY"
+else
+  grep -nF -m 5 -- '#E8F4FD' "$OVERLAY"
+fi || [ "$?" -eq 1 ]  # A theme may have no matching colour.
 
 echo "[2] Firefox 종료"
 pkill -x firefox 2>/dev/null || true

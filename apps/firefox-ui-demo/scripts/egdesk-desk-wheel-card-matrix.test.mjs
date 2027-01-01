@@ -346,7 +346,7 @@ test('10c. a wheel over a card chrome bar (screen-fixed layer outside the card) 
   // The Chat / Browser own listeners sit on nodes inside their card, so a chrome bar wheel never reaches them: the router alone decides.
   const receivers = [...src.matchAll(/(\w+)\.addEventListener\('wheel', routeWheelToCanvas/g)].map(m => m[1]);
   assert.deepEqual([...new Set(receivers)].sort(), ['body', 'bodyCapture', 'target'], 'own wheel listeners hang on the card body, its capture shield and the loop below');
-  const loops = [...src.matchAll(/for \(const target of \[([\w, ]+)\]\) \{[^}]*?target\.addEventListener\('wheel', routeWheelToCanvas/g)].map(m => m[1].split(/,\s*/));
+  const loops = [...src.matchAll(/for \(const target of \[([\w, ]+)\]\) \{\n(?: {6}.*\n)*? {6}target\.addEventListener\('wheel', routeWheelToCanvas/g)].map(m => m[1].split(/,\s*/));
   assert.equal(loops.length, 2, 'Chat and Browser each attach their wheel listener in one loop');
   for (const names of loops) for (const name of names) assert.ok(['card', 'header', 'body', 'wrap', 'xulBrowser'].includes(name), `own wheel listener on ${name}: a node inside the card`);
 

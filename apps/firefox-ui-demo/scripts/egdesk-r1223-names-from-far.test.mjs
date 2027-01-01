@@ -339,8 +339,12 @@ test('the lowest pixels of a name are the name too: a resize zone lying over it 
     const card = box(view, 'egd-canvas-card', 100, 100, 200, 120); box(card, 'egd-card-far-name', 0, -18, 90, 14);
     box(view, 'egd-canvas-card', 400, 100, 200, 120); box(view, 'egd-entity-frame-header', 403, 83, 120, 16);
     box(box(view, 'egd-canvas-card', 700, 100, 200, 120), 'egd-desk-port', 93, 113, 14, 14);
+    // Behind a card in front, the button that closes a card: 6px of it lie under the edge of the one in front.
+    const close = document.createElement('button'); close.className = 'close'; close.style.cssText = 'position:absolute;left:200px;top:10px;width:28px;height:28px';
+    box(view, 'egd-canvas-card', 960, 60, 240, 120).append(close); box(view, 'egd-canvas-card', 1100, 100, 160, 120);
     const host = box(view, 'layer', 0, 0, 0, 0);
     for (const x of [100, 400]) { box(host, 'egd-card-chrome-resize n', x + 8, 92, 184, 8); box(host, 'egd-card-chrome-resize nw', x - 10, 90, 12, 12); } box(host, 'egd-card-chrome-resize s', 708, 220, 184, 8);
+    box(host, 'egd-card-chrome-resize n', 1108, 92, 144, 8);
     const zones = (${CANVAS_NAMES_SOURCE()})({ doc: document, win: window, host, isBusy: () => window.busy === true });
     for (const zone of document.querySelectorAll('.egd-card-chrome-resize')) for (const type of ['pointerover', 'pointermove']) zone.addEventListener(type, zones.onZone);
     window.meet = (x, y) => { const send = type => document.elementFromPoint(x, y).dispatchEvent(new PointerEvent(type, { bubbles: true, clientX: x, clientY: y })); send('pointermove'); send('pointermove'); return document.elementFromPoint(x, y).className.split(' ').pop(); };
@@ -357,6 +361,7 @@ test('the lowest pixels of a name are the name too: a resize zone lying over it 
       for (const [x, y] of [[101, 95], [101, 91], [188, 95]]) out.bottom.push(await at(x, y));
       for (const y of [98, 95, 90]) out.bottom.push(await at(440, y));
       for (const [x, y] of [[240, 95], [140, 98], [94, 95], [560, 95]]) out.beside.push(await at(x, y));
+      out.button = [await at(1174, 95), await at(1194, 95)];
       out.point = [await at(800, 225), await at(800, 221), await at(780, 225), await at(820, 225)];
       // Seen only while the pointer is on its card: it stays as the pointer goes out over it, and is gone again beside it.
       out.held = await session.call(() => {
@@ -379,6 +384,7 @@ test('the lowest pixels of a name are the name too: a resize zone lying over it 
   }
   assert.deepEqual(seen.bottom, [...Array(7).fill('egd-card-far-name'), ...Array(3).fill('egd-entity-frame-header')], 'down to its lowest pixel, ends included');
   assert.deepEqual(seen.beside, ['n', 'n', 'nw', 'n'], 'beside the name and between the name and the card the edge is there to resize');
+  assert.deepEqual(seen.button, ['close', 'n'], 'a button seen beside the edge is pressed; beside the button the edge resizes');
   assert.deepEqual(seen.point, ['egd-desk-port', 'egd-desk-port', 's', 's'], 'the point a line is drawn from is taken whole; beside it the edge resizes');
   assert.deepEqual(seen.held, [true, 's', 'egd-desk-port', '', 'egd-desk-port', ''], 'gone out over from its card, the point is still there to take');
   assert.equal(seen.idle, true, 'the zones are back once the pointer has left the name');

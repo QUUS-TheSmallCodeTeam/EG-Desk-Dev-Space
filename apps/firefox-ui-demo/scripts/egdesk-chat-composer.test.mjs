@@ -386,7 +386,7 @@ test('Round 2: formatAttachmentChipLabel resolves real human card titles instead
   );
   assert.equal(
     formatAttachmentChipLabel({ kind: 'memo', label: '메모', sourceRef: { viewId: 'egd-memo-card-2' } }),
-    '메모 #2',
+    '메모',
   );
   assert.equal(
     formatAttachmentChipLabel({ kind: 'memo', label: '메모', memoText: '금요일까지 배포 체크리스트 확인\n둘째 줄' }),

@@ -531,6 +531,7 @@ function buildDeskToolsRuntime({ activeAgendaId = 'board-alpha', customAudit = n
     '  function collectLiveDeskTopographyState(',
     '  function compactTopographySnapshot(',
     '  function buildLiveDeskInspectSnapshot(',
+    '  function deskSurfaceObstruction(',
     '  function executeDeskToolCommand(',
     '  async function handleDeskCommandBridgeEvent(',
   ];

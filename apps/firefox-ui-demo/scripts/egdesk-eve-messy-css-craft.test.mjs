@@ -447,6 +447,12 @@ test('EVEMESSYCRAFT Physical-World Drag-to-Snap, Spatial Brief Icons, Edge Port,
     ),
     'high-contrast clears .egd-ontology-human-topics mask-image fade',
   );
+  // A topic chosen by pressing a dot is brought into view clear of the widest of these fades, and no snap draws it back under one.
+  const topicRows = readCssRules(css).filter((r) => r.selectors.some((s) => s.endsWith(' .egd-ontology-human-topics'))).map(declMap);
+  const fade = Math.max(...topicRows.map((d) => Number(/calc\(100% - (\d+)px\)/.exec(d['mask-image'] || '')?.[1] || 0)));
+  const kept = topicRows.filter((d) => d['scroll-padding-inline'] || d['scroll-snap-type']);
+  assert.deepEqual([fade, kept.length], [32, 2]);
+  for (const d of kept) assert.ok(parseFloat(d['scroll-padding-inline'].split(' ').at(-1)) >= fade && d['scroll-snap-type'] === 'none', JSON.stringify(d));
 
   // 15. Flow 10 UX polish: provenance [되돌리기] pill parity, edit modal textarea polish, [할당량 설정] CTA & quota tail no-wrap
   const provRevertSel = ':root.egd-design-virtual .egd-ontology-human .egd-ontology-human-prov-actions button.egd-ontology-human-log-btn[data-testid="ontology-human-prov-revert"]';
@@ -1301,7 +1307,7 @@ test('Flow 11 P0/P1 real Headless Gecko proof: Ontology overflow menu hit-test +
                   <div class="egd-ontology-view-switch" role="group" style="display:inline-flex;align-items:center;gap:3px;flex-shrink:0;">
                     <button type="button" class="egd-ontology-view-switch-btn egd-ontology-human-filter-btn" aria-pressed="true">그래프</button>
                     <button type="button" class="egd-ontology-view-switch-btn egd-ontology-human-filter-btn" aria-pressed="false">목록</button>
-                    <button type="button" class="egd-ontology-view-switch-btn egd-ontology-human-filter-btn" aria-pressed="false">실물 · 시간축</button>
+                    <button type="button" class="egd-ontology-view-switch-btn egd-ontology-human-filter-btn" aria-pressed="false">기기·사용량</button>
                   </div>
                   <div id="f11-onto-topics" class="egd-ontology-human-topics" role="tablist" style="flex:1 1 140px;min-width:0;overflow-x:auto;overflow-y:hidden;">
                     <button type="button" class="egd-ontology-human-topic egd-ontology-human-topic-active" aria-selected="true"><span class="egd-ontology-human-topic-label">회사 서버</span></button>

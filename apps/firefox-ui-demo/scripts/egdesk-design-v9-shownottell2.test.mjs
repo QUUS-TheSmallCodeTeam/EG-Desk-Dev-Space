@@ -55,7 +55,8 @@ test('A: the attribute is written on the first gesture only, never before, never
     const stage = { attrs: new Set(), writes: 0, hasAttribute(k) { return this.attrs.has(k); }, setAttribute(k) { this.writes++; this.attrs.add(k); }, addEventListener() {} };
     const document = { documentElement: { classList: { contains: c => lookOn && c === 'egd-design-virtual' } } };
     const hintUsed = new Function('stage', 'document', `${fn}\nreturn hintUsed;`)(stage, document);
-    return { stage, hintUsed };
+    const onStageClick = new Function('stage', 'document', `${sec}\nreturn onStageClick;`)(stage, document);
+    return { stage, hintUsed, onStageClick };
   };
   const on = make(true);
   assert.equal(on.stage.writes, 0, 'not before a gesture');
@@ -67,7 +68,19 @@ test('A: the attribute is written on the first gesture only, never before, never
   assert.match(onto, /hintUsed\(\);\n      card\._ontologyApplyWheelDelta/);
   assert.match(onto, /viewDrag\.moved = true;\n          hintUsed\(\);/);
   assert.match(onto, /if \(!handled\) return;\n      hintUsed\(\);/);
-  assert.match(sec, /'click', \(ev\) => \{ if \(ev\.target\.closest\?\.\('\.egd-ontology-stage-mini-tools/);
+  const press = (where, lookOn = true) => {
+    const { stage, onStageClick } = make(lookOn);
+    onStageClick({ target: { closest: selectors => (selectors.split(',').some(s => s.trim() === where) ? {} : null) } });
+    return stage.writes;
+  };
+  assert.equal(press('.egd-ontology-stage-mini-tools'), 1); assert.equal(press('.egd-ontology-stage-zoom-label'), 1);
+  assert.equal(press('.egd-ontology-v2-box'), 0, '확대 도구가 아닌 곳을 누른 것은 손짓이 아니다');
+  assert.equal(press('.egd-ontology-stage-mini-tools', false), 0, 'look off: read only');
+  // 처음 만든 무대와, 권한이 끊긴 뒤 새로 만든 무대에 모두 붙는다
+  assert.match(onto, /function bindStage\(\) \{\n      stage\.addEventListener\('click', onStageClick, \{ capture: true \}\);/);
+  const opening = onto.slice(onto.indexOf('\n    card._ontologyReload = loadGraph;'), onto.indexOf('\n    void loadGraph('));
+  assert.match(opening, /\n    bindStage\(\);\n/, '창을 여는 함수가 첫 읽기 전에 조건 없이 붙인다');
+  assert.match(onto, /stage = createStage\(\);\n\s*body\.appendChild\(stage\);\n\s*bindStage\(\);/);
   assert.doesNotMatch(sec, /localStorage|sessionStorage|setTimeout|setItem|storage/, 'no stored state');
 });
 

@@ -1018,13 +1018,14 @@ export function buildFocusLookOffCss() {
     `${P} ${MENUS} ${MENU_ITEMS}:hover { background: var(--egd-hover); }`,
     `${P} ${MENUS} ${MENU_ITEMS}[data-active="true"] { background: var(--egd-primary-container); }`,
     `${P} ${MENUS} ${MENU_ITEMS}:focus-visible { outline: var(--egd-focus-outline); outline-offset: var(--egd-focus-outline-offset); }`,
-    // 카드 자석 포트: 흐름에서 빼 카드 가장자리에 두고 평소에는 잘라 숨긴다(룩 켬과 같은 자리·같은 노출 조건).
-    `${P} .egd-desk-port { position: absolute; top: 50%; width: 14px; height: 14px; margin: -7px 0 0; padding: 0; box-sizing: border-box; border-radius: 999px; border: 2px solid var(--egd-primary); background: var(--egd-surface-elevated); box-shadow: var(--egd-shadow); cursor: crosshair; z-index: 12; clip-path: circle(0% at 50% 50%); }`,
+    // 카드 자석 포트: 흐름에서 빼 카드 가장자리에 두고 평소에는 잘라 숨긴다(룩 켬과 같은 자리·같은 노출 조건). 이 플래그가 꺼진 룩 꺼짐에서는 CSS가 포트를 아예 감춘다.
+    `${P} .egd-desk-port { display: block; position: absolute; top: 50%; width: 14px; height: 14px; margin: -7px 0 0; padding: 0; box-sizing: border-box; border-radius: 999px; border: 2px solid var(--egd-primary); background: var(--egd-surface-elevated); box-shadow: var(--egd-shadow); cursor: crosshair; z-index: 12; clip-path: circle(0% at 50% 50%); }`,
     `${P} .egd-desk-port-left { left: -7px; }`,
     `${P} .egd-desk-port-right { right: -7px; }`,
     `${P} .egd-desk-port-top { top: -7px; left: 50%; margin: 0 0 0 -7px; }`,
     `${P} .egd-desk-port-bottom { top: auto; bottom: -7px; left: 50%; margin: 0 0 0 -7px; }`,
-    `${P} :is(.egd-canvas-card, .egd-entity-frame):is(:hover, :focus-within) > .egd-desk-port, ${P} #egd-canvas-layer:is([data-desk-connecting="true"], [data-desk-connect-mode="true"]) .egd-desk-port, ${P} .egd-desk-port:focus-visible { clip-path: none; }`,
+    `${P} .egd-canvas-card:hover > .egd-desk-port, ${P} .egd-entity-frame:is(:hover, :focus-within) > .egd-desk-port, ${P} #egd-canvas-layer:is([data-desk-connecting="true"], [data-desk-connect-mode="true"]) .egd-desk-port, ${P} .egd-desk-port:focus-visible { clip-path: none; }`,
+    `${P} #egd-canvas-layer:not([data-desk-connecting="true"], [data-desk-connect-mode="true"]) > .egd-canvas-card > .egd-desk-port:not(:hover, :focus-visible) { border-color: transparent; background: transparent; box-shadow: none; }`,
     `${P} .egd-desk-port:hover, ${P} .egd-desk-port:focus-visible { background: var(--egd-primary); }`,
     `${P} .egd-desk-port:focus-visible { outline: var(--egd-focus-outline); outline-offset: var(--egd-focus-outline-offset); }`,
     `${P}:is(.egd-card-fullscreen-active, .egd-card-focus-active, .egd-card-focus-split, .egd-initial-browser-focus, .egd-card-focus-stage) .egd-desk-port, ${P} .egd-side-dock-card > .egd-desk-port, ${P} #egd-side-dock .egd-desk-port { display: none; }`,

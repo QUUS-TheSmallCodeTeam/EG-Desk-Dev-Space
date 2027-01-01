@@ -1,0 +1,14 @@
+[
+  {
+    "query": "카드 둘레를 그려서 자식 보드를 만들고 싶은데 어디서 이름을 써야 해?",
+    "page": "protocol/board-draw-place"
+  },
+  {
+    "query": "같은 Agent를 A사와 B사에 놓으면 A사에서 한 개인 대화도 B사에서 다 읽을 수 있어?",
+    "page": "concept/agent-place-identity"
+  },
+  {
+    "query": "서버 위치 계획을 랙에서 다른 곳으로 바꿨다고 하면 기존 미래를 현재로 보내도 돼?",
+    "page": "protocol/membrain-plan-transition"
+  }
+]

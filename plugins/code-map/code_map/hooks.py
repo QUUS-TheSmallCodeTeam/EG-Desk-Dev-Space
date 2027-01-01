@@ -113,7 +113,8 @@ def handle(event, payload):
         session = raw_session if isinstance(raw_session, str) else None
         if event == 'SessionStart':
             result = scan_mod.scan(store, root)
-            store.prune_events()
+            if not result.get('skipped_foreign_extractor'):
+                store.prune_events()
             return output(event, views.session_context(store, info, result))
         if event == 'UserPromptSubmit':
             prompt = payload.get('prompt')

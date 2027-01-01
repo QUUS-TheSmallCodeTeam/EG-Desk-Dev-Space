@@ -1,0 +1,43 @@
+{
+  "version": 1,
+  "about": "직접 고른 자료와 화면에 보이는 참조의 문맥 계약",
+  "pages": [
+    {
+      "id": "protocol/canvas-selection-context",
+      "kind": "protocol",
+      "area": "context",
+      "rankTier": 4,
+      "docStatus": "Locked",
+      "title": "직접 고른 자료와 화면에 보일 뿐인 자료",
+      "readWhen": "사용자가 카드 두 장을 골라 비교를 부탁하거나, 화면에 같이 보이는 다른 카드 내용을 입력으로 넣을지 정할 때",
+      "aliases": [
+        "선택 첨부와 보이는 참조",
+        "Viewport relevance",
+        "공간 문맥 첨부",
+        "Context Feeding"
+      ],
+      "summary": "명시 선택은 자료 첨부의 의도다. 주변에 보이는 카드는 허용 범위에서 필요한 자료를 찾는 참조로 쓴다.",
+      "body": [
+        "• 선택한 카드의 허용 자료를 현재 질문에 연결한다. 화면에 보이지만 고르지 않은 카드는 필요한 제목·참조 경로만 시작 근거로 삼고, 추가 내용은 도구에서 현재 접근 권한과 원본 revision을 확인해 읽는다.",
+        "• 관련성 거리는 좌우만이 아니라 현재 viewport와 여러 방향, 실제 참조 관계를 고려한다. 가까운 카드 사이에 자동으로 목적·권한·영속 Board 소속을 만들지 않는다.",
+        "• 옛 예시의 선택 원문 전체 전달은 최신 Smart Read admission을 적용한다. 원문 크기·형식·요청 범위에 따라 전체 coverage를 검증한 packet을 사용할 수 있다. 숫자 점수·옛 Electron 도구 이름·자동 클러스터는 구현 기준에 넣지 않는다."
+      ],
+      "sources": [
+        {
+          "path": "ideas/confirmed/EG-DESK_Spatial_Canvas_UX_Solutions.md",
+          "headings": [
+            "문제 #5: Spatial Proximity Model 개선",
+            "문제 #6: Context Feeding 전략 명확화",
+            "유저의 해결책"
+          ],
+          "sha256": "b1eb519ad02978572dcbb8ca179a397ba9baca10f541454004ba1ee51baecf79"
+        }
+      ],
+      "links": [
+        "protocol/run-context-admission",
+        "protocol/smart-read-admission",
+        "rule/desk-experience"
+      ]
+    }
+  ]
+}

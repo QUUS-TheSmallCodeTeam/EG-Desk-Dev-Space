@@ -1,0 +1,75 @@
+{
+  "version": 3,
+  "about": "자원 여유가 있을 때 제안과 초안을 만드는 경계",
+  "pages": [
+    {
+      "id": "rule/resource-surplus-sandbox",
+      "kind": "rule",
+      "area": "runtime",
+      "rankTier": 4,
+      "docStatus": "Locked",
+      "title": "초기화될 할당량으로 자율 초안을 만들 수 있는 범위",
+      "readWhen": "남는 구독 할당량으로 온톨로지 린트나 검수와 초안을 시키거나, 자동으로 병합하거나 운영 데이터에 넣어도 될지 정할 때",
+      "aliases": [
+        "surplusSandboxPlan",
+        "sandbox-only-no-prod-merge",
+        "유휴 초안 자동 준비",
+        "isPaidCredit"
+      ],
+      "summary": "격리된 샌드박스에서 가치 있는 초안까지 준비하고 실제 반영은 검토에 맡긴다.",
+      "body": [
+        "- 소멸성 정액·무료 할당량에서 `perishable: true`와 `resetsAt`을 확인한다. 기기 여유가 있고 실제 미해결 목표, 질문 또는 정비 작업이 있을 때만 진행한다. 사용자가 전면에서 일하거나 CPU·메모리·디스크가 빠듯하면 먼저 감속한다. 유료 크레딧은 이 활용에서 제외한다.",
+        "- 위임은 끄기, 제안만(기본), 유휴 시 초안 자동 준비의 세 단계다. 자동 준비 경계 안에서는 격리된 샌드박스와 별도 가지에서 기억·온톨로지 린트, 시뮬레이션, 문서·코드 초안까지 할 수 있다.",
+        "- 본 브랜치 병합, 실무 데이터에 적용, 외부 발송은 검토 대기에 둔다. 결과는 조용하고 되돌릴 수 있는 초안으로 남긴다. `surplusSandboxPlan`과 `writeGuard: \"sandbox-only-no-prod-merge\"`는 이 경계의 구현 식별자다."
+      ],
+      "sources": [
+        {
+          "path": "apps/firefox-ui-demo/docs/design/EGDESK_RESOURCE_UTILIZATION_THEORY.md",
+          "headings": [
+            "EG-Desk Resource-Utilization Theory (자원 활용 이론)",
+            "3. 자원의 성격 분류 (Ontology Resource Taxonomy)",
+            "5. 핵심 안전 원칙 (Anti-Slop & Governance Guardrails)"
+          ],
+          "sha256": "d95ba1c4da8979bbabcf2de22f4fc7b8253627dfd822da3ec2060efafd0cb142"
+        }
+      ],
+      "links": [
+        "protocol/resource-use"
+      ]
+    },
+    {
+      "id": "protocol/resource-reset-schedule",
+      "kind": "protocol",
+      "area": "runtime",
+      "rankTier": 4,
+      "docStatus": "Locked",
+      "title": "설정의 할당량 초기화 일정과 자원 타임라인",
+      "readWhen": "계정 설정에서 구독 리셋 시각을 고치거나 자원 가젯과 온톨로지의 일정이 갱신되는지 확인할 때",
+      "aliases": [
+        "할당량 초기화 일정",
+        "macos-vm-stat-active",
+        "resource-utilization quotas",
+        "resetsAt"
+      ],
+      "summary": "리셋 일정은 계정 설정에서 관리하고 가젯과 온톨로지에서 이어 본다.",
+      "body": [
+        "- 초기화 일정은 설정의 계정 아래에서 편집한다. `GET/POST/DELETE /v1/resource-utilization/quotas[/:id]`와 로컬 권한 `0600` 파일을 쓰며, 수정 뒤 기억 지도의 기기·사용량에 연결한다. 기기 메모리는 macOS의 `vm_stat` 활성 값을 쓰고 `memBasis`로 측정 근거를 밝힌다.",
+        "- 물리 부하, 초기화 압력, 조기 고갈 위험과 실제 업무 가치를 바탕으로 동시성 및 연산 깊이를 연속 조절한다. 임의의 단계 스위치나 점수판을 추가하지 않는다.",
+        "- 자원 가젯 팝오버는 현재 상태를 자연스러운 한 줄로 안내한다. 사용자가 열었을 때만 세부를 보여 주고 초기화·잔량이 확인되지 않으면 소멸성 여유로 간주하지 않는다."
+      ],
+      "sources": [
+        {
+          "path": "apps/firefox-ui-demo/docs/design/EGDESK_RESOURCE_UTILIZATION_THEORY.md",
+          "headings": [
+            "4.2 연속 조절 대상 (고정 모드 없이 부드럽게 가속·감속)",
+            "6. 실물 데이터 기반 단계별 구현 로드맵 (Phase R1-R5 완료 현황)"
+          ],
+          "sha256": "538f57b4ea4c3eeddecfccd95338bb956e36a44a6045061072e245b1c0cc3b7e"
+        }
+      ],
+      "links": [
+        "protocol/resource-use"
+      ]
+    }
+  ]
+}

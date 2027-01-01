@@ -1,8 +1,4 @@
-// 기록 상태 (top bar): what the Desk says about its own automatic record on this PC.
-// Pure rules. The screen reports each real write (ok or failed) with the clock
-// time it happened; nothing here invents a time, so an unsaved Desk shows nothing.
-//   saved  → "이 PC에 기록됨 10:34"            (quiet text)
-//   failed → "기록 실패" + [다시 기록] button   (the last good time stays in the tooltip)
+// The current Desk's save status in the Board list. Dates come only from completed writes.
 
 export const RECORD_STATUS_INITIAL = Object.freeze({ savedAt: null, failed: false });
 
@@ -11,10 +7,11 @@ const MAX_VALID_TIME_MS = 8_640_000_000_000_000;
 const validTime = value => typeof value === 'number' && Number.isFinite(value) && value > 0 && value <= MAX_VALID_TIME_MS;
 
 // One write result → the next status. A write that did not run changes nothing.
-export function nextRecordStatus(previous, { saved, at } = {}) {
+// `copy`: the recovery record has this Desk. With saved: false the settings, which the next start opens, do not.
+export function nextRecordStatus(previous, { saved, at, copy = false } = {}) {
   const prior = previous && typeof previous === 'object' ? previous : RECORD_STATUS_INITIAL;
-  if (saved === true) return validTime(at) ? { savedAt: at, failed: false } : prior;
-  if (saved === false) return { savedAt: validTime(prior.savedAt) ? prior.savedAt : null, failed: true };
+  if (saved === true) return validTime(at) ? { savedAt: at, failed: false, ...(copy ? { copy: true } : {}) } : prior;
+  if (saved === false) return { savedAt: validTime(prior.savedAt) ? prior.savedAt : null, failed: true, ...(copy && validTime(at) ? { copyAt: at } : {}) };
   return prior;
 }
 
@@ -27,17 +24,18 @@ export function recordClock(at, { seconds = false } = {}) {
   return seconds ? `${clock}:${two(date.getSeconds())}` : clock;
 }
 
-export function recordStatusView(status) {
+export function recordStatusView(status, { pending = false } = {}) {
   const savedAt = validTime(status?.savedAt) ? status.savedAt : null;
+  if (pending) return { state: 'pending', text: '자동 저장 중…', title: '', retry: false };
   if (status?.failed === true) {
-    return {
-      state: 'failed', hidden: false, text: '기록 실패', retry: true,
-      title: savedAt ? `이 컴퓨터에 기록하지 못했습니다. 마지막 기록 ${recordClock(savedAt, { seconds: true })}` : '이 컴퓨터에 기록하지 못했습니다.',
-    };
+    const times = [['마지막 저장', savedAt], ['복구 기록에 저장됨', status.copyAt]].filter(([, time]) => validTime(time))
+      .map(([label, time]) => `${label} ${recordClock(time, { seconds: true })}`);
+    return { state: 'failed', text: '자동 저장 실패', retry: true, title: ['책상을 저장하지 못했습니다.', times.join(', ')].join(' ').trim() };
   }
-  if (savedAt === null) return { state: 'none', hidden: true, text: '', title: '', retry: false };
+  if (savedAt === null) return { state: 'none', text: '자동 저장 확인 전', title: '', retry: false };
+  const label = status.copy ? '복구 기록에 저장됨' : '이 컴퓨터에 자동 저장됨';
   return {
-    state: 'saved', hidden: false, text: `이 컴퓨터에 기록됨 ${recordClock(savedAt)}`,
-    title: `이 컴퓨터에 기록됨 ${recordClock(savedAt, { seconds: true })}`, retry: false,
+    state: status.copy ? 'copy' : 'saved', text: `${label} ${recordClock(savedAt)}`,
+    title: `${label} ${recordClock(savedAt, { seconds: true })}`, retry: false,
   };
 }

@@ -1,0 +1,14 @@
+[
+  {
+    "query": "회사 서버의 지금과 미래가 같은 물건이면 그래프에 어떤 ID가 같아야 돼?",
+    "page": "concept/ontology-render-identities"
+  },
+  {
+    "query": "온톨로지 그림은 왜 사다리꼴로 기울어 있어?",
+    "page": "protocol/ontology-coupled-plane-camera"
+  },
+  {
+    "query": "물리 판을 누르면 시선이 아래로 내려가는 게 맞아?",
+    "page": "protocol/ontology-coupled-plane-camera"
+  }
+]

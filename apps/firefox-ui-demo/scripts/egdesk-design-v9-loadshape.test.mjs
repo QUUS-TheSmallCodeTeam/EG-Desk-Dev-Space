@@ -122,6 +122,11 @@ test('the places still write the words and the states the selectors read (the se
   assert.match(onto, /stage\.appendChild\(el\('div', \{ class: 'egd-ontology-empty' \}, ONTOLOGY_SURFACE_COPY\.emptyGraph\)\)/);
   assert.match(onto, /class: 'egd-ontology-error', role: 'alert',/); assert.match(onto, /\}, el\('span', \{\}, message\), el\('button'/);
   assert.equal(onto.split("'egd-ontology-loading'").length - 1, 1); assert.equal(onto.split("'egd-ontology-empty'").length - 1, 1);
+  // 처음 읽을 때도, 권한이 끊긴 뒤 다시 읽을 때도 같은 줄을 무대 안에 둔다. 무대 밖에서는 점이 아니라 글자로 보인다.
+  assert.match(onto, /const loadingLine = \(\) => el\('div', \{ class: 'egd-ontology-loading' \}, ONTOLOGY_SURFACE_COPY\.loadingGraph\);/);
+  assert.equal(onto.split('loadingLine()').length - 1, 2);
+  assert.match(onto, /const createStage = \(\) => el\('div', \{\n\s*class: 'egd-ontology-stage',[^}]*\}, loadingLine\(\)\);/);
+  assert.match(onto, /notice = el\('div', \{ class: 'egd-ontology-stage', role: 'status' \}, loadingLine\(\)\);\n\s*body\.appendChild\(notice\);/);
   assert.match(js, /el\('div', \{ class: 'egd-plan-step-instructions', data: \{ testid: 'chat-plan-instructions', state: step\.instructions\.state \} \},\n\s*el\('p', \{\}, step\.instructions\.text\),/);
   const chat = read('overlay/resources/EGDeskChatState.sys.mjs');
   assert.match(chat, /\{ state: 'error', text: '지침을 불러오지 못했습니다\.' \}\s*: \{ state: 'loading', text: '지침을 불러오는 중…' \}/);

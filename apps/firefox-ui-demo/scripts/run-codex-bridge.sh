@@ -16,6 +16,8 @@ NODE_VERSION="${NODE_VERSION%$'\r'}"
 case "$(uname -s)" in Darwin) NODE_OS=darwin ;; Linux) NODE_OS=linux ;; *) echo "[egdesk-codex-bridge] unsupported OS" >&2; exit 1 ;; esac
 case "$(uname -m)" in arm64|aarch64) NODE_ARCH=arm64 ;; x86_64|amd64) NODE_ARCH=x64 ;; *) echo "[egdesk-codex-bridge] unsupported CPU" >&2; exit 1 ;; esac
 NODE_RUNTIME="$REPO_ROOT/.tmp/node-runtime/node-v${NODE_VERSION}-${NODE_OS}-${NODE_ARCH}/bin/node"
+if [[ -n "${EGDESK_DEV_WIKI_MANAGED_BRIDGE:-}" ]]; then NODE_RUNTIME="${EGDESK_NODE:-$NODE_RUNTIME}"; fi
+[[ "$NODE_RUNTIME" == /* ]] || { echo "[egdesk-codex-bridge] expected an absolute Node path" >&2; exit 1; }
 if [[ ! -x "$NODE_RUNTIME" ]]; then
   echo "[egdesk-codex-bridge] pinned Node missing; run: node \"$SCRIPT_DIR/install-egdesk-node.mjs\"" >&2
   exit 1
@@ -39,10 +41,13 @@ if [[ -n "${EGDESK_DATA_DIR:-}" ]]; then LOCK_DIR="$EGDESK_DATA_DIR"
 elif [[ -z "${HOME:-}" ]]; then LOCK_DIR=""
 elif [[ "$NODE_OS" == darwin ]]; then LOCK_DIR="$HOME/Library/Application Support/EG-Desk"
 else LOCK_DIR="${XDG_STATE_HOME:-$HOME/.local/state}/egdesk"; fi
-if [[ -x /usr/bin/lockf ]]; then LOCK_WITH=(/usr/bin/lockf -s -t 0 9)
-elif command -v flock >/dev/null 2>&1; then LOCK_WITH=(flock -n -E 75 9)
+LOCK_WAIT=0
+[[ "${EGDESK_BRIDGE_APP_PRIORITY:-}" == on ]] && LOCK_WAIT=8
+if [[ -x /usr/bin/lockf ]]; then LOCK_WITH=(/usr/bin/lockf -s -t "$LOCK_WAIT" 9)
+elif command -v flock >/dev/null 2>&1; then LOCK_WITH=(flock -w "$LOCK_WAIT" -E 75 9)
 else LOCK_WITH=(); fi
 if (( ${#LOCK_WITH[@]} == 0 )); then
+  if [[ -n "${EGDESK_DEV_WIKI_MANAGED_BRIDGE:-}" ]]; then exit 1; fi
   echo "[egdesk-codex-bridge] supervisor: neither lockf nor flock is here; started without the single-start lock" >&2
 elif [[ -z "$LOCK_DIR" ]] || ! (umask 077; mkdir -p -- "$LOCK_DIR" && : >> "$LOCK_DIR/bridge.lock") 2>/dev/null; then
   echo "[egdesk-codex-bridge] supervisor: not started, the lock file could not be opened: ${LOCK_DIR:-(no home folder)}/bridge.lock" >&2

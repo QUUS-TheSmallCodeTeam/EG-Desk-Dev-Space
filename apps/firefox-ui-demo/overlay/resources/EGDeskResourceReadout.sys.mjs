@@ -111,3 +111,28 @@ export function createWriteGate() {
     return true;
   };
 }
+
+// What a ring that stands out says beside itself. The rings of one computer look alike from a chair; a word tells which one it is and what is short.
+export const RESOURCE_ALERT_WORDS = Object.freeze({ cpu: '컴퓨터 바쁨', memory: '메모리 부족', disk: '저장 공간 부족', network: '네트워크 확인' });
+/** reasons: of classifyResourceGadgetAlert, 'disk:threshold' and the like. '' when this ring has nothing to say. */
+export function alertWord(id, reasons) {
+  const own = (reasons || []).filter(reason => reason.startsWith(`${id}:`) || (id === 'disk' && reason.startsWith('diskIo:')));
+  if (!own.length) return '';
+  // Measuring that fails, or a disk that reports a fault, is not the same as one that is full or busy.
+  return id === 'network' || own.some(reason => !/:(?:error|warning)$/.test(reason)) ? RESOURCE_ALERT_WORDS[id] : id === 'disk' ? '디스크 확인' : `${id === 'cpu' ? 'CPU' : '메모리'} 확인`;
+}
+
+/**
+ * createLoadWatch({ percent, lastMs, gapMs }) → note(percent, at) → is the load one that lasts?
+ * A processor is full for a moment whenever a window opens; that is no news. It is once every measurement for lastMs said so, until one does not.
+ * After a gap in the measuring it starts anew.
+ */
+export function createLoadWatch({ percent = 90, lastMs = 10000, gapMs = 30000 } = {}) {
+  let since = null, before = null;
+  return (value, at) => {
+    if (!numeric(value) || value < percent) since = null;
+    else if (since === null || at - before > gapMs) since = at;
+    before = at;
+    return since !== null && at - since >= lastMs;
+  };
+}

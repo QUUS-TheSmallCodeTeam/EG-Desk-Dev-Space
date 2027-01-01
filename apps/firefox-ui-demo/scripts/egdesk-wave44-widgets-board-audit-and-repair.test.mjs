@@ -1228,6 +1228,7 @@ test('D3.2 desk_annotate runs post-placement micro-audit, auto-expands minor ove
     assert.equal(res.result.selfAudit.defectCount, 0);
     const card = rt.dom.doc.getElementById(res.result.createdId);
     assert.ok(Number.parseFloat(card.style.height) >= 280, `card height must have expanded (got ${card.style.height})`);
+    assert.equal(res.result.geometry.height, Number.parseFloat(card.style.height), 'the caller is told the size the card ended up with');
   }
 
   // (B) Minor overflow blocked by an existing card right below -> MUST NOT collide (autoRepaired: false, honest selfAudit)
@@ -1281,6 +1282,7 @@ test('D3.2 desk_annotate runs post-placement micro-audit, auto-expands minor ove
     assert.equal(res.result.selfAudit.ok, true);
     const card = rt.dom.doc.getElementById(res.result.createdId);
     assert.ok(Number.parseFloat(card.style.left) >= 92, `nudged card must clear #egd-preset-bag right=92 (got ${card.style.left})`);
+    assert.equal(res.result.geometry.x, Number.parseFloat(card.style.left), 'the caller is told where the card ended up');
   }
 
   // (D) skipAutoAudit: true skips micro-audit cleanly

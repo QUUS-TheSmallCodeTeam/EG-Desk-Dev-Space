@@ -46,7 +46,7 @@ function extractBalancedBlock(source, startMarker) {
   throw new Error(`unterminated block for ${startMarker}`);
 }
 
-function makeCollapsedUpdateHarness({ tileW = 96, tileH = 96, restoreW = 300, restoreH = 180, recW = 520, recH = 360, selfAuditRepair = false, restoreAttrOnly = false }) {
+function makeCollapsedUpdateHarness({ tileW = 96, tileH = 96, restoreW = 300, restoreH = 180, recW = 520, recH = 360, selfAuditRepair = false, restoreAttrOnly = false, targetCardId = null }) {
   const updateStart = surfaceSource.indexOf("const updateCardId = placementDecision?.action === 'update-existing'");
   const updateEnd = surfaceSource.indexOf('const decisionWithId = { ...placementDecision, updateCardId: existingCard.id };', updateStart);
   assert.ok(updateStart > 0 && updateEnd > updateStart);
@@ -55,7 +55,7 @@ function makeCollapsedUpdateHarness({ tileW = 96, tileH = 96, restoreW = 300, re
   for (const ch of bodySlice) { if (ch === '{') bal += 1; else if (ch === '}') bal -= 1; }
   const snippet = bodySlice + '\nreturn { ok: true, undoRes };\n' + '}'.repeat(Math.max(0, bal));
 
-  const auditFnSrc = extractBalancedBlock(surfaceSource, 'const runWidgetPostPlacementSelfAudit = (targetCard, isChromeless) => {');
+  const auditFnSrc = extractBalancedBlock(surfaceSource, 'const runWidgetPostPlacementSelfAudit = (');
   const history = CanvasLayout.createLayoutHistory();
 
   const savedRestore = { left: '100px', top: '100px', width: `${restoreW}px`, height: `${restoreH}px` };
@@ -119,8 +119,8 @@ function makeCollapsedUpdateHarness({ tileW = 96, tileH = 96, restoreW = 300, re
     'persistentEntityGeometry', 'validated', 'chromeless', 'isCardFullscreen', 'recommendedSize',
     'liveTopography', 'layoutMod', 'applyPersistentEntityGeometry', 'VisualAudit', 'skipAutoAudit',
     'cleanIntent', 'CardMinimize', 'syncCardMinimizedTile', 'markAgendaDirty', 'state',
-    'refreshDeskMinimap', 'scheduleDeskSessionSave', 'undoGroupId',
-    `${auditFnSrc}\n${snippet}`,
+    'refreshDeskMinimap', 'scheduleDeskSessionSave', 'undoGroupId', 'targetCardId', 'rollbackBoardId',
+    `const hand = null, agent = null, whereLaid = () => ({});\n${auditFnSrc}\n${snippet}`,
   );
   runner(
     { action: 'update-existing', updateCardId: 'wgt-c1' },
@@ -151,6 +151,8 @@ function makeCollapsedUpdateHarness({ tileW = 96, tileH = 96, restoreW = 300, re
     () => {},
     () => {},
     'grp-1',
+    targetCardId,
+    'board-1',
   );
   return { card, history, lastRecorded, persistentEntityGeometry };
 }
@@ -221,7 +223,7 @@ test('Blocker-2 / CE-1C: collapsed widget with larger prior restoreSize (800x600
 });
 
 test('CE-1D: runWidgetPostPlacementSelfAudit skips collapsed widgets', () => {
-  const auditFnSrc = extractBalancedBlock(surfaceSource, 'const runWidgetPostPlacementSelfAudit = (targetCard, isChromeless) => {');
+  const auditFnSrc = extractBalancedBlock(surfaceSource, 'const runWidgetPostPlacementSelfAudit = (');
   let called = false;
   const runAudit = new Function('isCardFullscreen', 'skipAutoAudit', 'VisualAudit', `${auditFnSrc}; return runWidgetPostPlacementSelfAudit;`)(
     () => false,

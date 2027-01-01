@@ -1,0 +1,42 @@
+[
+  {
+    "query": "처음 켠 직후 웹을 보다가 축소했을 때 사이트에 반응형 레이아웃이 걸려도 돼?",
+    "page": "protocol/first-browser-fit"
+  },
+  {
+    "query": "저 보드를 닫으면 저쪽 보드에 살아 있는 터미널도 같이 죽여야 할까?",
+    "page": "protocol/board-close-runtime"
+  },
+  {
+    "query": "앱 켜자마자 브라우저 카드를 닫았는데 잠시 뒤 유령처럼 돌아왔어.",
+    "page": "protocol/desk-restore-generation"
+  },
+  {
+    "query": "저장 누르고 카드를 하나 더 놓았는데 조금 늦게 온 저장 성공이 그 카드까지 저장됐다는 뜻이야?",
+    "page": "protocol/board-save-revision"
+  },
+  {
+    "query": "A와 B에 같이 있는 웹 카드를 B를 열 때 B 쪽에 저장된 위치로 옮겨도 돼?",
+    "page": "protocol/board-view-geometry"
+  },
+  {
+    "query": "대화 바깥을 누른 후 포인터를 다시 대화 위로 올리면 두 손가락 스크롤은 어느 쪽이 받아?",
+    "page": "protocol/chat-scroll-pan"
+  },
+  {
+    "query": "⌘K에서 결과를 눌렀는데 잠깐 열렸다가 검색 시작 전 위치로 돌아가 버려.",
+    "page": "protocol/search-open-return"
+  },
+  {
+    "query": "대화 글을 끝까지 내리면 책상까지 밀려가는데 그 동작이 맞아?",
+    "page": "protocol/chat-scroll-pan"
+  },
+  {
+    "query": "저장 안 하고 보드를 닫으면 방금 옮긴 카드 자리는 어떻게 돼?",
+    "page": "protocol/board-close-unsaved"
+  },
+  {
+    "query": "책상에 놓은 카드가 ⌘Z를 누르면 제자리로 돌아와야 해?",
+    "page": "protocol/canvas-layout-undo"
+  }
+]

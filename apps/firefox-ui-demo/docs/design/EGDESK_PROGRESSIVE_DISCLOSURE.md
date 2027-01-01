@@ -24,23 +24,23 @@ EG-Desk의 첫 경험은 크롬처럼 익숙한 브라우저 한 장으로 시�
 
 ### 2-1. 처음부터 기본 노출되는 핵심 도구 (Stage 0)
 - **핵심 작업 카드**: Browser(초기 포커스 포함), 대화(Chat / Agent DM), 메모(Memo)
-- **하단 도크**: 처음에는 대화, 메모, Browser, 새 카드(`create`) 네 버튼만 보인다. 앞의 세 버튼은 핵심 작업 카드를 열고, 새 카드는 기존 탈출구를 연다. 선택은 기본 도구이므로 별도 버튼 없이도 시작할 수 있다.
-- **기본 조작 버튼**: 책상에 진입하고 첫 카드를 만들면 선택(`select`), 이동(`hand`), 선택한 창 닫기(`trash`)가 나타난다. 조작할 대상이 생기는 시점이기 때문이다. 작업 확장 도구가 먼저 열리면 이 세 버튼도 함께 열린다. 터미널은 기존 작업 확장 조건을 따른다.
-- **기본 내비게이션과 사실 표시**: 창 제어, Board 전환기(`.egd-rail-switcher`), 상단 검색·AI 요청 입력(`.egd-rail-search`), 저장·미저장 사실 배지(`.egd-rail-save-btn`, `.egd-rail-dirty-badge`), `[새 카드]` 메뉴 안의 파일(`shelf`) · 설정(`settings`), 모든 P3/P7 알림과 오류 상태
+- **하단 도크**: 처음에는 대화, 새 메모, 브라우저, 선택, 책상 이동, 다른 카드와 도구(`create`) 여섯 버튼이 보인다. 앞의 세 버튼은 핵심 작업 카드를 열고 이름을 그림 옆에 적는다. 마지막 버튼은 기존 탈출구를 연다. 선택은 처음부터 켜져 있다.
+- **기본 조작 버튼**: 선택과 책상 이동은 책상을 열 때부터 아래 도구 모음의 같은 자리에 있다. 여러 카드를 닫거나 옆에 놓인 카드에 닫기 단추가 필요하면 도구 모음 오른쪽에 표시한다. 터미널은 도크에 두지 않는다. 작업 확장 도구가 열리면 `[다른 카드와 도구]` 메뉴에 이름과 함께 나온다. 도크에 자리를 비워 두면 빈칸이 남고, 나중에 끼우면 옆 단추가 밀리기 때문이다.
+- **기본 내비게이션과 사실 표시**: 창 제어, Board 전환기(`.egd-rail-switcher`), 상단 검색·AI 요청 입력(`.egd-rail-search`), 저장·미저장 사실 배지(`.egd-rail-save-btn`, `.egd-rail-dirty-badge`), `[다른 카드와 도구]` 메뉴 안의 파일(`shelf`) · 설정(`settings`), 모든 P3/P7 알림과 오류 상태
 
 ### 2-2. 사용하면서 단계적으로 드러나는 고급 기능 (4개 그룹)
 
 | 그룹 키 | 대상 UI 요소 | 왜 처음에 숨기는가 | 자연스러운 공개 조건(마일스톤) |
 |---|---|---|---|
-| `workspaceTools` (작업 확장 도구) | 하단 독 터미널(`[data-id="terminal"]`), `[새 카드]` 메뉴 개발(IDE)(`[data-id="ide"]`) 및 그리기 도구/표식 토글(`.egd-dock-menu-tools`, `.egd-pd-draw-section`), 상단 미니맵(`[aria-label="미니맵"]`) | 첫 책상 진입 순간부터 터미널·IDE·그리기 7종·미니맵이 한꺼번에 뜨면 작업 기억 한계(그룹당 4개 내외)를 넘기고 ERP 인상을 준다. | 책상에 1회 이상 진입(`deskEntered >= 1`)하고, 카드 2회 이상 생성(`cardCreatedCount >= 2`) 또는 대화 1턴 이상(`chatTurnCount >= 1`)을 수행했을 때. 또는 단축키·검색 등으로 터미널/IDE/미니맵/그리기를 직접 열었을 때. |
+| `workspaceTools` (작업 확장 도구) | `[다른 카드와 도구]` 메뉴의 터미널(`[data-id="terminal"]`)과 개발(IDE)(`[data-id="ide"]`) 및 그리기 도구/표식 토글(`.egd-dock-menu-tools`, `.egd-pd-draw-section`), 상단 미니맵(`[aria-label="미니맵"]`) | 첫 책상 진입 순간부터 터미널·IDE·그리기 7종·미니맵이 한꺼번에 뜨면 작업 기억 한계(그룹당 4개 내외)를 넘기고 ERP 인상을 준다. | 책상에 1회 이상 진입(`deskEntered >= 1`)하고, 카드 2회 이상 생성(`cardCreatedCount >= 2`) 또는 대화 1턴 이상(`chatTurnCount >= 1`)을 수행했을 때. 또는 단축키·검색 등으로 터미널/IDE/미니맵/그리기를 직접 열었을 때. |
 | `engineControl` (AI 엔진 · 모델 · 추론 강도 선택) | 대화 카드 머리글의 엔진·추론 강도 선택 칩(`.egd-codex-engine-chip`) | P1에 따라 첫 사용자는 엔진·모델·추론 강도를 고르지 않고 바로 대화로 시작한다. 단, 칩이 이미 열려 있거나(`.egd-codex-engine-chip-open`, `[aria-expanded="true"]`) 엔진 오류가 있는 사실 상태는 가리지 않는다. | 대화 3턴 이상(`chatTurnCount >= 3`)을 진행했거나, 선택 가능한 AI 엔진이 2개 이상 준비되었을 때(`multiEngineReady === true`), 또는 사용자가 엔진 설정을 직접 열었을 때. |
-| `ontologyMap` (온톨로지 기억 맵) | `[새 카드]` 메뉴의 온톨로지 항목(`#egd-dock-menu [data-id="ontology"]`) | 기억이 아직 쌓이지 않은 첫 화면에서 "온톨로지"라는 용어는 전문용어 장벽(Jargon Barrier)이 된다. | 대화에서 기억/온톨로지 이벤트가 1회 이상 생겼거나(`memoryEventCount >= 1`), 대화 5턴 이상(`chatTurnCount >= 5`) 진행했거나, 답 아래 영수증 링크·대화 요청으로 온톨로지 카드를 열었을 때. |
+| `ontologyMap` (온톨로지 기억 맵) | `[다른 카드와 도구]` 메뉴의 온톨로지 항목(`#egd-dock-menu [data-id="ontology"]`) | 기억이 아직 쌓이지 않은 첫 화면에서 "온톨로지"라는 용어는 전문용어 장벽(Jargon Barrier)이 된다. | 대화에서 기억/온톨로지 이벤트가 1회 이상 생겼거나(`memoryEventCount >= 1`), 대화 5턴 이상(`chatTurnCount >= 5`) 진행했거나, 답 아래 영수증 링크·대화 요청으로 온톨로지 카드를 열었을 때. |
 | `diagnosticsDebug` (디버그 뷰 · 자원 계기판 · 고급 메뉴) | 상단 자원 사용량 가젯(`.egd-resource-gadget`), 상단 Desk 메뉴(`#egd-desk-menu-open`) · 복구 기록(`#egd-recovery-open`, 주의 필요 시 예외), 온톨로지 사람 뷰 안의 디버그 전환 버튼(`.egd-ontology-human-debug-btn`) | CPU/메모리 링과 세계 디버그 표는 진단·파워유저 도구로, 일상 첫 화면의 시각 소음(Visual Noise Floor)을 높인다. | 지속 사용(`deskEntered >= 2` && `chatTurnCount >= 8` && `cardCreatedCount >= 4`)에 도달하거나, 설정을 2회 이상 열었거나(`settingsOpenedCount >= 2`), 사용자가 디버그 층을 직접 열었을 때. |
 
 ### 2-3. 막히지 않는 최소한의 탈출구 (Escape Hatch)
 숙련 사용자나 특정 고급 도구를 바로 쓰고 싶은 사용자를 막아서는 안 된다. 동시에 별도 토글 바나 상단 아이콘을 추가해 크롬을 늘리지 않는다(P5).
 
-- **위치**: 이미 존재하는 하단 독 `[새 카드]` 메뉴(`#egd-dock-menu`) 맨 아래에 조용한 `menuitemcheckbox` 한 줄(`data-testid="progressive-disclosure-toggle"`)만 둔다.
+- **위치**: 이미 존재하는 하단 독 `[다른 카드와 도구]` 메뉴(`#egd-dock-menu`) 맨 아래에 조용한 `menuitemcheckbox` 한 줄(`data-testid="progressive-disclosure-toggle"`)만 둔다.
 - **동작**:
   - 접힌 상태(점진적 공개 진행 중): `"고급 도구 모두 보기"` (보조 표기: 예 `1/4 열림`). 한 번 누르면 4개 그룹 전체가 즉시 열리고 로컬 상태(`expandedAll: true`)로 유지된다.
   - 모두 열린 상태: `"기본 도구만 간결히 보기"` (보조 표기: `모두 열림`). 다시 누르면 마일스톤 기반 표시로 되돌아간다.
@@ -61,7 +61,7 @@ EG-Desk의 첫 경험은 크롬처럼 익숙한 브라우저 한 장으로 시�
 1. **`EGDESK_DESK_REVEAL_TRANSITION` (W1: 포커스 -> 축소 연속 전환)**
    - W1이 브라우저 포커스에서 책상으로 나오는 연속 전환을 담당하고, S11은 그 전환 완료(`exitCardFullscreen`)를 첫 `desk_entered` 마일스톤으로 받는다. 카메라·모서리 반경·전환 타이밍에는 개입하지 않는다.
 2. **`EGDESK_ONTOLOGY_HUMAN_MAP` (W2: 온톨로지 사람 기억 카드 + 숨김 디버그 층)**
-   - W2는 온톨로지 카드 내부를 사람 뷰와 디버그 층(`.egd-ontology-human-debug-btn`)으로 나눈다. S11은 `[새 카드]` 메뉴의 온톨로지 진입을 `ontologyMap` 마일스톤에 묶고, 디버그 전환 버튼 노출을 `diagnosticsDebug` 마일스톤에 묶어 두 단계 보호를 자연스럽게 잇는다. W2가 꺼져 있어도 기존 온톨로지 DOM은 건드리지 않는다.
+   - W2는 온톨로지 카드 내부를 사람 뷰와 디버그 층(`.egd-ontology-human-debug-btn`)으로 나눈다. S11은 `[다른 카드와 도구]` 메뉴의 온톨로지 진입을 `ontologyMap` 마일스톤에 묶고, 디버그 전환 버튼 노출을 `diagnosticsDebug` 마일스톤에 묶어 두 단계 보호를 자연스럽게 잇는다. W2가 꺼져 있어도 기존 온톨로지 DOM은 건드리지 않는다.
 3. **`EGDESK_DESK_OBJECT_PHYSICS` (W3: 자유 배치 · 드래그 물리감 · 직접 관계선)**
    - S11은 카드 좌표, 격자 스냅, 드래그 `inert`, 관계 실선을 전혀 수정하지 않는다. 도구가 열리거나 닫혀도 책상 위 물체 배치는 불변이다.
 4. **`EGDESK_AGENT_ONSITE_PRESENCE` (W4: 에이전트 현장 신호 통합)**
@@ -73,5 +73,5 @@ EG-Desk의 첫 경험은 크롬처럼 익숙한 브라우저 한 장으로 시�
 
 - 플래그 이름: `EGDESK_PROGRESSIVE_DISCLOSURE` (D2 기본 켜짐, `=off`/`0`/`false`로 해제, 브리지 capability 키 `progressiveDisclosure`).
 - `helper/egdesk-real-engine-check.mjs`의 `BRIDGE_COMPOSITION.notReproduced.flags`에 등록한다.
-- 플래그를 해제(`=off`/`0`/`false`)하면 `capabilities`에 `progressiveDisclosure` 키가 생기지 않고, 루트 클래스·`data-egd-pd*` 속성·`[새 카드]` 메뉴 탈출구 행·프리프 쓰기가 전혀 실행되지 않아 기준 커밋과 동일하게 동작한다.
+- 플래그를 해제(`=off`/`0`/`false`)하면 `capabilities`에 `progressiveDisclosure` 키가 생기지 않고, 루트 클래스·`data-egd-pd*` 속성·`[다른 카드와 도구]` 메뉴 탈출구 행·프리프 쓰기가 전혀 실행되지 않아 기준 커밋과 동일하게 동작한다.
 - CSS 규칙은 `eg-desk-surface.uc.css`의 `EGD-DESIGN-VIRTUAL-BEGIN` 이전의 독립 마커(`EGD-FLAG-BEGIN EGDESK_PROGRESSIVE_DISCLOSURE`) 안에 두며, `egd-design-virtual`·`--egdv-`·리터럴 색상/투명도·`backdrop-filter`·바운스를 쓰지 않는다. `@media (prefers-reduced-motion: reduce)`는 `[data-egd-motion="reduce"]` 쌍과 함께 둔다.

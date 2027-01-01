@@ -477,7 +477,11 @@ export function createEGDeskFileService(options = {}) {
     if (typeof handles !== 'boolean') fail('INVALID_HANDLES', 'handles must be true or false')
     const shown = roots.get(resources.get(directoryId)?.rootId)
     if (shown) { shown.shown = true; connectRoot(resources.get(directoryId).rootId) }
-    if (handles) return readDirectory(input)
+    if (handles) {
+      // Asked of the folder itself, the answer also says where it is, as when it was picked: a card that comes back keeps no path.
+      const listed = await readDirectory(input), { rootId, relativePath } = resources.get(directoryId) || {}, root = roots.get(rootId)
+      return root && !relativePath ? { ...listed, displayPath: root.path } : listed
+    }
     const resource = resources.get(directoryId)
     if (!resource) fail('UNKNOWN_RESOURCE', 'Resource handle is not authorized')
     return inTurn(`names ${resource.rootId}`, JSON.stringify([directoryId, cursor, limit]), clock => readDirectory(input, { checkError: leaveOutUnlessGone,
@@ -1017,7 +1021,7 @@ export function createEGDeskFileService(options = {}) {
       const { text = null, encoding = null } = decodedFile(bytes) || {}
       if (documents && isDocumentFile(path.basename(target), bytes, text)) {
         const name = path.basename(target), { ok, text: words = null, code, message, ...document } = await extractDocument(bytes, { name, cache: documents, identity: documentIdentity(after), sha256: digest })
-        return { fileId, name, size: bytes.length, sha256: digest, diskRevision, stamp: stampFor(after), bytesBase64: null, text: words,
+        return { fileId, name, relativePath: toPosix(resource.relativePath), size: bytes.length, sha256: digest, diskRevision, stamp: stampFor(after), bytesBase64: null, text: words,
           ...(ok ? { kind: 'document', document } : { kind: 'document-error', documentError: { code, message } }) }
       }
       if (bytes.length > MAX_READ_BYTES) tooLarge(bytes.length, MAX_READ_BYTES)
@@ -1028,7 +1032,7 @@ export function createEGDeskFileService(options = {}) {
         ? createHmac('sha256', sourceBindingKey).update(JSON.stringify([
             resource.rootId, resource.relativePath, diskRevision, String(after.birthtimeNs), String(after.ctimeNs),
           ])).digest('hex') : null
-      return { fileId, name: path.basename(target), size: bytes.length, sha256: digest, diskRevision, stamp: stampFor(after), bytesBase64: bytes.toString('base64'), kind: text == null ? 'binary-or-invalid-utf8' : 'text', text, ...(encoding && encoding !== 'utf-8' ? { encoding } : {}), ...(sourceBinding ? { sourceBinding } : {}) }
+      return { fileId, name: path.basename(target), relativePath: toPosix(resource.relativePath), size: bytes.length, sha256: digest, diskRevision, stamp: stampFor(after), bytesBase64: bytes.toString('base64'), kind: text == null ? 'binary-or-invalid-utf8' : 'text', text, ...(encoding && encoding !== 'utf-8' ? { encoding } : {}), ...(sourceBinding ? { sourceBinding } : {}) }
     } catch (error) {
       checkReadPermission(error)
       throw error
@@ -1052,9 +1056,17 @@ export function createEGDeskFileService(options = {}) {
 
   // With `replaces`, an untouched copy of the same file takes the new content
   // under its own id. A file that keeps changing then keeps one copy, not one
-  // for every change.
+  // for every change. With `copyOf`, a second copy starts on what the first was
+  // made from. That needs no file, so a lost handle keeps no text from being written.
   async function createDraft(input) {
-    const { fileId, replaces = null, expectedHead = null, operationId = null } = asObj(input)
+    const { fileId, replaces = null, expectedHead = null, operationId = null, copyOf = null } = asObj(input)
+    if (copyOf) {
+      const { lastOperationId, ...kept } = await requireDraft(copyOf)
+      if (typeof kept.baseText !== 'string') fail('INVALID_DRAFT', 'Managed working copy is invalid')
+      const record = { ...kept, id: allocateUniqueId(), head: allocateUniqueId(), text: kept.baseText, bufferRevision: 0, savedRevision: 0, savedHash: kept.sourceHash, createdAt: now(), updatedAt: now() }
+      await draftStore.create(record)
+      return publicDraft(record)
+    }
     const source = await readFile({ fileId })
     if (source.kind !== 'text') fail('UNSUPPORTED_EDIT', 'Binary or invalid UTF-8 files cannot be edited here')
     if (replaces) {

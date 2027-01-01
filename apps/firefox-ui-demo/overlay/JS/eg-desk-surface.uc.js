@@ -15,6 +15,7 @@
   const SurfaceState = ChromeUtils.importESModule('chrome://userchrome/content/EGDeskSurfaceState.sys.mjs');
   const ViewportExtras = ChromeUtils.importESModule('chrome://userchrome/content/EGDeskViewportExtras.sys.mjs');
   const RecoveryState = ChromeUtils.importESModule('chrome://userchrome/content/EGDeskRecoveryState.sys.mjs');
+  const LongPref = ChromeUtils.importESModule('chrome://userchrome/content/EGDeskLongPref.sys.mjs');
   const MemoryEvidence = ChromeUtils.importESModule('chrome://userchrome/content/EGDeskMemoryEvidence.sys.mjs');
   const ChatState = ChromeUtils.importESModule('chrome://userchrome/content/EGDeskChatState.sys.mjs');
   const ThreadRouting = ChromeUtils.importESModule('chrome://userchrome/content/EGDeskThreadRouting.sys.mjs');
@@ -49,7 +50,7 @@
   const JointUI = ChromeUtils.importESModule('chrome://userchrome/content/EGDeskJointBoardView.sys.mjs', { global: 'current' });
   const WorkbenchArrange=ChromeUtils.importESModule('chrome://userchrome/content/EGDeskWorkbenchArrange.sys.mjs',{global:'current'});
   let jointDesk = null,arrangeUI=null;
-  const arrange=()=>arrangeUI??=WorkbenchArrange.createWorkbenchArrange({window,document,canvas:()=>document.getElementById('egd-canvas-layer'),projections:()=>Object.values(state.boards.projections).filter(p=>p.jointAccess),meta:p=>jointDesk?.presentationBoard(p),verifyAuthority:()=>jointDesk?.fresh(),safe:safeViewportRect,camera:()=>({...state.pan,zoom:state.zoom,minZoom:ZOOM_MIN,maxZoom:ZOOM_MAX}),moving:()=>!!state.cardFullscreen?.cardId||Math.abs(state.zoom-state.zoomTarget)>.002||Math.abs(state.pan.x-state.panTarget.x)>1||Math.abs(state.pan.y-state.panTarget.y)>1,context:()=>state.boardSelectionRevision||0,geometry:persistentEntityGeometry,apply:applyPersistentEntityGeometry,history:()=>state.canvasLayoutHistory,pendingRetrieval:()=>{const p=state.briefingRetrievalOffer||null;state.briefingRetrievalOffer=null;return p;},collapse:(n,v)=>{(n._deskWindowShell?.setCollapsed||n._setWindowCollapsed)?.(!!v,{quiet:true})},undoApplied:token=>{const h=state.canvasLayoutHistory;if(h?.top()?.token===token)return state.undoCanvasLayout?.()===true&&h.top()?.token!==token;h?.drop(token);return false;},setCamera:c=>state.setCanvasViewportTarget({pan:{x:c.x,y:c.y},zoom:c.zoom},{immediate:true}),record:n=>jointDesk?.recordPose(n),dirty:n=>markAgendaDirty('layout',n),refresh:()=>{for(const p of Object.values(state.boards.projections))refreshBoardRegion(p);refreshDeskMinimap();},http:deskStoreRequest,notice:boardNotice});
+  const arrange=()=>arrangeUI??=WorkbenchArrange.createWorkbenchArrange({window,document,canvas:()=>document.getElementById('egd-canvas-layer'),projections:()=>Object.values(state.boards.projections).filter(p=>p.jointAccess),meta:p=>jointDesk?.presentationBoard(p),verifyAuthority:()=>jointDesk?.fresh(),safe:safeViewportRect,camera:()=>({...state.pan,zoom:state.zoom,minZoom:ZOOM_MIN,maxZoom:ZOOM_MAX}),moving:()=>!!state.cardFullscreen?.cardId||Math.abs(state.zoom-state.zoomTarget)>.002||Math.abs(state.pan.x-state.panTarget.x)>1||Math.abs(state.pan.y-state.panTarget.y)>1,context:()=>state.boardSelectionRevision||0,geometry:persistentEntityGeometry,apply:applyPersistentEntityGeometry,history:()=>state.canvasLayoutHistory,pendingRetrieval:()=>{const p=state.briefingRetrievalOffer||null;state.briefingRetrievalOffer=null;return p;},collapse:(n,v)=>{(n._deskWindowShell?.setCollapsed||n._setWindowCollapsed)?.(!!v,{quiet:true})},picture:v=>askPicture('tidying',v),undoApplied:token=>{const h=state.canvasLayoutHistory;if(h?.top()?.token===token)return state.undoCanvasLayout?.()===true&&h.top()?.token!==token;h?.drop(token);return false;},setCamera:c=>state.setCanvasViewportTarget({pan:{x:c.x,y:c.y},zoom:c.zoom},{immediate:true}),record:n=>jointDesk?.recordPose(n),dirty:n=>markAgendaDirty('layout',n),refresh:()=>{for(const p of Object.values(state.boards.projections))refreshBoardRegion(p);refreshDeskMinimap();},http:deskStoreRequest,notice:boardNotice});
   const jointUI = () => jointDesk || (jointDesk = JointUI.createUI(jointHost()));
   const closeJointPanelIfOpen = () => {
     if (jointDesk && typeof jointDesk.closePanel === 'function') jointDesk.closePanel({ restoreFocus: false });
@@ -57,6 +58,8 @@
   };
   const SurfaceKeys = ChromeUtils.importESModule('chrome://userchrome/content/surface/EGDeskSurfaceKeys.mjs', { global: 'current' });
   const MemoLink = ChromeUtils.importESModule('chrome://userchrome/content/surface/EGDeskSurfaceMemoLink.mjs', { global: 'current' });
+  let MemoReturn = null;
+  try { MemoReturn = ChromeUtils.importESModule('chrome://userchrome/content/EGDeskMemoReturn.sys.mjs'); } catch (error) { console.warn(TAG, 'memo return', error); }
   // UX-06: which chat events need the person, one notice under the top bar (pure model).
   const SurfaceAttention = ChromeUtils.importESModule('chrome://userchrome/content/surface/EGDeskSurfaceAttention.mjs', { global: 'current' });
   const AnnotationState = ChromeUtils.importESModule('chrome://userchrome/content/EGDeskAnnotationState.sys.mjs');
@@ -144,6 +147,18 @@
   try { EntityFrames = ChromeUtils.importESModule('chrome://userchrome/content/EGDeskEntityFrames.sys.mjs'); } catch (error) { console.warn(TAG, 'w34.entityFrames', error); }
   let CanvasConnectors = null;
   try { CanvasConnectors = ChromeUtils.importESModule('chrome://userchrome/content/EGDeskCanvasConnectors.sys.mjs'); } catch (error) { console.warn(TAG, 'phase1.canvasConnectors', error); }
+  // Boards drawn small, the task list as slips on a cord, and what a pointed thing is tied to. Without them the rail and the lists keep their plain rows.
+  let BoardMini = null, TaskSlips = null, TouchLinks = null, TalkRooms = null, ThenAndNow = null, AskPictures = null, BoardMenuFold = null, SidePlace = null;
+  try {
+    BoardMini = ChromeUtils.importESModule('chrome://userchrome/content/EGDeskBoardMini.sys.mjs');
+    TaskSlips = ChromeUtils.importESModule('chrome://userchrome/content/EGDeskTaskSlips.sys.mjs');
+    TouchLinks = ChromeUtils.importESModule('chrome://userchrome/content/EGDeskTouchLinks.sys.mjs');
+    TalkRooms = ChromeUtils.importESModule('chrome://userchrome/content/EGDeskTalkRooms.sys.mjs');
+    ThenAndNow = ChromeUtils.importESModule('chrome://userchrome/content/EGDeskThenAndNow.sys.mjs');
+    AskPictures = ChromeUtils.importESModule('chrome://userchrome/content/EGDeskAskPictures.sys.mjs');
+    BoardMenuFold = ChromeUtils.importESModule('chrome://userchrome/content/EGDeskBoardMenuFold.sys.mjs');
+    SidePlace = ChromeUtils.importESModule('chrome://userchrome/content/EGDeskSidePlace.sys.mjs');
+  } catch (error) { console.warn(TAG, 'deskPictures', error); }
   let VisualWidgets = null;
   try { VisualWidgets = ChromeUtils.importESModule('chrome://userchrome/content/EGDeskVisualWidgets.sys.mjs'); } catch (error) { console.warn(TAG, 'phase1.visualWidgets', error); }
   let VisualAudit = null;
@@ -156,6 +171,8 @@
   try { RecordingCamera = ChromeUtils.importESModule('chrome://userchrome/content/EGDeskRecordingCamera.sys.mjs'); } catch { RecordingCamera = null; }
   let AgentCameraFollow = null;
   try { AgentCameraFollow = ChromeUtils.importESModule('chrome://userchrome/content/EGDeskAgentCameraFollow.sys.mjs'); } catch (error) { console.warn(TAG, 'w34.agentCameraFollow', error); }
+  let AgentDesk = null;
+  try { AgentDesk = ChromeUtils.importESModule('chrome://userchrome/content/EGDeskAgentDesk.sys.mjs'); } catch (error) { console.warn(TAG, 'agentDesk', error); }
   let PreziTour = null;
   try { PreziTour = ChromeUtils.importESModule('chrome://userchrome/content/EGDeskPreziTour.sys.mjs'); } catch (error) { console.warn(TAG, 'w34.preziTour', error); }
   let SpatialTour = null;
@@ -175,6 +192,10 @@
   const BoardDraw = new Proxy({}, { get: (_, key) => (boardDrawModule ||= ChromeUtils.importESModule('chrome://userchrome/content/EGDeskBoardDraw.sys.mjs'))[key] });
   let cardLeaseModule = null; // imported only when the flag is on
   const CardLease = new Proxy({}, { get: (_, key) => (cardLeaseModule ||= ChromeUtils.importESModule('chrome://userchrome/content/EGDeskCardLease.sys.mjs'))[key] });
+  let cardSleepModule = null; // imported only when the flag is on
+  const CardSleep = new Proxy({}, { get: (_, key) => (cardSleepModule ||= ChromeUtils.importESModule('chrome://userchrome/content/EGDeskCardSleep.sys.mjs'))[key] });
+  function ontologyReaderModule() { return ChromeUtils.importESModule('chrome://userchrome/content/surface/EGDeskSurfaceOntologyReader.mjs', { global: 'current' }); } // ontologyRecordLinks.readerModule: read when an ontology window asks for it
+  function ontologyLinksModule() { return ChromeUtils.importESModule('chrome://userchrome/content/surface/EGDeskSurfaceOntologyLinks.mjs', { global: 'current' }); } // ontologyRecordLinks.linksModule: what is joined to the dot under the pointer
   let multiAgentConflictModule = null; // imported only when EGDESK_MULTI_AGENT_CONFLICT is on
   const MultiAgentConflict = new Proxy({}, { get: (_, key) => (multiAgentConflictModule ||= ChromeUtils.importESModule('chrome://userchrome/content/EGDeskMultiAgentConflict.sys.mjs'))[key] });
   let receiptCardJumpModule = null; // imported only when EGDESK_RECEIPT_CARD_JUMP is on
@@ -2251,10 +2272,10 @@
       onclick: (ev) => { ev.stopPropagation(); chatHeadCard(ev.currentTarget)?._deskWindowShell.requestClose(); },
     }, deskIcon('close'));
   }
-  // Every other card is closed at the same place: the end of its own head, with the hand.
-  function cardHeadCloseButton(close) {
+  // Every other card is closed at the end of its own head.
+  function cardHeadCloseButton(close, label) {
     return el('button', {
-      class: 'egd-codex-conversation-close egd-card-head-close', type: 'button', title: '닫기', 'aria-label': '닫기', data: { testid: 'card-head-close', noWindowDrag: 'true' },
+      class: 'egd-codex-conversation-close egd-card-head-close', type: 'button', title: label, 'aria-label': label, data: { testid: 'card-head-close', noWindowDrag: 'true' },
       onclick: (ev) => { ev.stopPropagation(); close(); },
     }, deskIcon('close'));
   }
@@ -2280,17 +2301,30 @@
       cardFold(card) ? row('최소화', 'placement-minimize', () => foldFromMenu(card)) : null,
       cardPinnable(card) ? row('사이드 패널에 고정', 'placement-side', () => pinCardToSideDock(card)) : null,
       memo ? row(memo.expanded ? '접기' : '펼치기', 'placement-memo-toggle', press('.egd-memo-toggle')) : null,
-      memo && card.querySelector('.egd-memo-links') ? row('연결…', 'placement-memo-links', press('.egd-memo-links'), 'own', '이 메모의 연결 끊기 · 다른 창도 잇기') : null,
+      ...(typeof memoNavigationRows === 'function' ? memoNavigationRows(card, row) : []),
+      memo && card.querySelector('.egd-memo-links') ? row(memo.anchor?.kind === 'card' ? '떼기·연결…' : '연결…', 'placement-memo-links', press('.egd-memo-links'), 'own', '이 메모의 연결 끊기 · 다른 창도 잇기') : null,
       Object.keys(state.boards?.projections || {}).length && card.querySelector('.egd-desk-window-board-menu:not([hidden])') ? row('소속 보드', 'placement-board',
         () => state.toggleViewBoardMenu?.(card, card.querySelector('.egd-card-header') || card), 'own') : null,
       row('닫기', 'placement-close', () => cardClose(card), 'close'),
     ]).filter(Boolean);
     if (chosen.length < 2 || !chosen.includes(card)) return own;
+    const partner = chosen.length === 2 ? chosen.find(other => other !== card) : null;
+    const canPair = () => {
+      if (!partner || state.cardFullscreen || state.surface?.initialBrowserFocus || typeof listFocusSwitchableCards !== 'function') return false;
+      const available = listFocusSwitchableCards();
+      return [card, partner].every(one => one.isConnected && !one.hidden && !one._egdClosed &&
+        !one.classList.contains('egd-card-collapsed') && available.some(entry => entry.card === one));
+    };
     // Each row counts the cards it is about to change, not the ones it would pass over.
     const fold = chosen.filter(one => cardFold(one) && !one.classList.contains('egd-card-collapsed')), pin = chosen.filter(cardPinnable);
     return [
       // A card of a group is never chosen without the rest, so what is done to one card stands here as well.
       ...(grouped ? own.filter(row => !/-(minimize|side|close)$/.test(row.testid)) : []),
+      canPair() ? row('두 장 나란히 보기', 'placement-split', () => {
+        // The other card can leave the Desk while the menu is open.
+        if (!canPair() || !enterCardFocusView(card)) return;
+        if (!enterFocusSplit(partner)) exitCardFullscreen(card);
+      }) : null,
       fold.length ? row(`선택 ${fold.length}개 최소화`, 'placement-minimize', () => foldFromMenu(...fold)) : null,
       // Together, so that one ⌘Z brings all of them back, as with the Delete key.
       pin.length ? row(`선택 ${pin.length}개 사이드 패널에 고정`, 'placement-side', () => reopenTogether(() => { for (const one of pin) pinCardToSideDock(one); })) : null,
@@ -2586,16 +2620,22 @@
   }
   // Words written in a talk and not sent yet, as the list has always said them of an empty one; '' without any.
   function agentRoomDraft(thread) { return getCodexThreadDraft(state.codex, thread.id).trim() ? codexThreadPreview({ ...thread, messages: [] }) : ''; }
+  // What a run asks the person, in one line; '' while it asks nothing, or nothing that has words.
+  function codexRunAsked(run) {
+    const doing = codexRunDoing(run);
+    if (doing?.asked) return doing.asked;
+    const approval = doing?.waits && run.pendingApprovals?.find(item => !item.stale && (item.status ?? 'pending') === 'pending') || null;
+    const files = approval ? (Array.isArray(approval.changes) ? approval.changes.map(change => change.path) : approval.paths || []) : [];
+    const held = approval ? null : ChatState.heldAskView?.(state.codex.chatProtocol, run);
+    return AgentChatList.askedWords({ approval, reason: approval ? ChatState.approvalReasonText(approval) : '', files, held: held?.waiting ? held : null });
+  }
   // What a room is doing, as its own row says it (codexThreadDoing), with what is asked beside '승인 대기'.
   function agentRoomDoing(thread) {
     const doing = codexThreadDoing(thread);
     if (!doing?.waits) return doing && { ...doing, over: !codexRuns(thread).some(run => codexRunDoing(run)) };
     if (doing.asked) return doing;
-    const run = codexRuns(thread).find(item => codexRunDoing(item)?.waits), plan = ChatState.planProposalsForThread(state.codex.planProposals, thread).find(entry => entry.status === 'proposed');
-    const approval = run?.pendingApprovals?.find(item => !item.stale && (item.status ?? 'pending') === 'pending') || null;
-    const files = approval ? (Array.isArray(approval.changes) ? approval.changes.map(change => change.path) : approval.paths || []) : [];
-    const held = approval ? null : codexRuns(thread).map(item => ChatState.heldAskView?.(state.codex.chatProtocol, item)).find(view => view?.waiting);
-    return { ...doing, asked: AgentChatList.askedWords({ approval, reason: approval ? ChatState.approvalReasonText(approval) : '', files, held, plan }) };
+    const plan = ChatState.planProposalsForThread(state.codex.planProposals, thread).find(entry => entry.status === 'proposed');
+    return { ...doing, asked: codexRuns(thread).map(codexRunAsked).find(Boolean) || AgentChatList.askedWords({ plan }) };
   }
   // 'Agent 만들기': the empty form in the settings. One being written in there is kept and shown as it is.
   function openAgentCreate(ev) {
@@ -3290,6 +3330,7 @@
     const search = AgentTalkSearch.createTalkSearch({ agentId,
       fetchPage: page => state.codexBridge.searchAgentTalk(page),
       findLoaded: query => AgentTalkSearch.loadedTalkResults(state.codex.threads, query, { agentId, textOf: agentListText,
+        referencesOf: typeof whatWentWith === 'function' ? whatWentWith : undefined,
         skip: message => Boolean(ChatState.awaitResumeMessageView(message) || ChatState.systemNoticeMessageView(message)) }),
       setTimer: (run, ms) => window.setTimeout(run, ms), clearTimer: id => window.clearTimeout(id), changed: () => drawAgentTalkResults(hostBody) });
     const bar = AgentTalkSearchView.talkSearchBar({ el, icon: deskIcon }, { onType: search.type, onSubmit: search.submit, onClose: close });
@@ -4728,8 +4769,11 @@
         onclick: () => { if (!resuming) actions.resumeHeldTasks(); },
       }, resuming ? '이어 가는 중…' : '이어서 진행'),
       view.held.error ? el('p', { class: 'egd-task-error', role: 'alert', data: { testid: 'chat-task-resume-error' } }, view.held.error) : null) : null;
-    const board = (...children) => el('div', { class: 'egd-task-board', role: 'group', 'aria-label': '작업 목록',
-      data: { testid: 'chat-task-board', open: String(open), ...(line || hold && !open ? { line: 'true' } : {}) } }, hold, ...(open ? [summary, ...children] : [...children, summary]));
+    const runIdOf = (graphId, taskId) => (typeof stepRunId === 'function' ? stepRunId({ graphId, taskId }) : `step:${graphId}:${taskId}`);
+    const asSlips = made => typeof TaskSlips !== 'undefined' && TaskSlips && pictureLookOn() ? TaskSlips.dressTaskBoard(made, view, codex.taskBoard) : made;
+    const board = (...children) => asSlips(el('div', { class: 'egd-task-board', role: 'group', 'aria-label': '작업 목록',
+      data: { testid: 'chat-task-board', open: String(open), ...(line || hold && !open ? { line: 'true' } : {}),
+        ...(line ? { runId: runIdOf(line.group.graphId, line.task.taskId) } : {}) } }, hold, ...(open ? [summary, ...children] : [...children, summary])));
     let hasAcceptedAnswer = false;
     const conditionRow = (group, task, condition) => {
       if (condition.response || condition.responseInvalid) return renderChatTaskQuestion(codex, actions, group, task, condition, () => { hasAcceptedAnswer = true; });
@@ -4777,7 +4821,7 @@
     if (!open) return board();
     const groups = view.groups.map(group => el('section', { class: 'egd-task-group', 'aria-label': group.title || '작업' },
         group.title ? el('p', { class: 'egd-task-group-title' }, group.title) : null,
-        ...group.tasks.map(task => el('article', { class: 'egd-task-row', data: { testid: 'chat-task-row', status: task.status || 'unknown' } },
+        ...group.tasks.map(task => el('article', { class: 'egd-task-row', data: { testid: 'chat-task-row', status: task.status || 'unknown', runId: runIdOf(group.graphId, task.taskId) } },
           el('div', { class: 'egd-task-row-head' },
             el('strong', { class: 'egd-task-name' }, task.name),
             el('span', { class: 'egd-task-status' }, task.statusText)),
@@ -5224,7 +5268,8 @@
       state.codex.inputInspectNonce = (state.codex.inputInspectNonce || 0) + 1;
       panel._finishInputSourceChange?.(); panel._finishInputScope?.(); panel.remove();
     };
-    const toComposer = () => [...document.querySelectorAll('.egd-codex-input')].find(input => input.dataset.threadId === threadId)?.focus({ preventScroll: true });
+    const composer = () => [...document.querySelectorAll('.egd-codex-input')].find(input => input.dataset?.threadId === threadId);
+    const toComposer = () => composer()?.focus({ preventScroll: true });
     // The attach window was opened while writing: closing it gives the keys back, unless they are already in use somewhere else.
     const leave = () => {
       const active = document.activeElement;
@@ -5244,6 +5289,9 @@
       // It belongs to the room it was opened in: gone from that room, it closes, so nothing lands in another one.
       const openedIn = state.codex.hudView;
       panel._closeAwayFromRoom = () => { if (state.codex.activeThreadId !== threadId || state.codex.hudView !== openedIn) close(); };
+      // So it is when the conversation itself is put away: left open, it went on covering every card of the Desk.
+      const writtenIn = !!composer();
+      panel._closeWithChat = () => { if (writtenIn && !composer()) close(); };
       const selected = new Set(viewIds || Array.from(document.querySelectorAll('.egd-entity-selected')).map(view => view.id));
       // The same cards that can be pressed on the desk (coverCardsToAttach).
       const sources = chatInputSources(Array.from(document.querySelectorAll('.egd-browser-card, .egd-canvas-shape, .egd-file-card, .egd-memo-card, .egd-widget-card, .egd-result-card')).map(view => view.id));
@@ -6349,21 +6397,30 @@
     return { kind, neverSuggest };
   }
 
+  // What a person calls a thing on the Desk: its title, or else its first line.
+  function deskThingName(node) {
+    if (!node) return null;
+    if (node.classList.contains('egd-memo-card')) return MemoState.memoName(node._memoRecord);
+    if (node.classList.contains('egd-canvas-card')) return focusSwitcherCardTitle(node);
+    const words = node.querySelector('.egd-canvas-shape-label-text')?.textContent?.trim();
+    return words ? MemoState.memoName({ text: words }) : minimapEntityTitle(node);
+  }
+
   // CTX-04 in the activity record: what this run's Agent can read and why, from
-  // the run's resolver record (names from this screen, reasons and scores only).
+  // the run's resolver record (names from this screen, and reasons only).
   function contextResolverRecordSection(run) {
     const view = ChatState.contextResolverRecordView(run.contextResolver, {
-      labelFor: ref => contextCandidateLabel(document.getElementById(ref)), captures: run.contextCaptures, boardTitleFor: contextBoardTitle,
+      labelFor: ref => deskThingName(document.getElementById(ref)), captures: run.contextCaptures, boardTitleFor: contextBoardTitle,
     });
     if (!view) return null;
+    const boardId = run.contextResolver.board?.boardId; // pointed at, a line shows the Board or the card it is about
     return el('section', { class: 'egd-codex-context-resolver', data: { testid: 'chat-context-resolver', runId: run.runId || '' } },
       el('strong', { class: 'egd-codex-context-resolver-title' }, view.title),
-      view.boardText ? el('p', { class: 'egd-codex-context-resolver-board' }, view.boardText) : null,
+      view.boardText ? el('p', { class: 'egd-codex-context-resolver-board', data: boardId ? { egdLeads: `board:${boardId}` } : {} }, view.boardText) : null,
       view.rows.length ? el('ul', { class: 'egd-codex-context-resolver-list' }, ...view.rows.map(row =>
-        el('li', { data: { testid: 'chat-context-resolver-row', chosen: String(row.chosen), ...(row.ref ? { ref: row.ref } : {}) } },
+        el('li', { data: { testid: 'chat-context-resolver-row', chosen: String(row.chosen), ...(row.ref ? { ref: row.ref, egdLeads: `card:${row.ref}` } : {}) } },
           el('span', { class: 'egd-codex-context-resolver-name' }, row.label),
-          el('span', { class: 'egd-codex-context-resolver-reason' }, row.reasonText),
-          row.scoreText ? el('span', { class: 'egd-codex-context-resolver-score' }, row.scoreText) : null))) : null,
+          row.reasonText ? el('span', { class: 'egd-codex-context-resolver-reason' }, row.reasonText) : null))) : null,
       el('p', { class: 'egd-codex-context-resolver-summary' }, view.summary));
   }
 
@@ -8335,9 +8392,11 @@
       const suffix = cardId.match(/-(\d{1,15})$/);
       if (suffix) cardSeq = Math.max(cardSeq, Number(suffix[1]));
     }
+    const typeLabel = VisualWidgets.VISUAL_WIDGET_LABELS?.[widget.widgetType] || '위젯';
     const shell = spawnDeskWindowShell({
       id: cardId,
       kind: 'widget',
+      closeName: widget.variant === 'matrix' ? '비교표' : typeLabel,
       className: `egd-widget-card egd-widget-card-${widget.widgetType}${widget.variant === 'artboard' ? ' egd-widget-card-artboard' : ''}`,
       bodyClassName: 'egd-widget-card-body',
       minWidth: 320,
@@ -8354,7 +8413,6 @@
     if (!options.restore && !options.quietReveal) {
       revealPlacedCanvasCard(shell.root, placement, { opener: options.opener || null, kind: 'widget' });
     }
-    const typeLabel = VisualWidgets.VISUAL_WIDGET_LABELS?.[widget.widgetType] || '위젯';
     const badgeEl = el('span', { class: 'egd-widget-card-kind-badge' }, typeLabel);
     const titleEl = el('strong', {
       class: 'egd-widget-card-title',
@@ -9313,8 +9371,8 @@
     const approvalId = approval.approvalId || approval.id, told = inTalk ? ChatState.approvalFilesInTalk(approval, typeof railSearchDirsvcPath === 'function' ? railSearchDirsvcPath('Home') : null) : null;
     const lines = told ? told.lines : ChatState.approvalFileLines(approval), head = told ? told.head : `요청 대상: 파일 ${lines.length}개`;
     if (!lines.length) return null;
-    const rest = lines.slice(FIRST);
-    return el('div', { class: 'egd-codex-approval-files', data: { testid: 'chat-approval-files', files: lines.length } },
+    const rest = lines.slice(FIRST), open = typeof approvalFileCards === 'function' ? approvalFileCards(approval) : '';
+    return el('div', { class: 'egd-codex-approval-files', data: { testid: 'chat-approval-files', files: lines.length, ...(open ? { egdLeads: open } : {}) } },
       el('p', {}, [...head ? [head] : [], ...lines.slice(0, FIRST)].join('\n')),
       rest.length ? el('details', { open: approvalFilesOpen.has(approvalId) ? '' : null,
         ontoggle: ev => { if (ev.currentTarget.open) approvalFilesOpen.add(approvalId); else approvalFilesOpen.delete(approvalId); } },
@@ -9727,6 +9785,8 @@
       start: typeof focused.selectionStart === 'number' ? focused.selectionStart : null,
       end: focused.selectionEnd, direction: focused.selectionDirection || 'none' } : null;
     const rows = [];
+    // A line that names a thing on the Desk leads there while it is pointed at, as the button beside it does when pressed.
+    const tied = (line, way) => { const leads = (way?.dataset?.egdLeads ? way : way?.firstElementChild)?.dataset?.egdLeads; if (leads) line.dataset.egdLeads = leads; return line; };
     const detailsView = createCodexActivityDetailsView(thread, panel);
     for (const message of thread.messages || []) {
       if (!message.inputReferences?.length) continue;
@@ -9740,7 +9800,7 @@
               runId: message.runId, answerId: message.answerId,
             } }) }, reference.localSource?.label || reference.sourceId);
           const jumpBtn = typeof drawReadReceiptCardJumpButton === 'function' ? drawReadReceiptCardJumpButton(reference) : null;
-          return jumpBtn ? [openBtn, jumpBtn] : [openBtn];
+          return jumpBtn ? [tied(openBtn, jumpBtn), jumpBtn] : [openBtn];
         })));
     }
     if (ChatState.nativeBindingHeld(thread)) {
@@ -9814,6 +9874,7 @@
           const jumpBtn = drawReadReceiptCardJumpButton(reference);
           if (jumpBtn) rows.push(jumpBtn);
         }
+        tied(rows.at(-2), rows.at(-1));
       }
       if (run.summary) rows.push(el('p', { class: 'egd-codex-public-summary' }, run.summary));
       const steps = Array.isArray(run.plan) ? run.plan : run.plan?.steps;
@@ -9859,9 +9920,10 @@
         }
         for (const ref of activity.sourceRefs || []) {
           if (ref.type !== 'file' || !ref.target?.path) continue;
+          const leads = typeof fileLeads === 'function' ? fileLeads([ref.target.path]) : '';
           row.appendChild(el('button', {
             disabled: ref.status !== 'available' || !ref.openable ? 'true' : null,
-            'aria-label': `활동의 파일 열기: ${ref.target.path}`,
+            'aria-label': `활동의 파일 열기: ${ref.target.path}`, data: leads ? { egdLeads: leads } : {},
             onclick: ev => openChatFileReference(ref, {
               run,
               itemId: activity.id,
@@ -10300,7 +10362,7 @@
         const row = facts.projectionId ? document.getElementById(facts.projectionId)?.querySelector('.egd-board-region-title') : null;
         return (row ? fx.pulse(row) : false) || shown;
       }
-      if (kind === 'show') return fx.pulse(facts.view); // round o SHOWBYTALK: the card the person asked to see
+      if (kind === 'show') return fx.pulse(facts.view, { quiet: facts.reopened === true }); // round o SHOWBYTALK: the card the person asked to see
       if (kind === 'bind') return fx.mark(`bind/${facts.threadId}/${facts.boardId || ''}`);
       if (kind === 'settings') return fx.mark(`settings/${facts.threadId}`);
       if (kind === 'procedure') {
@@ -11138,11 +11200,19 @@
     const s = reopenSession;
     const target = ev.target;
     if (s.chip && target?.closest?.('.egd-reopen-chip') === s.chip) {
-      s.click = null; ev.stopPropagation(); if (!reopenPress(() => reopenNewest())) reopenMissed();
+      s.click = null;
+      ev.stopPropagation();
+      if (s.panel) return reopenClosePanel(s, true);
+      reopenNameChip(s);
+      if (!s.chip) return;
+      const records = s.stack.filter(record => !reopenBlocked(s, record));
+      if (records.length > 1) return reopenChoose(s, records);
+      if (!reopenPress(() => reopenNewest())) reopenMissed();
       // It stays for the next card, and the hand that pressed it goes on on the Desk. A press of a key keeps the focus on it.
       if (ev.detail > 0 && s.chip && document.activeElement === s.chip) document.getElementById('egd-canvas-viewport')?.focus?.({ preventScroll: true });
       return;
     }
+    if (s.panel && !s.panel.contains(target)) reopenClosePanel(s);
     const dot = target?.closest?.('.egd-card-dot-close');
     const chromeBtn = dot ? null : target?.closest?.('.egd-card-chrome-btn-close, [data-testid="card-chrome-quickbar-close"], .egd-ecb-btn-close, .egd-minimized-tile-close, .egd-codex-conversation-close');
     const control = dot || chromeBtn;
@@ -11158,7 +11228,7 @@
     const controlCard = dot ? dot.closest?.('.egd-canvas-card') : chromeBtn ? reopenChromeCard(chromeBtn) : null;
     const cards = controlCard ? [controlCard]
       : target?.closest?.('#egd-dock [data-id="trash"]') ? document.querySelectorAll('.egd-canvas-card.egd-entity-selected') : [];
-    s.click = cards.length ? { event: new WeakRef(ev), cards: new WeakSet(cards) } : null;
+    s.click = cards.length ? { event: new WeakRef(ev), cards: new WeakSet(cards), control: control ? new WeakRef(control) : null } : null;
   }
   function reopenPerson(card) {
     const s = reopenSession;
@@ -11204,29 +11274,53 @@
   function reopenBindClose(card, close) {
     const s = reopenSession;
     if (!reopenPerson(card)) return close;
-    const replay = s.replay, batch = s.batch;
+    const replay = s.replay, batch = s.batch, from = reopenCloseRect(s, card);
     return () => {
       if (reopenSession !== s) return close();
-      const prev = s.confirmed, previousReplay = s.replay, previousBatch = s.batch;
-      s.confirmed = card; s.replay = replay; s.batch = batch;
-      try { return close(); } finally { s.confirmed = prev; s.replay = previousReplay; s.batch = previousBatch; }
+      const prev = s.confirmed, previousReplay = s.replay, previousBatch = s.batch, previousFrom = s.closeFrom;
+      s.confirmed = card; s.replay = replay; s.batch = batch; s.closeFrom = from;
+      try { return close(); } finally { s.confirmed = prev; s.replay = previousReplay; s.batch = previousBatch; s.closeFrom = previousFrom; }
     };
+  }
+  function reopenCloseRect(s, card) {
+    if (!reopenLook() || typeof flyFx !== 'function') return null;
+    if (s.confirmed === card && s.closeFrom) return s.closeFrom;
+    if (s.click?.event.deref()?.eventPhase && s.click.cards.has(card)) return s.click.control?.deref()?.getBoundingClientRect?.() || null;
+    return null;
   }
   function reopenSpawnUndone(card) { reopenSession?.skipped.add(card); }
   function reopenClearChip() {
     const s = reopenSession;
+    if (s?.panel) reopenClosePanel(s);
     if (s?.chip) { window.cancelAnimationFrame(s.frame); window.clearTimeout(s.timer); s.chipAbort?.abort(); s.chip.remove(); s.chip = null; }
   }
-  // The button says which card it brings back, and how many went with it. With nothing left to bring back it goes.
+  // One card opens directly. Several are counted here and named in the list.
   function reopenNameChip(s, backgroundLive) {
-    const chip = s.chip, record = chip && [...s.stack].reverse().find(item => !reopenBlocked(s, item));
+    const chip = s.chip, records = chip ? s.stack.filter(item => !reopenBlocked(s, item)) : [];
+    const record = records.at(-1);
     if (!record) return reopenClearChip();
-    const step = s.steps.get(record), press = s.batches.find(tokens => tokens.has(step));
+    const multiple = records.length > 1;
+    if (multiple) {
+      const count = `닫은 카드 ${records.length}개`;
+      const title = `${count} ${REOPEN_TEXT.again}`;
+      if (chip.title === title) return;
+      // A shortcut or an undo can change the list while a row has focus.
+      if (s.panel) reopenClosePanel(s, s.panel.contains(document.activeElement));
+      chip.title = title;
+      chip.style.minWidth = '';
+      chip.removeAttribute?.('data-closed-browser');
+      chip.setAttribute?.('aria-label', title);
+      chip.setAttribute?.('aria-expanded', String(Boolean(s.panel)));
+      chip.replaceChildren?.(deskIcon('reopen'), el('span', { class: 'egd-reopen-chip-name' }, count),
+        el('span', { class: 'egd-reopen-chip-again' }, REOPEN_TEXT.again), deskIcon('chevron'));
+      return;
+    }
+    if (s.panel) reopenClosePanel(s, s.panel.contains(document.activeElement));
+    chip.removeAttribute?.('aria-expanded');
+    chip.removeAttribute?.('aria-controls');
     const closedBrowser = record.type === 'browser' && (backgroundLive ?? (typeof browserBackgroundLiveOn === 'function' && browserBackgroundLiveOn()));
     const original = s.names.get(record) || '';
-    const name = closedBrowser && original ? backgroundClosedBrowserTitle(s, record, original) : original;
-    const more = press ? s.stack.filter(item => press.has(s.steps.get(item))).length - 1 : 0;
-    const shown = name && more > 0 ? `${name} 외 ${more}개` : name;
+    const shown = closedBrowser && original ? backgroundClosedBrowserTitle(s, record, original) : original;
     const again = closedBrowser ? '닫은 카드 다시 열기' : REOPEN_TEXT.again;
     const title = closedBrowser ? again + (shown ? ' · ' + shown : '') + ' (⌘⇧T)'
       : shown ? `${shown} ${again} (⌘⇧T)` : REOPEN_TEXT.chip;
@@ -11239,6 +11333,162 @@
     const action = el('span', { class: 'egd-reopen-chip-again' }, again);
     const label = shown ? [el('span', { class: 'egd-reopen-chip-name' }, (closedBrowser ? ' · ' : '') + shown)] : [];
     chip.replaceChildren?.(deskIcon('reopen'), ...(closedBrowser ? [action, ...label] : [...label, action]));
+  }
+  function reopenClosePanel(s, restoreFocus = false) {
+    const panel = s.panel;
+    if (!panel) return;
+    s.panel = null;
+    panel.remove();
+    s.chip?.setAttribute?.('aria-expanded', 'false');
+    s.chip?.removeAttribute?.('aria-controls');
+    if (restoreFocus) s.chip?.focus?.({ preventScroll: true });
+  }
+  function reopenChoose(s, records) {
+    const chip = s.chip;
+    const dock = document.getElementById('egd-dock');
+    const backgroundLive = typeof browserBackgroundLiveOn === 'function' && browserBackgroundLiveOn();
+    const bringBack = chosen => {
+      if (s !== reopenSession || s.panel !== panel) return;
+      reopenClosePanel(s);
+      // Use exactly the records named by this menu, even if one is no longer available.
+      for (const record of chosen) {
+        if (reopenNewest(null, record)) continue;
+        if (!s.cancelWait) reopenMissed();
+        break;
+      }
+      (s.chip || document.getElementById('egd-canvas-viewport'))?.focus?.({ preventScroll: true });
+    };
+    // Selection belongs to this open list. Equal titles can refer to different closes.
+    let selected = null;
+    const activate = (row, ev) => {
+      if (!row || row.hidden || s.panel !== panel || (selected && ev.isTrusted === false)) return;
+      const record = row._reopenRecord;
+      if (!selected) return bringBack([record]);
+      if (!selected.delete(record)) selected.add(record);
+      row.setAttribute('aria-pressed', String(selected.has(record)));
+      updateCount();
+    };
+    const rows = records.toReversed().map(record => {
+      const original = s.names.get(record) || '카드';
+      const name = record.type === 'browser' && backgroundLive ? backgroundClosedBrowserTitle(s, record, original) : original;
+      const row = el('button', {
+        class: 'egd-reopen-row', type: 'button', tabindex: '0', title: name, 'aria-label': `${name} 다시 열기`,
+        onclick: ev => {
+          ev.stopPropagation();
+          activate(row, ev);
+        },
+      }, name);
+      row._reopenRecord = record;
+      return row;
+    });
+    const latest = s.batches.find(tokens => tokens.has(s.steps.get(records.at(-1))));
+    const together = latest ? records.filter(record => latest.has(s.steps.get(record))).reverse() : [];
+    const group = together.length > 1 ? el('button', {
+      class: 'egd-reopen-batch', type: 'button', data: { testid: 'reopen-batch' },
+      onclick: ev => {
+        ev.stopPropagation();
+        if (!group.hidden) bringBack(together);
+      },
+    }, `함께 닫은 카드 ${together.length}개 다시 열기`) : null;
+    // Keep a short, unambiguous list one key away. For longer lists and names that look alike,
+    // search the displayed name, the card kind label and the text kept on a memo or answer card.
+    const searchable = rows.length >= 4 || new Set(rows.map(row => row.title)).size < rows.length;
+    let visible = rows;
+    const results = searchable && el('div', { id: 'egd-reopen-results' }, ...rows);
+    const status = searchable && el('span', { id: 'egd-reopen-count', role: 'status', 'aria-live': 'polite' }, `${rows.length}개`);
+    const mode = el('button', {
+      type: 'button', tabindex: '0', data: { testid: 'reopen-select' },
+      onclick: ev => {
+        ev.stopPropagation();
+        if (s.panel !== panel || ev.isTrusted === false) return;
+        selected = selected ? null : new Set();
+        mode.textContent = selected ? '선택 취소' : '여러 장 선택';
+        restoreSelected.hidden = !selected;
+        if (group) group.hidden = !!selected || !!input?.value.trim();
+        for (const row of rows) {
+          row.setAttribute('aria-label', selected ? row.title : `${row.title} 다시 열기`);
+          if (selected) row.setAttribute('aria-pressed', 'false');
+          else row.removeAttribute('aria-pressed');
+        }
+        updateCount();
+        (visible[0] || input).focus();
+      },
+    }, '여러 장 선택');
+    const restoreSelected = el('button', {
+      class: 'egd-reopen-apply', type: 'button', tabindex: '0', hidden: true, 'aria-live': 'polite', data: { testid: 'reopen-selected' },
+      onclick: ev => {
+        ev.stopPropagation();
+        if (!selected?.size || ev.isTrusted === false) return;
+        const chosen = visible.map(row => row._reopenRecord).filter(record => selected.has(record));
+        if (chosen.length) bringBack(chosen);
+      },
+    });
+    const updateCount = () => {
+      restoreSelected.disabled = !selected?.size;
+      restoreSelected.textContent = `${selected?.size || 0}장 다시 열기`;
+    };
+    const filter = () => {
+      const query = input.value.trim();
+      if (group) group.hidden = !!selected || !!query;
+      visible = rows.filter(row => {
+        const record = row._reopenRecord;
+        const kind = DockLayout.CARD_KIND_LABELS[record.type];
+        const body = record.type === 'memo' || record.type === 'result' ? record.runtimeState?.text : '';
+        row.hidden = !!query && ![row.title, kind, body].some(text => text && RailSearchView.textMatch(text, query));
+        if (row.hidden && selected?.delete(record)) row.setAttribute('aria-pressed', 'false');
+        return !row.hidden;
+      });
+      if (selected) updateCount();
+      status.textContent = visible.length ? `${visible.length}개` : '검색 결과 없음';
+      results.scrollTop = 0;
+    };
+    const input = searchable ? el('input', {
+      type: 'search', placeholder: '이름, 종류, 메모·답변 검색', 'aria-label': '닫은 카드 이름, 종류, 메모·답변 내용 검색',
+      'aria-controls': 'egd-reopen-results', 'aria-describedby': 'egd-reopen-count', autocomplete: 'off', spellcheck: 'false', data: { testid: 'reopen-search' },
+      oninput: filter, oncompositionstart: () => { input._egdImeComposing = true; },
+      oncompositionend: () => { input._egdImeComposing = false; input._egdImeEndedAt = Date.now(); filter(); },
+    }) : null;
+    const panel = el('div', { id: 'egd-reopen-list', role: 'group', 'aria-label': '닫은 카드',
+      style: { bottom: `calc(100% + var(--egd-dock-gap) + ${chip.offsetHeight + 4}px)`, minWidth: `${chip.offsetWidth}px` },
+      onkeydown: ev => {
+        if (ev.isComposing || ev.keyCode === 229 || ev.target?._egdImeComposing || ev.altKey || ev.ctrlKey || ev.metaKey || ev.defaultPrevented) return;
+        if (ev.target === input && ev.key === 'Enter') {
+          if (RailSearchView.imeHoldsKey({ key: ev.key, endedAt: input._egdImeEndedAt, now: Date.now() })) return;
+          ev.preventDefault();
+          ev.stopPropagation();
+          if (!ev.repeat) activate(visible[0], ev);
+          return;
+        }
+        if (!['ArrowUp', 'ArrowDown', 'Tab', 'Home', 'End'].includes(ev.key)) return;
+        const choices = [...visible];
+        if (group && !group.hidden) choices.push(group);
+        // Keep the existing arrow loop over names and the batch. Tab also reaches selection.
+        if (selected || ev.key === 'Tab' || ev.target === mode) choices.push(mode);
+        if (selected?.size) choices.push(restoreSelected);
+        const index = choices.indexOf(ev.target);
+        if (index < 0 && ev.target !== input) return;
+        if (index < 0 && (ev.key === 'Home' || ev.key === 'End')) return;
+        const back = ev.key === 'ArrowUp' || (ev.key === 'Tab' && ev.shiftKey);
+        const next = index + (back ? -1 : 1);
+        const row = ev.key === 'Home' ? choices[0] : ev.key === 'End' ? choices.at(-1)
+          : ev.key === 'Tab' ? (next === -1 ? input : choices[next])
+          : (choices[next] || (back ? choices.at(-1) : choices[0]));
+        if (!row) return;
+        ev.preventDefault();
+        ev.stopPropagation();
+        row.focus?.();
+      },
+      onfocusout: ev => {
+        // A mouse press on a row can put focus on the Dock before it dispatches the row's click.
+        if (ev.relatedTarget && ev.relatedTarget !== dock && ev.relatedTarget !== chip && !panel.contains(ev.relatedTarget)) reopenClosePanel(s);
+      },
+    }, ...(input ? [el('div', { class: 'egd-reopen-filter' }, input, status), results] : rows), ...(group ? [group] : []),
+      el('div', { class: 'egd-reopen-actions' }, mode, restoreSelected));
+    s.panel = panel;
+    dock.appendChild(panel);
+    chip.setAttribute?.('aria-expanded', 'true');
+    chip.setAttribute?.('aria-controls', panel.id);
+    (input || rows[0]).focus?.({ preventScroll: true });
   }
   // One came back: the button goes on to the one closed before it, under the same hand, and says its name for eight seconds more.
   function reopenNextChip(s) {
@@ -11436,6 +11686,7 @@
     const s = reopenSession;
     if (!s) return;
     if (s.kept.has(card) || s.skipped.delete(card) || !reopenPerson(card) || state.agenda?.restoreInProgress || state.surface?.restoring) return;
+    const from = reopenCloseRect(s, card);
     const camera = s.cameras.get(card);
     if (camera) reopenMoveCamera(camera.to, camera.from);
     try {
@@ -11448,9 +11699,9 @@
       reopenRecordClose(s, card, record);
       const dock = reopenLook() && document.getElementById('egd-dock');
       if (!dock) return;
-      const chip = el('button', { type: 'button', class: 'egd-dock-btn egd-reopen-chip', style: { display: 'none' } }, deskIcon('reopen')); // Main: its own shape; the turning arrow already means 저장된 Board 열기 and 복구 기록 (P13)
+      const chip = el('button', { type: 'button', tabindex: '0', class: 'egd-dock-btn egd-reopen-chip', style: { display: 'none' } }, deskIcon('reopen')); // Main: its own shape; the turning arrow already means 저장된 Board 열기 and 복구 기록 (P13)
       dock.appendChild(chip); s.chip = chip;
-      // It stays for as long as something is closed. After eight seconds, with no hand and no focus on it, it only takes up less room: the name waits for them.
+      // The button gets quieter after eight seconds, and still names the card it will bring back.
       let expired = false;
       const rest = left => {
         if (!expired || (left?.type !== 'pointerleave' && chip.matches?.(':hover')) || (left?.type !== 'blur' && document.activeElement === chip)) return;
@@ -11463,12 +11714,22 @@
       reopenNameChip(s);
       s.chipStays = () => { expired = false; chip.classList?.remove('egd-reopen-chip-rest'); window.clearTimeout(s.timer); s.timer = window.setTimeout(() => { expired = true; rest(); }, 8000); };
       // Chat teardown runs after keep(). The eight seconds are for the eyes, not for the cleanup.
-      s.frame = window.requestAnimationFrame(() => { if (s.chip === chip) s.chipStays(); });
+      s.frame = window.requestAnimationFrame(() => {
+        if (s.chip !== chip) return;
+        s.chipStays();
+        if (from) flyFx()?.fly({ from: { getBoundingClientRect: () => from }, to: chip, maxMs: 400, arriveAt: () => s.chip });
+      });
     } catch { /* an unavailable record must never prevent a close */ }
   }
   function reopenKey(ev) {
     if (ev.isTrusted && (ev.key === 'Enter' || ev.key === ' ') && ev.target?.closest?.(REOPEN_CLOSE_SELECTOR)) reopenSession.dotKey = new WeakRef(ev);
-    if (ev.isTrusted === false || !ev.metaKey || !ev.shiftKey || ev.ctrlKey || ev.altKey || ev.key?.toLowerCase() !== 't' || ev.repeat || ev.isComposing || ev.defaultPrevented) return;
+    if (ev.isTrusted === false || ev.isComposing || ev.keyCode === 229 || ev.defaultPrevented) return;
+    if (ev.key === 'Escape' && reopenSession?.panel) {
+      if (ev.target?._egdImeComposing) return;
+      ev.preventDefault(); ev.stopImmediatePropagation(); reopenClosePanel(reopenSession, true);
+      return;
+    }
+    if (!ev.metaKey || !ev.shiftKey || ev.ctrlKey || ev.altKey || ev.key?.toLowerCase() !== 't' || ev.repeat) return;
     const owned = n => n && ((n.ownerDocument && n.ownerDocument !== document) || n.isContentEditable || n.closest?.('input, textarea, select, [contenteditable="true"], browser, iframe, .egd-terminal-body'));
     if (owned(ev.target) || owned(document.activeElement) || !reopenSession?.stack.length || state.surface?.initialBrowserFocus) return;
     ev.preventDefault(); ev.stopImmediatePropagation(); if (!reopenPress(() => reopenNewest())) reopenMissed();
@@ -11546,26 +11807,27 @@
   function reopenMissed(verb = '되돌릴') {
     if (!reopenSession?.cancelWait && typeof boardNotice === 'function') boardNotice(`${verb} 배치가 그 뒤에 바뀌어서 건너뛰었습니다.`);
   }
-  function reopenNewest(undoToken = null) {
+  function reopenNewest(undoToken = null, chosen = null) {
     const s = reopenSession;
     if (!s?.stack.length || state.agenda?.restoreInProgress || state.surface?.restoring) return false;
     if (s.cancelWait || s.restoring) return false;
     // A record that cannot come back now stays for later and never holds up the ones before it.
     let record, view = null;
-    for (record of undoToken ? [reopenRecordOf(s, undoToken)] : [...s.stack].reverse()) {
-      if (reopenBlocked(s, record)) continue;
+    const candidates = undoToken ? [reopenRecordOf(s, undoToken)] : chosen ? [chosen] : s.stack.toReversed();
+    for (record of candidates) {
+      if (!s.stack.includes(record) || reopenBlocked(s, record)) continue;
       if (s.originals.get(record)?.deref()?.isConnected) break;
       try { s.restoring = true; view = restoreCardFromState(record); } catch { view = null; } finally { s.restoring = false; }
       if (view?.isConnected) break;
       view = null;
     }
-    const original = s.originals.get(record)?.deref();
+    const original = s.stack.includes(record) ? s.originals.get(record)?.deref() : null;
     if (!view && original?.isConnected) {
       // Observe removal, not just an id: a different window may already own the saved id.
       const observer = new MutationObserver(() => {
         if (original.isConnected) return;
         cancel();
-        if (s === reopenSession && s.stack.includes(record) && !reopenNewest(undoToken)) reopenMissed();
+        if (s === reopenSession && s.stack.includes(record) && !reopenNewest(undoToken, record)) reopenMissed();
       });
       const cancel = () => { observer.disconnect(); window.clearTimeout(timer); s.cancelWait = null; };
       const timer = window.setTimeout(() => { cancel(); if (undoToken) state.canvasLayoutHistory?.drop(undoToken); reopenMissed(); }, 2000);
@@ -11601,13 +11863,40 @@
     const shown = !!undoToken?.camera && reopenMoveCamera(undoToken.camera.from, undoToken.camera.to);
     const moved = !shown && !view._sideDockSnapshot && reopenShow([persistentEntityGeometry(view)]);
     if (reopenLook()) {
-      const ring = () => { if (view.isConnected && reopenSession === s && reopenLook()) talkFxApplied('show', { view }); };
+      const ring = () => { if (view.isConnected && reopenSession === s && reopenLook()) talkFxApplied('show', { view, reopened: true }); };
       if (moved) window.setTimeout(ring, recordCameraSettleMs()); else ring();
     }
     markAgendaDirty('reopen-card', view);
     return true;
   }
   // EGD-DESIGN-V9-REOPEN-JS-END
+  // EGD-DESIGN-V9-REOPENPREVIEW-JS-BEGIN: the cross of a card shows the button that will bring it back, and that button the card where it will stand. Rules in EGDeskReopenPreview.sys.mjs.
+  let ReopenPreview = null;
+  try { ReopenPreview = ChromeUtils.importESModule('chrome://userchrome/content/EGDeskReopenPreview.sys.mjs'); } catch (error) { console.warn(TAG, 'reopen preview', error); }
+  ReopenPreview?.watchReopenPreview(window, ReopenPreview.createReopenPreview({
+    el, icon: () => deskIcon('reopen'), again: REOPEN_TEXT.again, seen: () => safeViewportWorldRect(),
+    dock: () => document.getElementById('egd-dock'), layer: () => document.getElementById('egd-canvas-layer'), chip: () => reopenSession?.chip || null,
+    setTimer: (fn, ms) => window.setTimeout(fn, ms), clearTimer: id => window.clearTimeout(id),
+    closing: node => {
+      const control = node.closest(REOPEN_CLOSE_SELECTOR), card = control && (control.matches('.egd-card-dot-close') ? control.closest('.egd-canvas-card') : reopenChromeCard(control));
+      return card && serializeCardState(card) ? { control, name: focusSwitcherCardTitle(card) } : null;
+    },
+    returning: node => {
+      const s = reopenSession, control = node.closest('.egd-reopen-chip, .egd-reopen-row'), closed = control ? s.stack.filter(record => !reopenBlocked(s, record)) : [];
+      const record = control?._reopenRecord || (closed.length === 1 ? closed[0] : null), relations = record && s.relations.get(record);
+      return record && !relations?.dock ? { control, kind: record.type, name: s.names.get(record) || '', words: record.type === 'memo' ? record.runtimeState?.text : '', rect: record.geometry, folded: relations?.folded === true } : null;
+    },
+  }), () => !!reopenSession && reopenLook());
+  // EGD-DESIGN-V9-REOPENPREVIEW-JS-END
+  // EGD-DESIGN-V9-SEETHROUGH-JS-BEGIN: a memo that lies on the card one is writing from lets it show through while the hand rests on that card. Rules in EGDeskSeeThrough.sys.mjs.
+  let SeeThrough = null;
+  try { SeeThrough = ChromeUtils.importESModule('chrome://userchrome/content/EGDeskSeeThrough.sys.mjs'); } catch (error) { console.warn(TAG, 'see through', error); }
+  const seeThroughCard = node => node?.closest?.('#egd-canvas-layer > .egd-canvas-card:not(.egd-card-fullscreen, .egd-card-collapsed)') || null;
+  SeeThrough?.watchSeeThrough(window, SeeThrough.createSeeThrough({
+    setTimer: (fn, ms) => window.setTimeout(fn, ms), clearTimer: id => window.clearTimeout(id),
+    caret: memo => { try { return memo.querySelector('.egd-memo-text').editor.selection.getRangeAt(0).getClientRects()[0] || null; } catch { return null; } },
+  }), { cardOf: seeThroughCard, memoOf: node => (reopenLook() && node?.matches?.('.egd-memo-text') ? seeThroughCard(node) : null) });
+  // EGD-DESIGN-V9-SEETHROUGH-JS-END
   // EGD-DESIGN-V9-SPAWNBACK-JS-BEGIN (round p batch 12 lane SPAWNBACK; philosophy Desk experience first / P11 / P17; flag EGDESK_SPAWN_BACK, capability spawnBack, default off):
   // a stray press on the Dock (or a 새 카드 menu row) makes a card and the camera follows it (revealPlacedCanvasCard). When that card is closed with its 창 닫기 dot while still untouched and the
   // camera is still where the reveal put it, the camera glides back to where it was before the spawn (the existing camera move). The glide is the explanation: no words, no new motion.
@@ -12558,6 +12847,12 @@
   }
   function deskPhysicsResolveChatCardForSource(source, layer) {
     if (!source || !layer) return null;
+    // With several conversations on the Desk, it is joined to the card that shows the one it came from, and to no other.
+    const talk = typeof chatCardShowing === 'function' && (state.codex?.threads || []).find(thread => (source.conversationId ? thread?.conversationId === source.conversationId : source.threadId && thread?.id === source.threadId));
+    if (talk) {
+      const card = chatCardShowing(talk.id);
+      return card?.parentNode === layer && !card.hidden && !isCardFullscreen(card) ? card.id : null;
+    }
     const chatId = state.codex?.chatCardEntityId;
     const mainChat = chatId ? document.getElementById(chatId) : null;
     if (mainChat?.isConnected && mainChat.parentNode === layer && !mainChat.hidden && !isCardFullscreen(mainChat)) {
@@ -12599,16 +12894,20 @@
         }
       }
       if (card.classList?.contains?.('egd-file-card')) {
-        item.filePath = card._fileView?.snapshot?.()?.path || card._fileRecord?.path || card._sourceRef?.path || null;
+        item.filePath = card._fileView?.openFilePath?.() || null;
       }
       if (card.classList?.contains?.('egd-browser-card')) {
         item.browserUri = card._browserState?.uri || card._sourceRef?.uri || null;
       }
-      const talk = card._chatRoom ? getCodexThreadById(state.codex, chatCardRoom(card).id) : activeThread;
+      const room = card._chatRoom ? chatCardRoom(card) : null; // while it shows the list, it is none of the conversations in it
+      const talk = !room ? activeThread : room.view === 'conversation' ? getCodexThreadById(state.codex, room.id) : null;
       if (card.classList?.contains?.('egd-chat-card') && talk) {
         const attached = [...(talk.inputSources || []), ...(talk.briefingInputs || [])];
-        item.chatAttachedViewIds = attached.map(s => s?.sourceRef?.viewId).filter(Boolean);
+        const sent = typeof TalkRooms !== 'undefined' && TalkRooms?.sentCards(talk, cards) || [];
+        item.chatAttachedViewIds = [...attached.map(s => s?.sourceRef?.viewId), ...sent.map(one => one.id)].filter(Boolean);
         const paths = attached.map(s => s?.sourceRef?.path).filter(Boolean);
+        if (paths.length) item.chatAttachedPaths = [...paths];
+        if (talk.conversationId) item.talkId = talk.conversationId;
         for (const msg of (talk.messages || []).slice(-20)) {
           for (const art of (msg?.artifacts || [])) if (art?.target?.path) paths.push(art.target.path);
         }
@@ -12628,7 +12927,7 @@
       const dragged = valid(deskPhysics.drag.card.id);
       if (dragged) return dragged;
     }
-    const hovered = valid(deskPhysics.hoveredId);
+    const hovered = valid(deskPhysics.hoveredId) || valid(deskPhysics.keyedId); // the card the keys stand on is asked about just the same
     if (hovered) return hovered;
     return valid(state.activeEntityId);
   }
@@ -12696,8 +12995,12 @@
       deskPhysicsSyncMemoTetherNode(line, subjectId);
     }
     const cards = subjectId ? deskPhysicsCollectCards(layer) : [];
+    const links = typeof deskLinks === 'function' ? deskLinks() : null;
+    links?.pointCard(subjectId && subjectId === deskPhysics.hoveredId && !deskPhysics.drag?.moved ? subjectId : null, cards);
+    const cardAt = rect => cards.find(card => card.rect === rect);
+    const segment = links?.threadBetween ? (from, to) => deskThread(cardAt(from), cardAt(to), cards, links) : MemoState?.memoTetherSegment;
     const wanted = subjectId && typeof MemoState?.memoTetherSegment === 'function'
-      ? MemoLink.directCardRelations(subjectId, cards, { segment: MemoState.memoTetherSegment, includeMemo: false }) : [];
+      ? MemoLink.directCardRelations(subjectId, cards, { segment, includeMemo: false }) : [];
     const live = new Set(wanted.map(item => item.key));
     const reduced = prefersReducedMotion();
     for (const [key, node] of [...deskPhysics.relationNodes.entries()]) {
@@ -12751,6 +13054,13 @@
         transform: `rotate(${item.segment.angle}deg)`,
       };
       for (const k of Object.keys(next)) if (node.style[k] !== next[k]) node.style[k] = next[k];
+      // One that goes round a card keeps its two ends; its way is drawn from them, in Desk units turned back by as much as the line is turned.
+      const { d = '', x1, y1, angle } = item.segment, turned = d && `rotate(${-angle}) translate(${-x1} ${-y1})`;
+      if ((node._way || '') !== turned + d) {
+        node._way = turned + d;
+        node.replaceChildren(...(d ? [svgEl('svg', { class: 'egd-relation-way' }, svgEl('path', { d, transform: turned }))] : []));
+        node.toggleAttribute('data-bends', !!d);
+      }
       if (isNew && !reduced) {
         const show = () => { if (node.isConnected && deskPhysics.relationNodes.get(item.key) === node && !deskPhysics.relationRemoveTimers.has(item.key)) node.dataset.visible = 'true'; };
         try { window.requestAnimationFrame(show); } catch { show(); }
@@ -12800,6 +13110,7 @@
     }
     deskPhysics.hoveredId = null;
     deskPhysicsClearRelations({ immediate: true });
+    if (typeof deskLinksStop === 'function') deskLinksStop();
     if (restoreSnap) {
       if (!deskPhysics.userExplicitSnap && deskPhysics.hasPreEnableSnap) {
         const prevSnap = deskPhysics.preEnableSnap;
@@ -12938,6 +13249,7 @@
       layer.removeEventListener?.('mouseout', onLeave, true);
       viewport.removeEventListener?.('pointerleave', onViewportLeave);
     };
+    if (typeof deskLinks === 'function') deskLinks();
     return true;
   }
   function bridgeDeskObjectPhysicsField(bridgeState) {
@@ -12964,6 +13276,39 @@
     return {};
   }
   // EGD-DESIGN-V9-DESKPHYSICS-JS-END
+  // What the card, the frame or the dot of a map under the pointer is joined to, in words and where it lies (surface/EGDeskSurfaceDeskLinks.mjs).
+  let deskLinksMounted = null;
+  // The thread between two cards, clear of the rest. The one of a memo is drawn with the memo (syncMemoTether) and is always straight.
+  function deskThread(card, other, cards, links = deskLinksMounted) {
+    if (!card || !other) return null;
+    const others = cards.filter(one => one !== card && one !== other && !document.getElementById(one.id)?.classList?.contains('egd-card-collapsed')).map(one => one.rect);
+    const straight = (from, to) => MemoState.memoTetherRoute(from, to, others) || MemoState.memoTetherSegment(from, to);
+    const memo = [[card, other], [other, card]].find(([one, end]) => one.memoAnchorCardId === end.id || one.memoLinkIds?.includes(end.id));
+    if (memo || !links?.threadBetween || !CanvasConnectors) return straight(...(memo || [card, other]).map(one => one.rect));
+    return links.threadBetween(card.rect, other.rect, others, { straight, round: CanvasConnectors.computeCanvasConnectorPath });
+  }
+  function deskLinksStop() { deskLinksMounted?.destroy?.(); deskLinksMounted = null; deskPhysics.keyedId = null; }
+  function deskLinks() {
+    const { viewport, layer } = deskPhysics;
+    const on = deskObjectPhysicsOn() && designVirtualWatch?.isOn?.() === true && viewport?.isConnected && layer?.isConnected; // the classic look keeps the lines alone
+    if (on && deskLinksMounted?.layer === layer) return deskLinksMounted;
+    deskLinksStop();
+    if (!on) return null;
+    try {
+      deskLinksMounted = ChromeUtils.importESModule('chrome://userchrome/content/surface/EGDeskSurfaceDeskLinks.mjs', { global: 'current' }).mountDeskLinks({
+        viewport, layer, el, still: prefersReducedMotion,
+        cards: () => deskPhysicsCollectCards(layer),
+        frames: () => (state.entityFrames?.listFrames?.() || []).map(frame => ({ id: frame.frameId, about: frame.subjectId, rect: frame.bounds })),
+        relations: (id, cards) => MemoLink.directCardRelations(id, cards, { includeMemo: true }),
+        thread: (id, other, cards) => deskThread(cards.find(card => card.id === id), cards.find(card => card.id === other), cards),
+        camera: () => ({ x: state.pan.x, y: state.pan.y, zoom: state.zoom }),
+        safe: () => safeViewportRect({ margin: 12 }),
+        nameOf: id => { const card = document.getElementById(id); return (card ? minimapEntityTitle(card) : state.entityFrames?.getFrame?.(id)?.label) || ''; },
+        onKeys: id => { deskPhysics.keyedId = id; deskPhysicsScheduleRelations(); },
+      });
+    } catch (error) { console.warn(TAG, 'desk.links', error); deskLinksMounted = { layer, pointCard() {}, pointDot() {} }; }
+    return deskLinksMounted;
+  }
   // Round n (lane RESTORE, CRIT-n #13): readable words for the Board member check card, used only while the look is on (mountBoardMember).
   let RestoreCard = null;
   try { RestoreCard = ChromeUtils.importESModule('chrome://userchrome/content/EGDeskRestoreCard.sys.mjs'); } catch (error) { console.warn(TAG, 'design.restoreCard', error); }
@@ -13284,6 +13629,7 @@
     text: [['path', { d: 'M5 6V4h14v2M12 4v16m-3 0h6' }]],
     highlight: [['rect', { x: '3', y: '7', width: '18', height: '10', rx: '1.5' }], ['path', { d: 'm7 17 6-10m-1 10 6-10' }]],
     note: [['path', { d: 'M5 4.5h10.5L19 8v11.5H5Z' }], ['path', { d: 'M15.5 4.5V8H19M8.5 12.5h7m-7 3.5h4.5' }]],
+    paperclip: [['path', { d: 'm20.5 10.5-9 9a5.65 5.65 0 0 1-8-8l9-9a3.89 3.89 0 0 1 5.5 5.5l-9 9a2.12 2.12 0 0 1-3-3l8.5-8.5' }]],
     board: [['rect', { x: '3', y: '4', width: '18', height: '16', rx: '2' }], ['path', { d: 'M9 4v16' }]],
     pointer: [['path', { d: 'M5 3.5 19 12l-7.2 1.5 2.7 5.7-2.4 1.1-2.7-5.7L5 19Z' }]],
     trash: [['path', { d: 'M4 6h16M9 6V4h6v2m-9 0 1 15h10l1-15M10 10v7m4-7v7' }]],
@@ -13945,6 +14291,7 @@
       sourceRef: cleanSourceRef(card._sourceRef),
       runtimeState: runtimeStateForCard(card, type),
       ...(typeof surfaceZones === 'undefined' ? {} : cardAnnotationField(card)),
+      ...(typeof agentDesk === 'undefined' || !agentDesk ? {} : agentDesk.field(card)),
     };
     // The Desk and its earlier versions keep the page in view, not what signed someone in there.
     if (type === 'browser' && typeof RecentPages !== 'undefined') for (const part of [record.runtimeState, record.sourceRef]) if (typeof part?.uri === 'string') part.uri = RecentPages.withoutSigninValues(part.uri);
@@ -14065,6 +14412,7 @@
       },
     };
     if (typeof leaveOutAgentFirstRooms === 'function') leaveOutAgentFirstRooms(snapshot.chat); // EGDESK_AGENT_CHAT_LIST
+    if (typeof agentDesk !== 'undefined') agentDesk?.signed(snapshot);
     const draftsInFlight = state.codex.draftsBeingSent ? ChatState.draftsInFlight(state.codex) : {};
     if (Object.keys(draftsInFlight).length) {
       snapshot.chat.draftsInFlight = draftsInFlight;
@@ -14082,7 +14430,8 @@
   // A notice that only reports finished work leaves on its own after a few
   // seconds. Failure notices (boardNotice) stay until closed. The wait holds
   // while the pointer rests on the notice or its close button has focus.
-  function boardDoneNotice(message) {
+  // untilSeen: it is about something asked for in another program, so its time starts when the person comes to this window.
+  function boardDoneNotice(message, { untilSeen = false } = {}) {
     boardNotice(message);
     const notice = document.getElementById('egd-board-notice');
     const shown = notice?.firstChild;
@@ -14092,17 +14441,21 @@
     let timerId = 0;
     let stopped = false;
     const win = (typeof window !== 'undefined' && window) || document?.defaultView || null;
+    const readable = Math.min(12000, 5000 + String(message || '').length * 60);
     const track = (ev) => { pointer = { x: ev.clientX, y: ev.clientY }; };
+    const looked = () => wait(readable);
     const stop = () => {
       if (stopped) return;
       stopped = true;
       if (timerId) { clearTimeout(timerId); timerId = 0; }
       try { win?.removeEventListener?.('mousemove', track, true); } catch {}
+      try { win?.removeEventListener?.('focus', looked); } catch {}
       try { win?.removeEventListener?.('unload', stop); } catch {}
       if (notice._doneNoticeCleanup === stop) delete notice._doneNoticeCleanup;
     };
     notice._doneNoticeCleanup = stop;
     const held = () => {
+      if (untilSeen && document.hasFocus?.() === false) return true;
       if (notice.contains(document.activeElement)) return true;
       if (!pointer) return false;
       const box = notice.getBoundingClientRect();
@@ -14122,7 +14475,8 @@
     };
     win?.addEventListener?.('mousemove', track, true);
     win?.addEventListener?.('unload', stop);
-    wait(Math.min(12000, 5000 + String(message || '').length * 60));
+    if (untilSeen) win?.addEventListener?.('focus', looked);
+    wait(readable);
     return notice;
   }
 
@@ -14131,12 +14485,14 @@
     const text = ErrorText.extractErrorText(message, { coercePrimitive: true });
     if (!text) return;
     notice?._doneNoticeCleanup?.();
+    // What the words before these led to, and what that showed on the Desk, goes with them.
+    const linksAgain = () => { if (typeof deskTouchLinks !== 'undefined') deskTouchLinks?.refresh(); };
     if (!notice) {
       notice = el('div', { id: 'egd-board-notice', role: 'status', class: 'egd-edge egd-frosted' });
       const origNoticeRemove = notice.remove.bind(notice);
-      notice.remove = () => { notice._doneNoticeCleanup?.(); return origNoticeRemove(); };
+      notice.remove = () => { notice._doneNoticeCleanup?.(); origNoticeRemove(); linksAgain(); };
       document.documentElement.appendChild(notice);
-    }
+    } else if (notice.dataset?.egdLeads) { delete notice.dataset.egdLeads; linksAgain(); }
     notice._said = boardNotice.said = (boardNotice.said || 0) + 1;
     notice.replaceChildren(document.createTextNode(text), el('button', {
       'aria-label': '안내 닫기', onclick: () => notice.remove(),
@@ -14686,6 +15042,7 @@
     applyPersistentEntityGeometry(view, geometry);
     if (!view._savedBoardMember && typeof surfaceZones !== 'undefined') surfaceZones.annotation?.restoreCardAnnotations(view, record.annotations);
     if (record.shapes) restoreCardHighlights(view, record.shapes);
+    if (typeof agentDesk !== 'undefined') agentDesk?.restore(view, record);
     view.dataset.boardId = projection.boardId;
     view.dataset.projectionId = projection.id;
     view.dataset.memberId = member.sourceId;
@@ -15141,7 +15498,9 @@
     openSource: source => { try { return revealChatAnswer(source); } catch { return false; } },
     formatTime: ts => { try { return typeof formatMessageTime === 'function' ? formatMessageTime(ts) : ''; } catch { return ''; } }, // lane FACTASOF: the chat's own time format
     mapV2Module: () => (typeof ontologyMapV2Module === 'function' ? ontologyMapV2Module() : null), // EGDESK_ONTOLOGY_MAP_V2 (default off)
-    readerModule: () => ChromeUtils.importESModule('chrome://userchrome/content/surface/EGDeskSurfaceOntologyReader.mjs', { global: 'current' }),
+    readerModule: () => ontologyReaderModule(),
+    linksModule: () => ontologyLinksModule(),
+    pointOnMap: (stage, dot) => { const card = stage?.closest?.('.egd-canvas-card'); if (card?.id) deskLinks()?.pointDot(card.id, dot); },
     agentName: id => codexProfileCatalog.profiles.find(profile => profile.id === id)?.name || null, // EGDESK_WIKI_AGENT_READ (default off): whose memory a row of the '기억' tab is
     designOn: () => typeof designVirtualWatch !== 'undefined' && designVirtualWatch?.isOn?.() === true, // EGDESK_ONTOLOGY_MAP_V2 (default off)
     humanMapOn: () => state.codex?.ontologyHumanMapUi === true, // EGDESK_ONTOLOGY_HUMAN_MAP (default off)
@@ -15159,7 +15518,34 @@
     promoteEntityFrame: detail => (typeof promoteEntityFrameFromDetail === 'function' ? promoteEntityFrameFromDetail(detail, { recordUndo: true }) : null),
     syncGraphFrameLinks: edges => syncGraphFrameLinks(edges),
     syncEntityFramesFromOntology: (graph, mapV2) => (typeof syncEntityFramesFromOntologyGraph === 'function' ? syncEntityFramesFromOntologyGraph(graph, mapV2) : 0),
+    codeLinksOn: () => true,
+    hasCodeLinkMessage: messageId => openCodeLinkMessage(messageId, { checkOnly: true }),
+    openCodeLinkMessage: messageId => openCodeLinkMessage(messageId),
   });
+  // Only an unambiguous user message already on this Desk can be a local source.
+  function openCodeLinkMessage(messageId, { checkOnly = false } = {}) {
+    if (!messageId) return false;
+    let reveal = null;
+    for (const thread of state.codex?.threads || []) {
+      if (!thread?.id || thread.deleted || thread.archived) continue;
+      for (const message of thread.messages || []) {
+        if (message?.role !== 'user' || !message.id || message.deleted ||
+            ![message.id, message.localMessageId].includes(messageId)) continue;
+        if (reveal || ChatState.awaitResumeMessageView(message) || ChatState.systemNoticeMessageView(message)) return false;
+        // The rendered row is keyed by the thread and message id, even when
+        // the evidence used a more specific local id. Never guess between runs.
+        if (thread.messages.some(other => other !== message && other?.id === message.id)) return false;
+        reveal = { threadId: thread.id, messageId: message.id };
+      }
+    }
+    if (!reveal) return false;
+    if (checkOnly) return true;
+    state.codex.revealMessage = reveal;
+    const clear = () => { if (state.codex.revealMessage === reveal) state.codex.revealMessage = null; };
+    if (!openCodexThreadFromRailSearch(reveal.threadId)) { clear(); return false; }
+    window.setTimeout(clear, 3000);
+    return true;
+  }
   // Round j (L70): the topics of a Board (ontology items its turns used), as a few cards under the Board name: title and time slice. A click opens the concept in the
   // ontology window. Read from the bridge at most every PLACE_TOPIC_REFRESH_MS per Board; a failed read keeps what is shown. Nothing is read or drawn while the flag is off.
   const placeTopicCache = new Map();
@@ -15691,11 +16077,14 @@
       item('보드 닫기', '이 보드 닫기', 'board-close', () => closeCurrentAgenda({ projectionId })),
     ].filter(Boolean);
     const menuWidth = items.some(button => ['board-export-json-canvas', 'board-review-request', 'board-agent-ask-policy'].includes(button.dataset.testid)) ? 232 : 152;
-    const pos = resolveFloatingMenuPlacement(anchor.getBoundingClientRect(), menuWidth, items.length * 36 + 4);
+    // What is done day after day lies open; the rest is one press further in. A Board shared with others has a short menu of its own.
+    const fold = typeof BoardMenuFold !== 'undefined' && !projection.jointAccess && pictureLookOn() ? BoardMenuFold?.foldBoardMenu(document, items, { title: projection.title, icon: deskIcon('chevron'),
+      onFold: () => BoardMenuFold.growInPlace(menu, pos.top, window) }) : null;
+    const pos = resolveFloatingMenuPlacement(anchor.getBoundingClientRect(), menuWidth, (fold ? fold.reach() : items).length * 36 + 4);
     const menu = el('div', {
       class: 'egd-board-menu', role: 'menu', 'aria-label': `${projection.title} 보드 작업`,
       data: { projectionId }, style: { left: `${Math.round(pos.left)}px`, top: `${Math.round(pos.top)}px`, ...(menuWidth !== 152 ? { width: `${menuWidth}px` } : {}) },
-    }, ...items);
+    }, ...(fold?.nodes || items));
     const onKeydown = (ev) => {
       if (ev.isComposing || ev.keyCode === 229) return;
       if (ev.key === 'Escape') {
@@ -15704,13 +16093,14 @@
         closeBoardRegionMenu({ restoreFocus: true });
         return;
       }
-      const current = items.indexOf(document.activeElement);
-      const next = ev.key === 'ArrowDown' ? (current + 1) % items.length
-        : ev.key === 'ArrowUp' ? (current - 1 + items.length) % items.length
-          : ev.key === 'Home' ? 0 : ev.key === 'End' ? items.length - 1 : -1;
+      if (fold?.key(ev)) { ev.preventDefault(); return; }
+      const reach = fold ? fold.reach() : items, current = reach.indexOf(document.activeElement);
+      const next = ev.key === 'ArrowDown' ? (current + 1) % reach.length
+        : ev.key === 'ArrowUp' ? (current - 1 + reach.length) % reach.length
+          : ev.key === 'Home' ? 0 : ev.key === 'End' ? reach.length - 1 : -1;
       if (next < 0) return;
       ev.preventDefault();
-      items[next].focus();
+      reach[next].focus();
     };
     // The menu is screen chrome over a moving Canvas; a press elsewhere or a pan closes it.
     const onOutside = (ev) => {
@@ -15961,11 +16351,12 @@
   // '다른 곳에서 바뀌었습니다': [최신 보기] then [최신 버전으로 열기], or [내 것으로 새 버전 저장].
   function boardConflictView(conflict, actions = {}) {
     const busy = conflict.busy ? 'true' : null;
-    const latest = conflict.latest;
+    const latest = conflict.latest, picture = latest?.body ? actions.picture?.(latest) || null : null; // what is on it is seen: the counts stay for a screen reader
     const latestView = !latest ? null : latest.preview
       ? el('div', { class: 'egd-store-preview', role: 'region', 'aria-label': '최신 버전', data: { testid: 'board-conflict-latest' } },
         el('strong', {}, `최신 버전 ${latest.headRevision}${Number.isFinite(latest.createdAt) ? ` · ${RecoveryState.deskStoreTime(latest.createdAt)}` : ''}`),
-        el('p', {}, `이름 ${latest.preview.title} · 카드 ${latest.preview.cardCount}개 · 도형 ${latest.preview.shapeCount}개${latest.preview.kinds ? ` (${latest.preview.kinds})` : ''}`),
+        picture,
+        el('p', picture ? { class: 'egd-ask-said' } : {}, `이름 ${latest.preview.title} · 카드 ${latest.preview.cardCount}개 · 도형 ${latest.preview.shapeCount}개${latest.preview.kinds ? ` (${latest.preview.kinds})` : ''}`),
         el('p', { class: 'egd-store-panel-copy' }, '최신 버전으로 열면 이 컴퓨터에만 저장된 내 변경은 화면에서 사라집니다.'))
       : el('p', { class: 'egd-store-panel-status', role: 'status' }, '최신 버전을 불러오지 못했습니다. 잠시 뒤 다시 시도해 주세요.');
     return el('div', { class: 'egd-store-conflict-body' },
@@ -15992,6 +16383,7 @@
     const render = (focusKey) => {
       if (!panel.isConnected) return;
       panel.replaceChildren(boardConflictView(conflict, {
+        picture: latest => askPicture('newer', boardId, conflict.snapshot, latest.body, `최신 버전 ${latest.headRevision}`),
         onClose: close,
         onShowLatest: async () => {
           conflict.busy = true;
@@ -16179,6 +16571,7 @@
         onConfirm: () => revertBoardVersion(boardHistory.selected),
       }),
     ].filter((node) => node != null));
+    if (typeof boardThenAndNow === 'function') boardThenAndNow()?.dress(panel, boardHistory.rows.map(row => row.revision), boardHistory.record?.body);
     if (focusKey) panel.querySelector(`[data-focus-key="${focusKey}"]`)?.focus();
   }
 
@@ -16382,6 +16775,36 @@
     return mountBoardMember(projection, member, options);
   }
 
+  // The cards inside a group that is folded into one strip.
+  function cardsInFoldedGroup(strip) {
+    return (state.entityFrames?.getFrame?.(strip.dataset.frameId)?.cardIds || [])
+      .map(id => document.getElementById(id)).filter(card => card?.dataset.egdEntityFrameHidden === 'true');
+  }
+
+  // Lays things on top of the pile in the order they lay in it. The cards inside a folded group go with it, so it opens where it lies.
+  function raiseInOrder(things) {
+    const all = things.flatMap(one => (one.classList?.contains('egd-entity-frame') ? [...cardsInFoldedGroup(one), one] : [one]));
+    for (const one of all.sort((a, b) => Number(a.style.zIndex) - Number(b.style.zIndex))) one.style.zIndex = String(raiseCardZ());
+  }
+
+  // The cards of a Board just opened come to the front in their own order. A card put down here meanwhile is of no Board, so nothing would
+  // bring it back from under one: where the Board would hide all of it, it lies on the Board instead. So does a folded group with such a card
+  // inside, and at the first touch: it is one line with a name and a button, and half a line cannot be used. Only the order changes.
+  function raiseBoardViews(views) {
+    const lies = card => ({ ...persistentEntityGeometry(card), width: card.offsetWidth, height: card.offsetHeight });
+    const touches = (a, b) => a.x < b.x + b.width && b.x < a.x + a.width && a.y < b.y + b.height && b.y < a.y + a.height;
+    const buried = (cards, over) => {
+      const rects = over.map(lies);
+      return cards.filter(card => { const at = lies(card); return card.classList?.contains('egd-entity-frame') ? rects.some(rect => touches(at, rect)) : SurfaceState.isBuried(at, rects); });
+    };
+    const loose = Array.from(document.querySelectorAll('.egd-canvas-card:not([data-projection-id], [data-joint-managed], [data-egd-entity-frame-hidden="true"], .egd-side-dock-card, .egd-card-fullscreen), .egd-entity-frame[data-collapsed="true"]'))
+      .filter(one => !one.classList?.contains('egd-entity-frame') || cardsInFoldedGroup(one).some(card => !card.dataset.projectionId));
+    raiseInOrder(views);
+    const lost = buried(loose, views);
+    raiseInOrder(lost);
+    raiseInOrder(buried(views, lost)); // and no small card of the Board is lost under one of those in turn
+  }
+
   function openBoardSnapshot(snapshot, options = {}) {
     if (snapshot?.agenda?.id && !(options.jointAccess && typeof jointDesk !== 'undefined'
       && jointDesk?.permits(snapshot.agenda.id, options.jointAccess))) snapshot = safeLocalBoardSnapshot(snapshot);
@@ -16433,9 +16856,7 @@
       try {
         for (const member of projection.members) (typeof mountBoardMemberOrWidget === 'function' ? mountBoardMemberOrWidget : mountBoardMember)(projection, member);
         if (options.closedOffset && options.focus !== false && !options.preserveSelection) {
-          const views = projection.members.map(member => document.getElementById(member.viewId)).filter(Boolean);
-          views.sort((a, b) => Number(a.style.zIndex) - Number(b.style.zIndex));
-          for (const view of views) view.style.zIndex = String(raiseCardZ());
+          raiseBoardViews(projection.members.map(member => document.getElementById(member.viewId)).filter(Boolean));
         }
         restoreBoardGroups(projection);
         if (typeof restoreBoardEntityFrames === 'function') restoreBoardEntityFrames(projection);
@@ -16544,19 +16965,33 @@
     syncDeskWindowBoardMetadata(entity);
   }
 
+  // Sorts cards, or their ids, for closing them together. One that can refuse is asked before the others are taken away, so a Board or a Desk that
+  // has to stay still has them all: first a file that was written in (its last words may not get written down), then any other that is asked.
+  function whoMayStayFirst(a, b) {
+    const rank = one => { const view = typeof one === 'string' ? document.getElementById(one) : one; return view?._fileView?.hasInput?.() ? 2 : view?._beforeClose || view?._closeOwnedRuntime ? 1 : 0; };
+    return rank(b) - rank(a);
+  }
+
   async function clearCanvasEntitiesForRestore() {
-    for (const card of Array.from(document.querySelectorAll('.egd-canvas-card'))) {
+    const cards = Array.from(document.querySelectorAll('.egd-canvas-card'));
+    if (typeof whoMayStayFirst === 'function') cards.sort(whoMayStayFirst);
+    const keptBy = error => {
+      const detail = ErrorText.extractErrorText(error);
+      boardNotice(detail ? `화면을 유지했습니다: ${detail}` : '화면을 유지했습니다.');
+      return false;
+    };
+    // All of them are asked before any goes: a file writes its last words down, a terminal ends.
+    for (const card of cards) {
       try {
-        if (card._beforeClose && await card._beforeClose() !== true) return false;
+        if (card._mayClose && await card._mayClose() !== true) return false;
         if (card._closeOwnedRuntime && await card._closeOwnedRuntime() !== true) {
           boardNotice('터미널 종료를 확인하지 못해 화면을 유지했습니다. 상태를 확인한 뒤 다시 닫아 주세요.');
           return false;
         }
-      } catch (error) {
-        const detail = ErrorText.extractErrorText(error);
-        boardNotice(detail ? `화면을 유지했습니다: ${detail}` : '화면을 유지했습니다.');
-        return false;
-      }
+      } catch (error) { return keptBy(error); }
+    }
+    for (const card of cards) {
+      try { if (card._beforeClose && await card._beforeClose() !== true) return false; } catch (error) { return keptBy(error); }
       if (typeof state !== 'undefined' && state?.cardFullscreen?.split?.cardId === card.id && typeof exitFocusSplit === 'function') exitFocusSplit({ reframe: true, restoreRect: false });
     if (isCardFullscreen(card)) exitCardFullscreen(card, { restoreRect: false });
       unregisterSourceRefCard(card);
@@ -16636,6 +17071,7 @@
     applyPersistentEntityGeometry(card, cardState.geometry);
     if (typeof surfaceZones !== 'undefined') surfaceZones.annotation?.restoreCardAnnotations(card, cardState.annotations);
     if (cardState.shapes) restoreCardHighlights(card, cardState.shapes);
+    if (typeof agentDesk !== 'undefined') agentDesk?.restore(card, cardState);
     return card;
   }
 
@@ -16817,6 +17253,7 @@
             rememberRestoredId(cardState.id, card);
             applyPersistentEntityGeometry(card, cardState.geometry);
             if (cardState.shapes) restoreCardHighlights(card, cardState.shapes);
+            if (typeof agentDesk !== 'undefined') agentDesk?.restore(card, cardState);
           }
           continue;
         }
@@ -16947,6 +17384,7 @@
         if (options.merge) state.entityFrames?.remapCardIds?.(restoredIds);
         state.canvasConnectors?.remapTargets?.(restoredIds);
       }
+      if (!options.merge && typeof agentDesk !== 'undefined') agentDesk?.recall(snapshot);
       if (typeof restoreDeskStorylines === 'function') {
         try { restoreDeskStorylines(snapshot, restoredIds, options); } catch (error) { console.warn(TAG, 'deskAuthoring.restore', error); }
       }
@@ -17037,7 +17475,7 @@
       // 보관함 is a list category; saving the Board does not take it out.
       ...(store.meta[agendaId]?.archivedAt ? { archivedAt: store.meta[agendaId].archivedAt } : {}),
     };
-    if (!writeAgendaStoreAndSync(store)) return null;
+    if (!writeAgendaStoreAndSync(store)) { boardNotice('보드를 저장하지 못했습니다. 저장 공간을 확인하거나 쓰지 않는 보드를 완전히 삭제한 뒤 다시 저장해 주세요.'); return null; }
     rememberSave(previous);
     void syncBoardToStore(agendaId, snapshot, store.meta[agendaId].title);
     const projection = !Array.isArray(options.memberIds) && state.boards.projections[options.projectionId || state.boards.activeProjectionId];
@@ -17119,6 +17557,7 @@
     const ownedIds = SurfaceState.ownedProjectionMembers(projection, Object.fromEntries(
       projection.members.map(member => [member.viewId, document.getElementById(member.viewId)?.dataset.projectionId])
     ));
+    if (typeof whoMayStayFirst === 'function') ownedIds.sort(whoMayStayFirst);
     const ownedSet = new Set(ownedIds);
     const boardFramesToPrune = [];
     let removedBoardConnectors = 0;
@@ -17134,22 +17573,30 @@
         removedBoardConnectors = 0;
       }
     };
+    const boardStays = why => {
+      flushDeferredBoardConnectors();
+      boardNotice(why);
+      refreshBoardRegion(projection);
+      return false;
+    };
+    const keptBy = error => {
+      const detail = ErrorText.extractErrorText(error);
+      return boardStays(detail ? `보드 구성원을 닫지 못했습니다: ${detail}` : '보드 구성원을 닫지 못했습니다.');
+    };
+    const fileStays = '파일 변경을 기록하지 못해 보드를 유지했습니다. 파일 카드의 상태를 확인한 뒤 다시 닫아 주세요.';
+    // All of them are asked before any goes: a file writes its last words down, a terminal ends.
+    for (const id of ownedIds) {
+      const view = document.getElementById(id);
+      try {
+        if (view?._mayClose && !(await view._mayClose())) return boardStays(fileStays);
+        if (view?._closeOwnedRuntime && !(await view._closeOwnedRuntime())) return boardStays('터미널 종료가 아직 확인되지 않았습니다. 해당 화면을 유지합니다.');
+      } catch (error) { return keptBy(error); }
+    }
     for (const id of ownedIds) {
       const view = document.getElementById(id);
       if (!view) continue;
       try {
-        if (view._beforeClose && !(await view._beforeClose())) {
-          flushDeferredBoardConnectors();
-          boardNotice('파일 변경을 기록하지 못해 보드를 유지했습니다. 파일 카드의 상태를 확인한 뒤 다시 닫아 주세요.');
-          refreshBoardRegion(projection);
-          return false;
-        }
-        if (view._closeOwnedRuntime && !(await view._closeOwnedRuntime())) {
-          flushDeferredBoardConnectors();
-          boardNotice('터미널 종료가 아직 확인되지 않았습니다. 해당 화면을 유지합니다.');
-          refreshBoardRegion(projection);
-          return false;
-        }
+        if (view._beforeClose && !(await view._beforeClose())) return boardStays(fileStays);
         if (typeof state !== 'undefined' && state?.cardFullscreen?.split?.cardId === view.id && typeof exitFocusSplit === 'function') exitFocusSplit({ reframe: true, restoreRect: false });
         if (isCardFullscreen(view)) exitCardFullscreen(view, { restoreRect: false });
         try { if (typeof sideDockInstance !== 'undefined' && sideDockInstance?.isPinned?.(view)) sideDockInstance.removeTab(view, { restoreCard: false }); } catch {}
@@ -17162,13 +17609,7 @@
             ? state.canvasConnectors.removeForTargetDeferred('card', id)
             : state.canvasConnectors?.removeForTarget?.('card', id)) || 0;
         } catch {}
-      } catch (error) {
-        flushDeferredBoardConnectors();
-        const detail = ErrorText.extractErrorText(error);
-        boardNotice(detail ? `보드 구성원을 닫지 못했습니다: ${detail}` : '보드 구성원을 닫지 못했습니다.');
-        refreshBoardRegion(projection);
-        return false;
-      }
+      } catch (error) { return keptBy(error); }
     }
     document.getElementById(projection.id)?._disposeBoardCanvasExport?.();
     document.getElementById(projection.id)?.remove();
@@ -17276,6 +17717,7 @@
       el('div', { class: 'egd-agenda-close-panel' },
         el('div', { class: 'egd-agenda-close-kicker' }, currentViewportAgendaLabel()),
         el('div', { id: 'egd-agenda-close-title', class: 'egd-agenda-close-title' }, '보드를 닫을까요?'),
+        typeof askPicture === 'function' ? askPicture('unsaved', projectionId) : null,
         el('div', { id: 'egd-agenda-close-copy', class: 'egd-agenda-close-copy' },
           el('p', { class: 'egd-agenda-close-line' }, summary.copy),
           el('p', { class: 'egd-agenda-close-line' }, summary.kept)),
@@ -17490,7 +17932,7 @@
     target?.focus?.();
   }
 
-  function showBoardConfirm({ kicker, heading, lines = [], confirmLabel, cancelLabel = '취소', danger = false, onConfirm } = {}) {
+  function showBoardConfirm({ kicker, heading, lines = [], confirmLabel, cancelLabel = '취소', danger = false, onConfirm, boardId = null } = {}) {
     closeBoardConfirm({ restoreFocus: false });
     const cancel = el('button', {
       type: 'button', class: 'egd-agenda-close-btn egd-agenda-close-btn-ghost', data: { action: 'cancel' },
@@ -17515,6 +17957,7 @@
       el('div', { class: 'egd-agenda-close-panel' },
         el('div', { class: 'egd-agenda-close-kicker' }, kicker || '보드'),
         el('div', { id: 'egd-board-confirm-title', class: 'egd-agenda-close-title' }, heading),
+        boardId && typeof askPicture === 'function' ? askPicture('board', boardId) : null,
         el('div', { id: 'egd-board-confirm-copy', class: 'egd-agenda-close-copy' },
           ...lines.map(line => el('p', { class: 'egd-agenda-close-line' }, line))),
         el('div', { class: 'egd-agenda-close-actions' }, cancel, confirm),
@@ -17667,7 +18110,7 @@
     }, { stamp, eligible: store => BoardLifecycle.isBoardTrashed(store.meta[agendaId]) });
     if (options.confirmed === true) return purge();
     showBoardConfirm({
-      kicker: '휴지통', danger: true, onConfirm: purge,
+      kicker: '휴지통', danger: true, onConfirm: purge, boardId: agendaId,
       ...BoardLifecycle.boardPurgePrompt({ title: entry.title, count: entry.count, keepsHistory: boardVersionHistoryReady() }),
     });
     return true;
@@ -17829,7 +18272,7 @@
     });
     const stamp = boardLifecycleStamp(store, agendaId);
     if (options.confirmed === true) return prompt.canDelete ? moveAgendaToTrash(agendaId, stamp) : false;
-    showBoardConfirm({ kicker: '저장한 보드 삭제', ...prompt, onConfirm: prompt.canDelete ? () => moveAgendaToTrash(agendaId, stamp) : null });
+    showBoardConfirm({ kicker: '저장한 보드 삭제', ...prompt, boardId: agendaId, onConfirm: prompt.canDelete ? () => moveAgendaToTrash(agendaId, stamp) : null });
     return true;
   }
 
@@ -18173,7 +18616,7 @@
       const domFolderTitle = card.querySelector?.('.egd-file-card-title')?.textContent?.replace(/\s+/g, ' ').trim();
       return card._fileRecord?.root?.displayPath
         || card._fileRecord?.root?.name
-        || (domFolderTitle && domFolderTitle !== '파일' ? domFolderTitle : '')
+        || (domFolderTitle && domFolderTitle !== '파일' && domFolderTitle !== card._fileRecord?.name ? domFolderTitle : '')
         || card._sourceRef?.path
         || '파일 카드';
     }
@@ -18396,7 +18839,7 @@
       .replace(/^[A-Za-z]:\/Users\/[^/]+(?=\/|$)/, '~');
   }
 
-  function openRailSearchFile(file) {
+  function openRailSearchFile(file, { closeSearch = true } = {}) {
     const targetPath = file?.path;
     if (typeof targetPath !== 'string' || !(/^\//.test(targetPath) || /^[A-Za-z]:[\\/]/.test(targetPath))) return false;
     if (typeof railSearchNsFileFromPath === 'function') {
@@ -18412,6 +18855,7 @@
     const fileLabel = file.name || targetPath.split(/[\\/]/).pop() || targetPath;
     const asked = typeof fileOpenAsked === 'function' ? fileOpenAsked() : undefined;
     const closeSearchOnOpened = () => {
+      if (!closeSearch) return;
       const input = typeof document !== 'undefined' ? document.querySelector?.('.egd-rail-search-input') : null;
       if (input) input.value = '';
       if (state?.railSearch) state.railSearch.query = '';
@@ -18784,6 +19228,7 @@
     for (const row of panel.querySelectorAll('.egd-rail-search-result')) {
       row.classList.toggle('egd-rail-search-result-active', Number(row.dataset.index) === state.railSearch.activeIndex);
     }
+    if (typeof showFoundOnDesk === 'function') showFoundOnDesk(panel);
   }
 
   function dismissTransientDeskPopovers({ except = null, exceptCard = null } = {}) {
@@ -18860,6 +19305,7 @@
     if (panel?._resizeHandler) window.removeEventListener('resize', panel._resizeHandler);
     if (typeof drawerReuseOn === 'function' && drawerReuseOn() && panel) closeRailSearchPanel.cache = panel; // DRAWER-REUSE
     panel?.remove();
+    if (typeof showFoundOnDesk === 'function') showFoundOnDesk(null);
     state.railSearch.open = false;
     state.railSearch.renderedQuery = null;
     state.railSearch.renderedKeys = null;
@@ -19076,6 +19522,7 @@
       },
     }, moreLabel) : null;
     panel.replaceChildren(scopes, el('div', { class: 'egd-rail-search-list' }, ...children), ...(more ? [more] : []));
+    if (typeof boardMinis === 'function') { boardMinis()?.dressFound(panel, results); showFoundOnDesk(panel); }
     if (reuseKey !== undefined) renderRailSearchPanel.keys.set(panel, reuseKey); // DRAWER-REUSE
     if (focusedScope) {
       Array.from(panel.querySelectorAll('.egd-rail-search-scope'))
@@ -19405,6 +19852,7 @@
     if (typeof drawerReuseOn === 'function' && drawerReuseOn() && panel && !panel.dataset.egdSwitcherCalm && !panel.dataset.egdPlaceSwitcher) closeAgendaSwitcher.cache = panel; // DRAWER-REUSE
     panel?.remove();
     state.agenda.switcherOpen = false;
+    state.agenda.switcherQuery = ''; // looked for once: the next open lists every Board (a picked view stays, its note says so)
     document.querySelector('.egd-rail-switcher')?.classList.remove('egd-rail-switcher-open');
     if (typeof ambientChromeSyncSwitcherExpanded === 'function') ambientChromeSyncSwitcherExpanded(false); // EGDESK_AMBIENT_DESK_CHROME (default off)
     if (typeof stateTokenSyncSwitcherExpanded === 'function') stateTokenSyncSwitcherExpanded(false); // EGDESK_STATE_TOKEN_UNIFICATION (default off)
@@ -19500,13 +19948,15 @@
   }
 
   function switchAgenda(agendaId, options = {}) {
-    if (typeof jointDesk !== 'undefined' && jointDesk?.hasBoard(agendaId)) { closeAgendaSwitcher(); return jointDesk.openBoard(agendaId); }
+    // Someone who goes there hears what waits there. A Board opened behind their back says nothing.
+    const sayWaits = opened => { if (opened && options.focus !== false && !options.preserveSelection && typeof sayBoardWaits === 'function') sayBoardWaits(agendaId); return opened; };
+    if (typeof jointDesk !== 'undefined' && jointDesk?.hasBoard(agendaId)) { closeAgendaSwitcher(); return jointDesk.openBoard(agendaId).then(sayWaits); }
     const store = coerceAgendaStore();
     const snapshot = store.agendas?.[agendaId] || null;
     if (BoardLifecycle.isBoardTrashed(store.meta?.[agendaId])) { boardNotice('휴지통에 있는 보드입니다. 보드 목록의 휴지통에서 복구한 뒤 열어 주세요.'); return false; }
     closeAgendaSwitcher();
     const meta = store.meta?.[agendaId];
-    return openBoardSnapshot(snapshot, meta?.closedAt && meta.closedOffset ? { ...options, closedOffset: meta.closedOffset } : options);
+    return sayWaits(openBoardSnapshot(snapshot, meta?.closedAt && meta.closedOffset ? { ...options, closedOffset: meta.closedOffset } : options));
   }
 
   function canSaveLocalBoardView(view) {
@@ -19583,13 +20033,12 @@
     };
     const panel = el('form', { onsubmit: commitScope },
       el('h3', { id: 'egd-board-scope-title' }, '새 보드'), name, error,
-      typeof jointUI === 'function' ? el('button', { type: 'button', data: { testid: 'joint-form' },
-        onclick: () => { close(); jointUI().propose(name.value.trim()); } }, '함께 만들기…') : null,
-      el('p', {}, '체크한 카드의 배치와 다시 열기 참조를 저장합니다. 대화·대화방, 브라우저 로그인, 터미널 세션은 저장하지 않습니다.'),
+      el('p', {}, suggested.size ? '책상에서 선택한 카드가 처음에 체크됩니다. ' : '담을 카드를 체크하세요. ',
+        '체크한 카드의 배치와 다시 열기 참조를 저장합니다. 대화·대화방, 브라우저 로그인, 터미널 세션은 저장하지 않습니다.'),
       suggested.size ? el('button', { type: 'button', data: { testid: 'board-scope-clear' }, onclick: () => { included.clear(); render(); } }, '빈 보드') : null,
       suggested.size ? el('button', { type: 'button',
         onclick: () => { included.clear(); for (const id of suggested) included.add(id); render(); showIncluded(); } }, '선택한 화면') : null,
-      all, count,
+      count, all,
       el('button', { type: 'button', onclick: close }, '취소'),
       el('button', { type: 'submit', data: { testid: 'board-scope-save' } }, '보드 저장'));
     const dialog = el('div', { id: 'egd-board-scope', class: 'egd-edge egd-frosted', role: 'dialog',
@@ -20037,6 +20486,7 @@
       ? { value: editing.value, start: editing.selectionStart, end: editing.selectionEnd } : null;
     const entries = agendaListEntries();
     const counts = agendaFilterCounts();
+    if (!counts.all && !counts.archived) state.agenda.switcherQuery = '';
     const filters = [
       ['all', '전체', counts.all],
       ['recent', '최근', counts.recent],
@@ -20143,8 +20593,9 @@
     if (typeof drawerReuseOn === 'function' && drawerReuseOn() && arguments[1] === 'query' && !panel.dataset.egdSwitcherCalm && !boardRenamingId) {
       const list = panel.querySelector('.egd-agenda-switch-list');
       if (list) {
-        list.replaceChildren(...(rows.length ? rows : [agendaSwitcherEmptyState(counts.all)]));
+        list.replaceChildren(...(rows.length ? rows : [agendaSwitcherEmptyState(counts.all || counts.archived)]));
         if (typeof firstRunCalmSyncEmptyStates === 'function') firstRunCalmSyncEmptyStates(panel);
+        if (typeof boardMinis === 'function') boardMinis()?.dressList(panel, entries);
         return;
       }
     }
@@ -20215,7 +20666,8 @@
           typeof jointUI === 'function' ? el('button',{class:'egd-agenda-switch-action',data:{testid:'joint-hub'},onclick:()=>{closeAgendaSwitcher();jointUI().panel('hub');}},'사람과 공유') : null,
         ),
       ),
-      el('div', { class: 'egd-agenda-switch-search' },
+      ...(typeof buildSwitcherDeskRecord === 'function' ? [buildSwitcherDeskRecord()] : []),
+      ...((counts.all || counts.archived) ? [el('div', { class: 'egd-agenda-switch-search' },
         el('span', { class: 'egd-agenda-switch-search-icon' }, '⌕'),
         el('input', {
           type: 'search',
@@ -20247,7 +20699,7 @@
             }
           },
         }),
-      ),
+      )] : []),
       el('div', { class: 'egd-agenda-switch-filters', data: calm ? { empty: String(filters.every(([, , count]) => !count)) } : null },
         ...filters.map(([id, label, count]) => el('button', {
           class: 'egd-agenda-switch-filter' + (state.agenda.switcherFilter === id ? ' egd-agenda-switch-filter-active' : ''),
@@ -20260,7 +20712,7 @@
         }, `${label} ${count}`)),
       ),
       el('div', { class: 'egd-agenda-switch-list' },
-        ...(rows.length ? rows : [agendaSwitcherEmptyState(counts.all)]),
+        ...(rows.length ? rows : [agendaSwitcherEmptyState(counts.all || counts.archived)]),
       ),
       trashSection,
     );
@@ -20272,6 +20724,7 @@
     }
     if (typeof firstRunCalmSyncEmptyStates === 'function') firstRunCalmSyncEmptyStates(panel); // EGDESK_FIRST_RUN_CALM_ONBOARDING (default off)
     if (typeof boardSwitcherCalmDecoratePanel === 'function') boardSwitcherCalmDecoratePanel(panel); // EGDESK_BOARD_SWITCHER_CALM (default off)
+    if (typeof boardMinis === 'function') { boardMinis()?.dressList(panel, entries); deskTouchLinks?.refresh(); }
   }
 
   function toggleAgendaSwitcher(ev = null) {
@@ -20368,7 +20821,11 @@
     const previous = state.activeEntityId ? document.getElementById(state.activeEntityId) : null;
     if (typeof keepMultiSel === 'function' && keepMultiSel(entity, arguments[1])) return;
     const validEntity = Boolean(entity && entity.isConnected && entity.classList?.add);
+    // Activation also comes from Agents, restoration and close fallback.
+    if (!validEntity || previous !== entity) state.memoSelectedWindow = null;
+    if (validEntity && arguments[1]?.userSelection === true) state.memoSelectedWindow = entity;
     const nextId = validEntity ? entity.id || null : null;
+    if (typeof syncMemoDockHint === 'function') syncMemoDockHint(nextId);
     if ((state.activeEntityId || null) !== nextId) state.canvasSelectionRevision = (state.canvasSelectionRevision || 0) + 1;
     if (previous !== (validEntity ? entity : null)) state.resetWheelSession?.();
     const focused = document.activeElement, kept = state.keptWritingPlace;
@@ -20410,6 +20867,8 @@
     for (const node of document.querySelectorAll('.egd-entity-active, .egd-entity-selected')) {
       node.classList.remove('egd-entity-active', 'egd-entity-selected');
     }
+    state.memoSelectedWindow = null;
+    if (typeof syncMemoDockHint === 'function') syncMemoDockHint(null);
     const previous = state.activeEntityId ? document.getElementById(state.activeEntityId) : null;
     const rawList = Array.isArray(entities)
       ? entities
@@ -20636,6 +21095,51 @@
     const occupied = ((list) => typeof arrangeGapUi !== 'undefined' && arrangeGapUi != null && ArrangeGap ? ArrangeGap.growOccupied(list, arrangeGapWorldNow()) : list)(Array.from(document.querySelectorAll('.egd-canvas-card, .egd-canvas-shape, .egd-board-region'))
       .map(persistentEntityGeometry).concat(options.occupied || []));
     const placed = SurfaceState.placeCanvasView({ size, safe, occupied, anchor, gap: 24 });
+    // Opening a fresh empty File card prefers visible free space at its initial empty box before panning open key cards out of view.
+    if (kind === 'file' && state?._explicitEmptyFileOpen === true && !options.workSurface && !options.size && placed && !placed.inView
+        && typeof SurfaceState?.nearestFreeCanvasSpot === 'function') {
+      const emptyW = Math.min(size.width, 360);
+      const emptyH = Math.min(size.height, 240);
+      const center = anchor || { x: (safe.left + safe.right) / 2, y: (safe.top + safe.bottom) / 2 };
+      const target = { x: Math.round(center.x - emptyW / 2), y: Math.round(center.y - emptyH / 2) };
+      const emptyInside = SurfaceState.nearestFreeCanvasSpot({ width: emptyW, height: emptyH, target, occupied, gap: 24, bounds: safe });
+      if (emptyInside) {
+        const inViewPlacement = { x: Math.round(emptyInside.x), y: Math.round(emptyInside.y), width: size.width, height: size.height, inView: true };
+        return SurfaceState.trimToSafeBottom?.(inViewPlacement, safe) ?? inViewPlacement;
+      }
+      const emptyNear = SurfaceState.nearestFreeCanvasSpot({
+        width: emptyW, height: emptyH, target, occupied, gap: 24,
+        reach: { width: safe.right - safe.left, height: safe.bottom - safe.top },
+      });
+      const fallback = emptyNear
+        ? { x: Math.round(emptyNear.x), y: Math.round(emptyNear.y), width: size.width, height: size.height, inView: false, preserveVisibleCards: true }
+        : { ...placed, preserveVisibleCards: true };
+      return SurfaceState.trimToSafeBottom?.(fallback, safe) ?? fallback;
+    }
+    // Try a smaller map before covering a card that is already being read.
+    if (kind === 'ontology' && options.inViewport === true) {
+      const zoom = state.zoomTarget || state.zoom || 1;
+      const bar = document.documentElement?.getAttribute?.('data-egd-card-chrome-layer') === '1' ? 36 : 0;
+      const left = Math.ceil(safe.left);
+      const top = Math.ceil(safe.top + bar / zoom);
+      const right = Math.floor(safe.right);
+      const bottom = Math.floor(safe.bottom);
+      if (placed.inView && placed.x >= left && placed.y >= top &&
+          placed.x + placed.width <= right && placed.y + placed.height <= bottom) return placed;
+      const width = Math.max(680, Math.min(placed.width, right - left));
+      const height = Math.max(440, Math.min(placed.height, bottom - top));
+      const bounds = { left, top, right, bottom };
+      const center = anchor || { x: (left + right) / 2, y: (top + bottom) / 2 };
+      for (const [w, h] of [[width, height], [680, height], [width, 440], [680, 440]]) {
+        if (w > right - left || h > bottom - top) continue;
+        const target = { x: center.x - w / 2, y: center.y - h / 2 };
+        const fitting = SurfaceState.nearestFreeCanvasSpot({ width: w, height: h, target, bounds, occupied, gap: 24 });
+        if (fitting) return { ...fitting, width: w, height: h, inView: true };
+      }
+      return { ...placed, width, height,
+        x: Math.max(left, Math.min(placed.x, right - width)),
+        y: Math.max(top, Math.min(placed.y, bottom - height)) };
+    }
     // Cycle 12, advisory and OFF by default: an Agent's work surface (a run's file viewer, a result card) is also shown to the placement runtime; the placement
     // returned is unchanged. L1 c13: with the pref "on" the hook returns the code rule's spot instead, marked quiet (no camera move, no activation).
     if (options.workSurface) return state.noteWorkSurfacePlacement?.(kind, placed, options.workSurface) || placed;
@@ -20863,6 +21367,7 @@
   function revealPlacedCanvasCard(card, placement, options = {}) {
     // a quiet placement (an Agent's work surface opened at the placement rule's spot, pref "on") never moves the camera
     if (typeof reopenRestoring === 'function' && reopenRestoring()) return; // EGDESK_REOPEN_CLOSED
+    if (state.agenda?.restoreInProgress || state.surface?.restoring) return; // asked now: the restore can be over before the timer below runs, and the saved view must stay
     if (!card || !placement || placement.inView || placement.quiet) return;
     const camera = { x: state.panTarget.x, y: state.panTarget.y, zoom: state.zoomTarget };
     const spawnBack = typeof spawnBackWant === 'function' ? spawnBackWant() : false; // EGDESK_SPAWN_BACK (default off): a person-made spawn
@@ -20878,6 +21383,42 @@
       if (typeof canvasCardInSight === 'function' && canvasCardInSight(card)) return; // already whole on screen
       const safe = safeViewportRect();
       const view = { pan: state.panTarget, zoom: state.zoomTarget };
+      if (placement.preserveVisibleCards === true && typeof document?.querySelectorAll === 'function') {
+        const nextPan = SurfaceState.revealRectPan(rect, safe, view);
+        if (!nextPan) return;
+        const sLeft = Number.isFinite(safe?.left) ? safe.left : 0;
+        const sTop = Number.isFinite(safe?.top) ? safe.top : 0;
+        const sRight = Number.isFinite(safe?.right) ? safe.right : (sLeft + (Number(safe?.width) || 0));
+        const sBottom = Number.isFinite(safe?.bottom) ? safe.bottom : (sTop + (Number(safe?.height) || 0));
+        const zoom = Number.isFinite(view.zoom) && view.zoom > 0 ? view.zoom : 1;
+        const others = Array.from(document.querySelectorAll('.egd-canvas-card')).filter(node =>
+          node && node !== card && node.isConnected !== false && !node.hidden
+          && node.dataset?.sideDockPinned !== 'true' && !node.classList?.contains?.('egd-side-dock-card'));
+        let minDx = -Infinity, maxDx = Infinity, minDy = -Infinity, maxDy = Infinity;
+        for (const other of others) {
+          const oRect = persistentEntityGeometry(other);
+          if (!oRect || !(oRect.width > 0 && oRect.height > 0)) continue;
+          const oLeft = oRect.x * zoom + view.pan.x;
+          const oTop = oRect.y * zoom + view.pan.y;
+          const oRight = oLeft + oRect.width * zoom;
+          const oBottom = oTop + oRect.height * zoom;
+          const isKey = other.classList?.contains?.('egd-ontology-card') === true;
+          const whollyVisible = oLeft >= sLeft - 2 && oRight <= sRight + 2 && oTop >= sTop - 2 && oBottom <= sBottom + 2;
+          const partlyVisibleKey = isKey && oLeft < sRight && oRight > sLeft && oTop < sBottom && oBottom > sTop;
+          if (!whollyVisible && !partlyVisibleKey) continue;
+          if (oRight <= sRight + 2) maxDx = Math.min(maxDx, sRight - oRight);
+          if (oLeft >= sLeft - 2) minDx = Math.max(minDx, sLeft - oLeft);
+          if (oBottom <= sBottom + 2) maxDy = Math.min(maxDy, sBottom - oBottom);
+          if (oTop >= sTop - 2) minDy = Math.max(minDy, sTop - oTop);
+        }
+        const clampDelta = (raw, lo, hi) => (lo > hi ? 0 : Math.max(lo, Math.min(hi, raw)));
+        const dx = clampDelta(nextPan.x - view.pan.x, minDx, maxDx);
+        const dy = clampDelta(nextPan.y - view.pan.y, minDy, maxDy);
+        if (Math.abs(dx) < 0.5 && Math.abs(dy) < 0.5) return;
+        state.rememberCanvasReturnView?.();
+        state.setCanvasPanTarget?.({ x: view.pan.x + dx, y: view.pan.y + dy });
+        return;
+      }
       // The Desk is about to slide away from what the person was looking at: the back button beside the zoom returns there. It stays off if nothing moved.
       state.rememberCanvasReturnView?.();
       // c35 (UX-7): a View opened FROM a card (the login button's terminal from the Settings card) keeps that requester in view: both are framed when they fit, otherwise the camera stays
@@ -21022,7 +21563,7 @@
     const title = `${reference.localSource?.label || contextCandidateLabel(card) || '자료'} 위치로 화면 이동`;
     return el('button', {
       type: 'button', class: 'egd-codex-work-screen', title, 'aria-label': `${ChatCanvasLinks.WORK_SCREEN_LABEL} · ${title}`,
-      data: { testid: 'chat-source-work-screen', cardId: viewId },
+      data: { testid: 'chat-source-work-screen', cardId: viewId, egdLeads: `card:${viewId}` },
       onclick: (ev) => {
         ev.stopPropagation();
         const liveCard = document.getElementById(viewId);
@@ -21096,7 +21637,7 @@
     if (!view) return null;
     return el('button', {
       type: 'button', class: 'egd-codex-work-screen', title: view.title, 'aria-label': view.ariaLabel,
-      data: { testid, runId: run.runId, cardId: view.cardId, focusKey: `work-screen:${testid}:${JSON.stringify([run.clientThreadId, run.runId])}` },
+      data: { testid, runId: run.runId, cardId: view.cardId, egdLeads: `card:${view.cardId}`, focusKey: `work-screen:${testid}:${JSON.stringify([run.clientThreadId, run.runId])}` },
       onclick: (ev) => { ev.stopPropagation(); goToRunWorkScreen(view.cardId); },
     }, deskIcon('browser'), el('span', {}, view.label));
   }
@@ -21293,7 +21834,7 @@
   }
 
   // The top bar names the Board on screen. Saved titles keep using
-  // currentViewportAgendaLabel, which never carries the '· +N' suffix.
+  // currentViewportAgendaLabel.
   function viewportBoardResolution() {
     const regions = [];
     for (const projection of Object.values(state.boards.projections)) {
@@ -21322,7 +21863,7 @@
     const path = state.codex?.boardDrawUi === true ? boardDrawPathLabel(projection) : null;
     const shown = path?.text || projection.title;
     return {
-      text: resolution.extraCount > 0 ? `${shown} · +${resolution.extraCount}` : shown,
+      text: shown, // the others in view stand on the Desk under their own names
       title: names.length > 1 ? `화면의 보드: ${names.join(', ')}` : (path?.full || projection.title),
     };
   }
@@ -21350,28 +21891,65 @@
     }, wait);
   }
 
-  // 기록 상태: beside the top-bar name, the clock time of the last real write of
-  // this Desk to this PC, or a failure with [다시 기록]. Nothing shows before a write.
   const RecordStatus = ChromeUtils.importESModule('chrome://userchrome/content/EGDeskRecordStatus.sys.mjs');
   let deskRecordStatus = RecordStatus.RECORD_STATUS_INITIAL;
-  function noteDeskRecord(saved) {
-    deskRecordStatus = RecordStatus.nextRecordStatus(deskRecordStatus, { saved, at: Date.now() });
+  function noteDeskRecord(saved, { copy = false } = {}) {
+    deskRecordStatus = RecordStatus.nextRecordStatus(deskRecordStatus, { saved, copy, at: Date.now() });
     syncDeskRecordStatus();
+    syncRailDeskRecord();
+    return deskRecordStatus;
   }
 
-  function syncDeskRecordStatus() {
-    const status = document.querySelector('.egd-rail-record-status');
+  // The bar is quiet about a save that worked. One that failed stays there, with the way to try again, until the Desk is saved.
+  const DESK_NOT_SAVED = '책상을 저장하지 못했습니다. 저장 공간을 확인하거나 쓰지 않는 카드를 닫은 뒤 다시 저장해 주세요.';
+  function buildRailDeskRecord() {
+    return el('span', { class: 'egd-rail-record-status', hidden: true, data: { state: 'failed', testid: 'desk-save-failed' } },
+      el('span', { class: 'egd-rail-record-text', role: 'alert' }),
+      el('button', { type: 'button', class: 'egd-rail-record-retry', onclick: (ev) => {
+        ev.stopPropagation();
+        if (!persistDeskSession({ reason: 'explicit' }) && deskRecordStatus.failed) boardNotice(DESK_NOT_SAVED);
+      } }, '다시 저장'),
+    );
+  }
+
+  function syncRailDeskRecord() {
+    const rail = document.querySelector?.('.egd-rail-record-status'), { failed } = deskRecordStatus;
+    if (!rail || (rail.hidden && !failed)) return;
+    const said = RecordStatus.recordStatusView(deskRecordStatus), [words, again] = rail.children, text = failed ? said.text : '';
+    if (!failed && document.activeElement === again) rail.previousElementSibling?.focus({ preventScroll: true });
+    rail.hidden = !failed;
+    rail.title = failed ? said.title : '';
+    if (words.textContent !== text) words.textContent = text; // a screen reader says it once
+  }
+
+  function buildSwitcherDeskRecord() {
+    const status = el('div', { class: 'egd-switcher-desk-record', data: { testid: 'desk-autosave-status' } },
+      el('span', { class: 'egd-switcher-desk-label' }, '지금 책상'),
+      el('span', { class: 'egd-switcher-desk-record-text' }),
+      el('button', { type: 'button', class: 'egd-agenda-switch-action egd-switcher-desk-retry', hidden: true,
+        onclick: () => persistDeskSession({ reason: 'explicit' }),
+      }, '다시 저장'),
+    );
+    syncDeskRecordStatus(status);
+    return status;
+  }
+
+  function syncDeskRecordStatus(status = document.querySelector?.('.egd-switcher-desk-record')) {
     if (!status) return;
-    const view = RecordStatus.recordStatusView(deskRecordStatus);
-    const text = status.querySelector('.egd-rail-record-text');
-    if (text.textContent !== view.text) text.textContent = view.text;
-    if (status.title !== view.title) status.title = view.title;
+    const view = RecordStatus.recordStatusView(deskRecordStatus, { pending: Boolean(deskSaveTimer) });
+    const text = status.querySelector('.egd-switcher-desk-record-text');
+    const retry = status.querySelector('.egd-switcher-desk-retry');
+    if (!view.retry && document.activeElement === retry) {
+      const panel = document.getElementById('egd-agenda-switcher');
+      (panel?.querySelector('.egd-agenda-switch-search-input')
+        || panel?.querySelector('.egd-agenda-switch-empty-actions button, .egd-place-switch-head button'))?.focus({ preventScroll: true });
+    }
     status.dataset.state = view.state;
-    status.hidden = view.hidden;
-    status.querySelector('.egd-rail-record-retry').hidden = !view.retry;
-    // Only a failure is announced; the quiet time must not interrupt a screen reader every minute.
-    if (view.state === 'failed') status.setAttribute('role', 'alert');
-    else status.removeAttribute('role');
+    status.title = view.title;
+    if (view.state === 'failed') text.setAttribute('role', 'alert');
+    else text.removeAttribute('role');
+    if (text.textContent !== view.text) text.textContent = view.text;
+    retry.hidden = !view.retry;
   }
 
   function cardLabelForViewportRail(card) {
@@ -21379,7 +21957,7 @@
     if (card.classList.contains('egd-terminal-card')) return '터미널';
     if (card.classList.contains('egd-settings-card')) return '설정';
     if (card.classList.contains('egd-ontology-card')) return '기억 지도';
-    if (card.classList.contains('egd-file-card')) return card._fileRecord?.root?.name || '파일';
+    if (card.classList.contains('egd-file-card')) return card._fileRecord?.name || card._fileRecord?.root?.name || '파일';
     if (card.classList.contains('egd-widget-card')) {
       return card._widgetRecord?.title || card.querySelector?.('.egd-widget-card-title')?.textContent?.trim() || '위젯';
     }
@@ -22230,15 +22808,17 @@
   function renderAttentionNotice() {
     const notice = SurfaceAttention.attentionNotice(attentionModel);
     let node = document.getElementById('egd-attention-notice');
-    if (!notice) { node?.remove(); return; }
+    // What was pointed at is gone, or leads elsewhere now: what it showed on the Desk goes with it.
+    const linksAgain = () => { if (typeof deskTouchLinks !== 'undefined') deskTouchLinks?.refresh(); };
+    if (!notice) { node?.remove(); linksAgain(); return; }
     if (!node) {
       node = document.createElement('div');
       node.id = 'egd-attention-notice';
       node.setAttribute('role', 'status');
       node.setAttribute('aria-live', 'polite');
       node.tabIndex = 0;
-      node.addEventListener('click', () => openAttentionNotice());
-      node.addEventListener('keydown', ev => { if (ev.isComposing || ev.keyCode === 229) return; if (ev.key === 'Enter') { ev.preventDefault(); openAttentionNotice(); } });
+      node.addEventListener('click', () => pressAttentionNotice());
+      node.addEventListener('keydown', ev => { if (ev.isComposing || ev.keyCode === 229) return; if (ev.key === 'Enter') { ev.preventDefault(); pressAttentionNotice(); } });
       document.documentElement.appendChild(node);
     }
     // With the list of Agents, what a press does stands on it as a button (EGDESK_AGENT_CHAT_LIST). It stays in its place while the words beside it change.
@@ -22255,12 +22835,65 @@
     node.setAttribute('aria-label', notice.label);
     node.style.top = `${SurfaceAttention.attentionNoticeTop(document.getElementById('egd-desk-rail')?.getBoundingClientRect())}px`;
     node.dataset.count = String(notice.count);
+    const next = typeof talkLeads === 'function' ? SurfaceAttention.nextAttention(attentionModel) : null;
+    const step = next && typeof stepsWaiting === 'function' ? stepsWaiting().find(one => one.runId === next.runId) : null;
+    const leads = step ? `board:${step.boardId}` : next ? talkLeads(next.roomId) : '';
+    if (leads) node.dataset.egdLeads = leads; else delete node.dataset.egdLeads; // pointed at, it shows where this is asked
+    linksAgain();
     if (typeof positionAttentionNoticeClearOfChrome === 'function') positionAttentionNoticeClearOfChrome(node);
   }
   function dismissAttentionNotice() {
     attentionModel = SurfaceAttention.dismissAttention();
     renderAttentionNotice();
     return true;
+  }
+  // Opens the conversation a run waits in, at what it asks: over what is looked at large, where it lies on the Desk, or in the Chat. false: there is no such conversation any more.
+  // A planned step asks in the list of steps, which every conversation has over its writing line: the list opens there, unless its folded line already holds the one question.
+  function showAsked(roomId, runId) {
+    const codex = state.codex;
+    if (!getCodexThreadById(codex, roomId)) return false;
+    const step = stepsWaiting().find(one => one.runId === runId);
+    codex.revealMessage = step ? null : { threadId: roomId, runId, asks: true };
+    if (step && !codex.taskBoardOpen) codex.taskBoardOpen = !chatTaskLine(ChatState.taskBoardView(codex.taskBoard));
+    if (step && codex.taskBoardOpen) TaskSlips?.openAtStep(step);
+    if (state.peekChatForAttention?.()) state.codexBridge?.selectThread?.(roomId, { openConversation: true });
+    else openCodexThreadFromRailSearch(roomId);
+    return true;
+  }
+  // The notice names one question, so a press goes to that one, whichever conversation was open last. What else waits keeps its line.
+  function pressAttentionNotice() {
+    const next = SurfaceAttention.nextAttention(attentionModel), step = next?.runId.startsWith('step:');
+    if (!next?.asks || !step && typeof agentListOn === 'function' && agentListOn() || !showAsked(next.roomId, next.runId)) { openAttentionNotice(); return; }
+    attentionModel = next.rest;
+    renderAttentionNotice();
+  }
+  // Someone went to a Board: what its talks and the steps planned on it ask is said on the notice, and a press there answers it. A question that is in sight already says itself.
+  function sayBoardWaits(boardId) {
+    const inSight = runId => [...document.querySelectorAll('.egd-codex-approval-ask, .egd-codex-user-input, .egd-task-row, .egd-task-board[data-run-id]')].some(ask => {
+      const box = (ask._egdSlip ? stepRunId(ask._egdSlip) : ask.dataset.runId) === runId ? ask.getBoundingClientRect() : null;
+      return !!box?.width && ask.contains(document.elementFromPoint(box.left + box.width / 2, box.top + Math.min(box.height, 40) / 2));
+    });
+    for (const step of typeof stepsWaiting === 'function' ? stepsWaiting() : []) {
+      if (step.boardId !== boardId || inSight(step.runId)) continue;
+      attentionModel = SurfaceAttention.noteChatEvent(attentionModel, { event: step.approval ? 'approval.required' : 'userInput.required', runId: step.runId }, step);
+    }
+    for (const { run, waits } of talksAtWork().filter(talk => talk.waits && talk.boardId === boardId && !inSight(talk.run.runId))) {
+      attentionModel = SurfaceAttention.noteChatEvent(attentionModel, { event: waits === 'question' ? 'userInput.required' : 'approval.required', runId: run.runId },
+        { agentName: attentionAgentNameFor(run), roomId: run.localThreadId, asked: attentionAskedBy(run) });
+    }
+    renderAttentionNotice();
+  }
+  // A step that was answered, wherever that was, waits no more: what the notice says of it goes.
+  function dropAnsweredSteps() {
+    if (state.codex?.connected === false) return;
+    const said = attentionModel.items.filter(item => item.runId.startsWith('step:')), waiting = said.length ? stepsWaiting() : [];
+    const gone = said.filter(item => !waiting.some(step => step.runId === item.runId));
+    for (const { runId } of gone) attentionModel = SurfaceAttention.noteChatEvent(attentionModel, { event: 'userInput.resolved', runId });
+    if (gone.length) renderAttentionNotice();
+  }
+  // What a run asks, for the notice: masked like all words that are shown away from where they were said.
+  function attentionAskedBy(run) {
+    return run && typeof codexRunAsked === 'function' ? sanitizeInspectText(stripMarkdown(codexRunAsked(run))) : '';
   }
   function openAttentionNotice() {
     // With the list of Agents it goes to the talk it speaks of, and there to the question that waits. What else waits keeps its line. Off: the Chat as it was left.
@@ -22290,7 +22923,7 @@
     if (typeof agentProjectsOne !== 'undefined' && agentProjectsOne?.waiting()) void agentProjectsOne.settle(); // EGDESK_AGENT_PROJECTS: '끝내고 거두기' waits for this
     const onsiteOn = typeof agentOnsitePresenceOn === 'function' && agentOnsitePresenceOn(); // EGDESK_AGENT_ONSITE_PRESENCE (default off)
     const next = SurfaceAttention.noteChatEvent(attentionModel, event, {
-      chatVisible: chatVisibleForAttention(run), agentName: attentionAgentNameFor(run), roomId: run?.localThreadId || null,
+      chatVisible: chatVisibleForAttention(run), agentName: attentionAgentNameFor(run), roomId: run?.localThreadId || null, asked: attentionAskedBy(run),
       ...(run?.heldAsk?.state === 'waiting' ? { heldAsk: true } : {}),
       ...(onsiteOn ? { onsitePresence: true } : {}) }); // EGDESK_AGENT_ONSITE_PRESENCE (default off)
     if (typeof agentOnsiteChatEvent === 'function') agentOnsiteChatEvent(event, run); // EGDESK_AGENT_ONSITE_PRESENCE (default off)
@@ -22705,7 +23338,7 @@
         ev.stopPropagation();
         goToMinimapTarget({ kind: 'board', id: board.id });
       },
-    }, board.showLabel ? board.title : ''));
+    }, board.showLabel || (typeof pictureLookOn === 'function' && pictureLookOn()) ? board.title : ''));
   }
 
   function briefingMinimapModel(model) {
@@ -22937,7 +23570,7 @@
         if (labelBtn) {
           const label = `${board.title} 보드로 이동`;
           const compactStr = String(!board.showLabel);
-          const nextText = board.showLabel ? board.title : '';
+          const nextText = board.showLabel || (typeof pictureLookOn === 'function' && pictureLookOn()) ? board.title : ''; // in the look the name comes with the hand, also where it has no room
           if (labelBtn.title !== label) {
             labelBtn.title = label;
             labelBtn.setAttribute('aria-label', label);
@@ -23010,6 +23643,9 @@
         (replacement || panel.querySelector('.egd-minimap-search'))?.focus({ preventScroll: true });
       }
     }
+    // Each marker is the sheet it stands for; while the view glides the ones it has stay.
+    if (typeof boardMinis === 'function' && !(canReuseNodes && state._minimapGlideCache)) boardMinis()?.dressMap(map, model.entities.map(item => item.entity), model.mapWidth);
+    if (!canReuseNodes && typeof deskTouchLinks !== 'undefined') deskTouchLinks?.refresh();
     // Boards first, then Views from the top of the stack down: the order the
     // '이 위치의 N개' list reads in.
     const views = model.entities
@@ -23484,7 +24120,9 @@
       const local = { x: ev.clientX - mapRect.left, y: ev.clientY - mapRect.top };
       const targets = SurfaceState.minimapTargetsAt(local, map._egdeskMinimapTargets || []);
       const press = { startX: ev.clientX, startY: ev.clientY, local, targets, moved: false };
-      if (ev.target?.classList?.contains('egd-minimap-viewport')) {
+      // In the look the frame lets the hand through to what lies in it, so where the press falls says whether the frame was taken.
+      const inFrame = typeof pictureLookOn === 'function' && pictureLookOn() && point.x >= viewport.left && point.x <= viewport.left + viewport.width && point.y >= viewport.top && point.y <= viewport.top + viewport.height;
+      if (inFrame || ev.target?.classList?.contains('egd-minimap-viewport')) {
         drag = { ...press, mode: 'box', offsetX: point.x - viewport.left, offsetY: point.y - viewport.top };
       } else if (targets.length) {
         drag = { ...press, mode: 'center' };
@@ -23861,6 +24499,7 @@
     let activeMemoryOverride = null;
     let activeMemoryPressureApplied = false;
     const put = ResourceReadout.createWriteGate();
+    const cpuLasts = ResourceReadout.createLoadWatch?.();
     const makeCell = (cell) => el('span', { class: `egd-resource-cell egd-resource-cell-${cell.kind}` }, cell.text);
     const overview = el('dl', { class: 'egd-resource-overview', 'aria-label': '전체 자원 한눈에 보기' });
     const metricReady = (metric) => metric?.status === 'ok';
@@ -24071,7 +24710,9 @@
         const label = spec.id === 'memory'
           ? (activeMemoryOverride ? '메모리 사용 (활성)' : '메모리 사용(캐시 포함)')
           : spec.label;
-        put(`${spec.id}:aria`, `${label} ${value}, 상세 보기`, (text) => button.setAttribute('aria-label', text));
+        const word = ResourceReadout.alertWord?.(spec.id, alertReasons) || '';
+        put(`${spec.id}:aria`, `${word && `${word}, `}${label} ${value}, 상세 보기`, (text) => button.setAttribute('aria-label', text));
+        if (alertReasons) put(`${spec.id}:word`, word, (text) => button.setAttribute('data-egd-resource-word', text));
         put(`${spec.id}:title`, `${label} · ${value}`, (text) => { button.title = text; });
         if (!quietActive || opened) ResourceReadout.syncValue(overviewValues.get(spec.id), overviewModel(spec), makeCell); // EGDESK_IDLE_QUIET_POLLING (default on)
         const ring = rings.get(spec.id);
@@ -24185,6 +24826,7 @@
         if (!response.ok) throw new Error(`resource status ${response.status}`);
         const payload = await response.json();
         snapshot = payload?.version === 1 && payload.scope === 'host' ? payload : null;
+        if (cpuLasts && metricReady(snapshot?.cpu)) snapshot.cpu.lasting = cpuLasts(snapshot.cpu.percent, startedAt);
         if (quietActive) { lastFetchDetail = fetchDetail; lastFetchAt = startedAt; } // EGDESK_IDLE_QUIET_POLLING (default on)
       } catch {
         // An intentional visibility abort is a pause, not a collector error.
@@ -24294,7 +24936,7 @@
   // ============ Top: Viewport Agenda Rail ============
   function buildDeskRail() {
     const rail = el('div', { id: 'egd-desk-rail', class: 'egd-edge egd-frosted' });
-    const RAIL_DBLCLICK_EXCLUDE = 'button, input, textarea, a, select, #egd-window-controls, .egd-rail-search, #egd-resource-detail, .egd-resource-gadget, .egd-vpc-host-pill, .egd-rail-record-status, .egd-rail-presentation, [role="dialog"], [role="menu"]';
+    const RAIL_DBLCLICK_EXCLUDE = 'button, input, textarea, a, select, #egd-window-controls, .egd-rail-search, #egd-resource-detail, .egd-resource-gadget, .egd-vpc-host-pill, .egd-rail-presentation, [role="dialog"], [role="menu"]';
     rail.addEventListener('dblclick', (ev) => {
       if (ev.button) return;
       const t = ev.target?.closest ? ev.target : ev.target?.parentElement;
@@ -24315,17 +24957,7 @@
         el('span', { class: 'egd-rail-dirty-badge', hidden: !state.agenda.dirty }, '저장 안 됨'),
         el('span', { class: 'egd-rail-chevron' }, deskIcon('chevron')),
       ),
-      el('span', { class: 'egd-rail-record-status', hidden: true, data: { state: 'none' } },
-        el('span', { class: 'egd-rail-record-text' }),
-        el('button', {
-          type: 'button', class: 'egd-rail-record-retry', hidden: true, title: '이 컴퓨터에 다시 기록', 'aria-label': '이 컴퓨터에 다시 기록',
-          onclick: (ev) => {
-            ev.stopPropagation();
-            if (!persistDeskSession({ reason: 'explicit' })) boardNotice(deskRecordStatus.failed
-              ? '이 컴퓨터에 기록하지 못했습니다. 잠시 후 다시 시도해 주세요.' : null);
-          },
-        }, '다시 기록'),
-      ),
+      buildRailDeskRecord(),
     );
 
     const searchInput = el('input', {
@@ -24449,14 +25081,20 @@
     rail.appendChild(right);
     if (typeof syncBoardOpenIcon === 'function' && state.codex?.boardOpenIconUi === true) syncBoardOpenIcon(right.querySelector('.egd-rail-restore-btn'), true); // EGDESK_BOARD_OPEN_ICON
     queueMicrotask(syncViewportAgendaRail);
-    queueMicrotask(syncDeskRecordStatus);
     return rail;
   }
 
   function openFileFromUserAction() {
     const existing = document.querySelector('.egd-file-card');
     if (typeof reopenOpening === 'function') reopenOpening();
-    const card = spawnFileCard();
+    let card;
+    if (!existing && state && typeof state === 'object') {
+      state._explicitEmptyFileOpen = true;
+      try { card = spawnFileCard(); }
+      finally { delete state._explicitEmptyFileOpen; }
+    } else {
+      card = spawnFileCard();
+    }
     if (!card || card === existing) return card;
     // Only this explicit open may advance the camera after a new File is ready.
     // A later human camera/selection change wins; restoration never enters here.
@@ -24519,7 +25157,7 @@
 
   // ============ Bottom: Dock ============
   // Eight buttons stay on the Dock (approved desktop style). The other windows,
-  // the drawing tools and the marks toggle open from [새 카드].
+  // the drawing tools and the marks toggle open from [다른 카드와 도구].
   const DOCK_LEFT = DockLayout.DOCK_OPEN_ITEMS;
   const DOCK_CENTER = DockLayout.DOCK_TOOL_ITEMS;
   const DOCK_RIGHT = DockLayout.DOCK_CLOSE_ITEMS;
@@ -24581,6 +25219,7 @@
   // current selection and whether marks are hidden.
   function syncDockState(dock = document.getElementById('egd-dock')) {
     if (!dock) return;
+    if (typeof syncMemoDockHint === 'function') syncMemoDockHint(state.activeEntityId, dock.querySelector('button[data-id="memo"]'));
     const menu = document.getElementById('egd-dock-menu');
     // The design bar already shows the highlighter as pressed.
     const current = state.activeTool === 'highlight' ? null : DockLayout.dockCurrentDrawTool(state.activeTool);
@@ -24684,7 +25323,7 @@
           role,
           // The chosen tool is also said as a pressed state, not only by its tint.
           'aria-pressed': kind === 'center' ? String(state.activeTool === item.id) : null,
-          onclick: () => {
+          onclick: (ev) => {
             if (kind === 'center') {
               setDockTool(item.id);
             } else if (kind === 'menu') {
@@ -24708,7 +25347,7 @@
               } else if (item.id === 'ide') {
                 openIdeFromUserAction();
               } else if (item.id === 'memo') {
-                spawnMemoFromDock();
+                spawnMemoFromDock(ev.currentTarget);
               } else if (item.id === 'ontology') {
                 spawnOntologyMapCard();
                 if (typeof progressiveDisclosureOnSignal === 'function') progressiveDisclosureOnSignal('ontology_opened'); // EGDESK_PROGRESSIVE_DISCLOSURE (default off)
@@ -24724,12 +25363,13 @@
                 if (typeof talkPlaceOn === 'function' && talkPlaceOn()) { openTalkPlace(); return; }
                 // Where the list shows Agents, a Chat opened on a room with nothing in it opens on them: there is somebody to choose first.
                 const toAgents = typeof agentListOn === 'function' && agentListOn() && !writtenChatCard() && agentRoomEmpty(getActiveCodexThread(state.codex) || {});
+                const toWaiting = !toAgents && typeof otherRoomWaiting === 'function' && otherRoomWaiting();
                 state.codex.hudView = 'conversation';
                 const chatCard = spawnCodexChatCard();
                 // A folded one is opened first: a composer out of sight takes no key.
                 if (chatCard?.classList?.contains?.('egd-card-collapsed')) chatCard._deskWindowShell?.setCollapsed?.(false);
                 state.codexBridge?.selectThread(state.codex.activeThreadId, { openConversation: true });
-                if (typeof toAgents !== 'undefined' && toAgents) state.codexBridge?.setHudView?.('list');
+                if ((typeof toAgents !== 'undefined' && toAgents) || (typeof toWaiting !== 'undefined' && toWaiting)) state.codexBridge?.setHudView?.('list');
                 // The human Dock intent is already to open Chat. If the
                 // settled camera would show only its semantic proxy, use the
                 // proxy's existing focus-to-readable path without another click.
@@ -24742,7 +25382,12 @@
             }
           },
         }, el('span', { class: 'egd-dock-icon' }, deskIcon(item.icon)));
-        if (item.id === 'memo') btn.title = '메모. 빈 책상을 두 번 눌러도 그 자리에 놓입니다';
+        if (item.id === 'memo') {
+          const refresh = () => syncMemoDockHint(state.activeEntityId, btn);
+          refresh();
+          btn.addEventListener('mouseenter', refresh);
+          btn.addEventListener('focus', refresh);
+        }
         return btn;
     };
 
@@ -24853,7 +25498,7 @@
       document.documentElement.appendChild(menu);
       syncDockState(dock);
       if (typeof ambientChromeSyncDockMenu === 'function') ambientChromeSyncDockMenu(); // EGDESK_AMBIENT_DESK_CHROME (default off)
-      // Sits above the Dock, centred on [새 카드], kept inside the window.
+      // Sits above the Dock, centred on [다른 카드와 도구], kept inside the window.
       const anchorRect = anchor.getBoundingClientRect(), dockRect = dock.getBoundingClientRect();
       const width = menu.offsetWidth;
       const left = Math.max(8, Math.min(window.innerWidth - width - 8, anchorRect.left + anchorRect.width / 2 - width / 2));
@@ -25109,11 +25754,11 @@
       label: '메모',
       title: '책상 위에 메모 카드 열기',
       testid: 'design-tool-memo',
-      onclick: () => {
+      onclick: (ev) => {
         closeWidgetMenu();
         state.canvasConnectors?.setConnectMode?.(false);
         if (typeof reopenOpening === 'function') reopenOpening();
-        if (typeof spawnMemoFromDock === 'function') spawnMemoFromDock();
+        if (typeof spawnMemoFromDock === 'function') spawnMemoFromDock(ev.currentTarget);
         else spawnMemoCard({ focus: true });
       },
     });
@@ -25774,6 +26419,155 @@
     }
   }
 
+  // What the rail, the Board list and the task list show as a picture; all of it rests while the virtual look is off.
+  let boardMinisMade = null, deskTouchLinks = null, boardsAtWork = new Map(), boardsAtWorkShown = '[]';
+  function pictureLookOn() {
+    return typeof designVirtualWatch !== 'undefined' && designVirtualWatch?.isOn?.() === true;
+  }
+  function boardMinis() {
+    if (boardMinisMade || !BoardMini) return boardMinisMade;
+    boardMinisMade = BoardMini.createBoardMinis({
+      document, on: pictureLookOn, geometryOf: persistentEntityGeometry, kindOf: cardKindForPersistence,
+      projections: () => state.boards.projections,
+      saved: () => (perfBoardScaleOn() ? perfBoardScaleWithReadOnly(() => coerceAgendaStore()) : coerceAgendaStore()),
+      // The page picture the far view already keeps: sign-in, bank and private pages never have one.
+      pictureOf: card => {
+        const kept = zoomLandmarksThumbCache()?.get(card.id, String(card._browserState?.uri || card._sourceRef?.uri || ''));
+        return kept?.dataUrl ? { src: kept.dataUrl, stamp: kept.capturedAt } : null;
+      },
+      nowAt: boardId => boardsAtWork.get(boardId),
+      // The last words of a conversation, as its card shows them, and the Board it is tied to.
+      roomOf: from => {
+        const at = typeof from === 'string' ? { id: from, view: 'conversation' } : chatCardRoom(from), thread = at.view === 'conversation' ? getCodexThreadById(state.codex, at.id) : null;
+        return thread && { boardId: BoardAgents.threadBoardId(thread), talk: (thread.messages || []).slice(-5).map(message => ({ mine: message?.role === 'user', text: message?.content })) };
+      },
+    });
+    designVirtualWatch?.onChange?.(() => { syncBoardsAtWork(); boardRailSignatureShown = null; scheduleBoardRailSync(); sidePlaceMade?.dress(); });
+    return boardMinisMade;
+  }
+  // The talks at work now, the Board each is bound to and, of one that waits for the person, what for: 'question' or 'approval'.
+  function talksAtWork() {
+    const codex = state.codex, talks = [];
+    for (const run of Object.values(codex.chatProtocol?.runs || {})) {
+      const thread = run.localHistory !== true && ChatState.isRunBusy(run) ? getCodexThreadById(codex, run.localThreadId) : null;
+      const engine = thread && !ChatState.nativeBindingHeld(thread) ? ChatState.chatThreadReadiness(thread, codex) : null;
+      const now = engine && ChatState.agentWorkingView(run, { connected: engine.engineId !== 'codex' ? engine.ready : codex.connected });
+      if (now) talks.push({ run, boardId: BoardAgents.threadBoardId(thread), waits: ['question', 'approval'].includes(now.state) && now.state });
+    }
+    return talks;
+  }
+  function stepRunId({ graphId, taskId }) { return `step:${graphId}:${taskId}`; }
+  // The steps planned on Boards that wait for the person, in the words the list of steps has for them. Each is gone to in the talk its plan came from, or else one of that Board.
+  function stepsWaiting() {
+    const codex = state.codex, steps = [];
+    if (codex.connected === false) return steps;
+    for (const { graphId, title, tasks } of ChatState.taskBoardView(codex.taskBoard).groups) {
+      const boardId = codex.taskBoard.graphs.find(entry => entry.graphId === graphId)?.boardId;
+      const talk = boardId && (codex.threads.find(thread => ChatState.planProposalsForThread(codex.planProposals, thread).some(plan => plan.graphId === graphId))
+        || codex.threads.find(thread => BoardAgents.threadBoardId(thread) === boardId) || getActiveCodexThread(codex));
+      for (const { taskId, name, conditions } of boardId ? tasks : []) {
+        const wait = conditions.find(condition => condition.mine), approval = wait?.kind === 'approval';
+        if (wait) steps.push({ runId: stepRunId({ graphId, taskId }), graphId, taskId, boardId, approval, roomId: talk?.id || null, agentName: sanitizeInspectText(title || name),
+          ...(approval ? { asked: sanitizeInspectText(name) } : { said: sanitizeInspectText(wait.text) }) });
+      }
+    }
+    return steps;
+  }
+  // Which Boards are being worked at, and which wait for the person: from the talks bound to them and the steps planned on them.
+  function syncBoardsAtWork() {
+    if (!TaskSlips || !pictureLookOn()) return;
+    const codex = state.codex, talks = talksAtWork();
+    for (const card of chatCardsOnDesk()) card.toggleAttribute('data-egd-at-work', talkRoomAtWork(talkOfCard(card)?.thread));
+    boardsAtWork = TaskSlips.boardsAtWork(talks, codex.connected === false ? null : ChatState.taskBoardView(codex.taskBoard), codex.taskBoard);
+    const shown = JSON.stringify([...boardsAtWork]);
+    if (shown === boardsAtWorkShown) return;
+    boardsAtWorkShown = shown;
+    scheduleBoardRailSync();
+    const list = document.getElementById('egd-agenda-switcher');
+    if (list) boardMinis()?.dressList(list, agendaListEntries());
+  }
+  function installDeskTouchLinks() {
+    if (!TouchLinks || !TaskSlips) return;
+    const desk = () => ({ document, bound: currentBrowserAwaits() });
+    deskTouchLinks = TouchLinks.createDeskTouchLinks({ window, projections: () => state.boards.projections,
+      slipEnds: node => TaskSlips.slipEnds(node, desk()), slipsOfCard: card => TaskSlips.slipsOfCard(card, desk()), cardsOfRoom: talkRoomCards, roomOfCard: talkOfCard, quiet: on => (on ? deskLinks() : deskLinksMounted)?.rest?.(on) });
+    window.addEventListener('unload', () => deskTouchLinks.dispose(), { once: true });
+  }
+  function dressBoardRail(list, rows) {
+    boardMinis()?.dressRail(list, rows);
+    deskTouchLinks?.refresh();
+  }
+  // The saved points of the Desk and the versions of a Board as they looked, beside what is there now.
+  let deskThenMade = null, boardThenMade = null;
+  function deskThenAndNow() {
+    if (!deskThenMade && ThenAndNow && BoardMini) deskThenMade = ThenAndNow.createThenAndNow({ document, window, mini: BoardMini, on: pictureLookOn, common: '자동 저장', now: serializeDeskSnapshot,
+      read: async key => (typeof key === 'string' ? deskStoreSync().windowGuard?.record(key) : await deskStoreSync().generation(key))?.state || null });
+    return deskThenMade;
+  }
+  function boardThenAndNow() {
+    const openBoard = () => Object.values(state.boards.projections).find(item => item.boardId === boardHistory.boardId);
+    const read = async revision => (await deskStoreSync().boardRevision(boardHistory.boardId, revision))?.body || null;
+    if (!boardThenMade && ThenAndNow && BoardMini) boardThenMade = ThenAndNow.createThenAndNow({ document, window, mini: BoardMini, on: pictureLookOn, common: '직접 저장', read,
+      now: revisions => { const projection = openBoard(); return projection ? serializeAgendaSnapshot({ projectionId: projection.id }) : read(revisions[0]); },
+      cardOf: id => openBoard()?.members.find(member => member.sourceId === id)?.viewId || `saved:${id}` });
+    return boardThenMade;
+  }
+  // What a question about the Desk makes of it, drawn beside its words. It is asked in words alone when there is nothing to draw, or the drawing fails.
+  let askPicturesMade = null;
+  function askPicture(kind, ...about) {
+    if (!askPicturesMade && AskPictures && BoardMini) askPicturesMade = AskPictures.createAskPictures({ document, mini: BoardMini, on: pictureLookOn, deskPapers: () => boardMinis()?.deskPapers() || [],
+      projections: () => state.boards.projections, now: projectionId => serializeAgendaSnapshot({ projectionId }), saved: boardId => coerceAgendaStore().agendas?.[boardId] || null });
+    try { return askPicturesMade?.[kind](...about) || null; } catch (error) { console.warn(TAG, 'askPicture', error); return null; }
+  }
+  // The side panel while nothing stands in it: where a card would be, and the cards one press puts there (the quick actions of deskSideDock take the same ones).
+  let sidePlaceMade = null;
+  function sidePlace() {
+    if (!sidePlaceMade && SidePlace && BoardMini) sidePlaceMade = SidePlace.createSidePlace({ document, minis: boardMinis, on: pictureLookOn,
+      sizeOf: (card, kind) => (card ? persistentEntityGeometry(card) : kind === 'memo' ? MemoState.memoFrame(null) : SurfaceState.canvasViewSize(kind === 'brief' ? 'result' : kind)), // as those cards are when they are new
+      cardOf: kind => (kind === 'chat' ? document.getElementById(state.codex?.chatCardEntityId || '') : kind === 'brief' ? null : document.querySelector(`#egd-canvas-layer .egd-${kind}-card`)) });
+    return sidePlaceMade;
+  }
+  // What the chosen row of the search leads to shows itself on the Desk, once the person has gone to that row.
+  function showFoundOnDesk(panel) {
+    deskTouchLinks?.attend(panel?.isConnected && state.railSearch.personMoved ? panel.querySelector('.egd-rail-search-result-active') : null);
+  }
+  const talkRoomLost = (thread, doing) => !!doing && !doing.waits && !codexRuns(thread).some(codexRunDoing);
+  // Whether an answer is being made in a room now, as its row in the list shows it.
+  function talkRoomAtWork(thread) {
+    const doing = thread && TalkRooms ? codexThreadDoing(thread) : null;
+    return !!doing && TalkRooms.roomShape(doing, talkRoomLost(thread, doing)) === 'working';
+  }
+  // The conversation a card on the Desk shows, and the Board it is tied to; null for a card that shows its list, or no conversation.
+  function talkOfCard(card) {
+    const room = card.classList.contains('egd-chat-card') ? chatCardRoom(card) : null, thread = room?.view === 'conversation' ? getCodexThreadById(state.codex, room.id) : null;
+    return thread ? { id: thread.id, boardId: BoardAgents.threadBoardId(thread), thread } : null;
+  }
+  // A room of the list: its sheet says what goes on there, and the Board it is tied to lies at its end.
+  function dressTalkRoom(row, thread, doing, body) {
+    if (!TalkRooms || !pictureLookOn()) return;
+    const boardId = BoardAgents.threadBoardId(thread), place = `${body?.closest?.('.egd-canvas-card')?.id || body?.id || 'talk'}:${thread.id}`;
+    TalkRooms.dressRoom(row, { id: thread.id, doing, lost: talkRoomLost(thread, doing), boardId, picture: boardId ? boardMinis()?.pictureOf(boardId, place) : null });
+  }
+  const fileOfCard = card => card._fileView?.openFilePath?.() || null;
+  // The words that lead to the cards these files lie open in, or ''. A disk may give the letters of a Korean name taken apart.
+  function fileLeads(paths) {
+    const plain = path => (typeof path === 'string' ? path.normalize('NFC') : ''), asked = new Set(paths.map(plain).filter(Boolean));
+    return asked.size ? Array.from(document.querySelectorAll('.egd-canvas-card')).filter(card => asked.has(plain(fileOfCard(card)))).map(card => `card:${card.id}`).join(' ') : '';
+  }
+  // The files a yes would touch, as far as they lie open on the Desk: the words that name them lead there.
+  const approvalFileCards = approval => fileLeads([...(approval.changes || []).flatMap(change => [change?.path, change?.movePath]), ...(approval.paths || [])]);
+  // The card that shows a room, the page its Agent has in hand now, and what the room was given or made.
+  function talkRoomCards(roomId) {
+    const thread = getCodexThreadById(state.codex, roomId), inHand = thread ? codexThreadWorkScreen(thread)?.cardId : null;
+    const cards = TalkRooms ? TalkRooms.roomCards(thread, Array.from(document.querySelectorAll('.egd-canvas-card')), fileOfCard) : [];
+    return [...new Set([chatCardShowing(roomId), inHand && document.getElementById(inHand), ...cards])].filter(Boolean);
+  }
+  // What a talk is tied to, for data-egd-leads: its Board and the cards it works with.
+  function talkLeads(roomId) {
+    const boardId = BoardAgents.threadBoardId(getCodexThreadById(state.codex, roomId));
+    return [...(boardId ? [`board:${boardId}`] : []), ...talkRoomCards(roomId).map(card => `card:${card.id}`)].join(' ');
+  }
+
   function boardRailChip(row) {
     return el('button', {
       class: 'egd-bag-chip' + (row.current ? ' egd-bag-chip-active' : '') + ' egd-bag-board',
@@ -25790,6 +26584,7 @@
   function renderBoardRail(list, rows, focusedBoardId = null) {
     list.replaceChildren(...rows.map(boardRailChip));
     if (typeof boardOpenFxPaintRail === 'function') boardOpenFxPaintRail(list); // V9-BOARDOPENFX: continues the mark of a Board opened by talk
+    if (typeof dressBoardRail === 'function') dressBoardRail(list, rows);
     list.hidden = rows.length === 0;
     if (focusedBoardId != null) Array.from(list.children).find(chip => chip.dataset.boardId === focusedBoardId)?.focus();
   }
@@ -25816,6 +26611,7 @@
     });
     const signature = LeftRail.boardRailSignature(rows);
     if (signature === boardRailSignatureShown) {
+      if (typeof dressBoardRail === 'function') dressBoardRail(list, rows); // a card that moved redraws the picture of its Board
       if (typeof syncBoardRailOverflowFade === 'function') syncBoardRailOverflowFade(list);
       return false;
     }
@@ -25858,8 +26654,8 @@
     const bag = el('div', { id: 'egd-preset-bag', class: 'egd-edge egd-frosted', role: 'navigation', 'aria-label': '책상 도구',
       onkeydown: moveBoardRailFocus });
 
-    bag.appendChild(el('button', { class: 'egd-bag-chip egd-bag-file', title: '파일 카드 열기', 'aria-label': '파일 카드 열기',
-      data: { testid: 'file-sidebar-open' }, onclick: () => openFileFromUserAction() }, deskIcon('folder'), el('span', {}, '파일')));
+    bag.appendChild(el('button', { class: 'egd-bag-chip egd-bag-file', title: '파일 카드를 엽니다. 열려 있으면 앞으로 가져옵니다.', 'aria-label': '파일 카드 열기',
+      data: { testid: 'file-sidebar-open' }, onclick: () => openFileFromUserAction() }, deskIcon('folder'), el('span', {}, '파일 카드')));
 
     const list = el('div', { id: 'egd-bag-boards', class: 'egd-bag-list', role: 'group', 'aria-label': '저장한 보드' });
     list.addEventListener?.('scroll', () => { if (typeof syncBoardRailOverflowFade === 'function') syncBoardRailOverflowFade(list); }, { passive: true });
@@ -30525,7 +31321,7 @@
   // EGD-DESIGN-V9-PROGRESSIVEDISCLOSURE-JS-BEGIN (S11; flag EGDESK_PROGRESSIVE_DISCLOSURE, capability progressiveDisclosure, default off):
   // Routes capability progressiveDisclosure into state.codex.progressiveDisclosureUi, root class egd-progressive-disclosure,
   // and milestone-driven data-egd-pd* attributes backed by EGDeskProgressiveDisclosure.sys.mjs. Adds one minimal escape hatch
-  // item inside the existing Dock [새 카드] menu when active; writes zero prefs, classes, attributes or DOM when off.
+  // item inside the existing Dock [다른 카드와 도구] menu when active; writes zero prefs, classes, attributes or DOM when off.
   const PROGRESSIVE_DISCLOSURE_ROOT_CLASS = 'egd-progressive-disclosure';
   let progressiveDisclosureMod = null;
   let progressiveDisclosureCap = false;
@@ -30843,7 +31639,7 @@
     if (!item) return false;
     const id = item.dataset?.id || item.getAttribute?.('data-id') || '';
     if (!disclosure.workspaceTools) {
-      if (id === 'ide' || item.classList?.contains?.('egd-dock-menu-tool') || item.classList?.contains?.('egd-pd-draw-section')) return false;
+      if (id === 'ide' || id === 'terminal' || item.classList?.contains?.('egd-dock-menu-tool') || item.classList?.contains?.('egd-pd-draw-section')) return false;
     }
     if (!disclosure.ontologyMap && id === 'ontology') return false;
     return true;
@@ -31399,7 +32195,7 @@
       }
     }
     if (view.classList?.contains?.('egd-file-card')) {
-      item.filePath = view._fileView?.snapshot?.()?.path || view._fileRecord?.path || view._sourceRef?.path || null;
+      item.filePath = view._fileView?.openFilePath?.() || null;
     }
     if (view.classList?.contains?.('egd-browser-card')) {
       item.browserUri = view._browserState?.uri || view._sourceRef?.uri || null;
@@ -31814,7 +32610,9 @@
     if (!placeObjectOntologyOn() || !panel || panel.dataset?.egdPlaceSwitcher !== 'light') return false;
     const keyboardOpen = ev?.detail === 0 || document?.activeElement?.classList?.contains?.('egd-rail-switcher');
     if (!keyboardOpen) return false;
-    const target = panel.querySelector?.('.egd-agenda-switch-search-input') || panel.querySelector?.('.egd-place-switch-row-open');
+    const target = panel.querySelector?.('.egd-agenda-switch-search-input')
+      || panel.querySelector?.('.egd-place-switch-row-open')
+      || panel.querySelector?.('[data-testid="place-switcher-draw"]');
     target?.focus?.({ preventScroll: true });
     return Boolean(target);
   }
@@ -31920,8 +32718,10 @@
     const counts = placeBatch.counts || (typeof agendaFilterCounts === 'function' ? agendaFilterCounts() : { all: entries.length, recent: 0, closed: 0, archived: 0 });
     const trashed = typeof BoardLifecycle?.trashedBoardEntries === 'function' && typeof coerceAgendaStore === 'function'
       ? BoardLifecycle.trashedBoardEntries(placeBatch.store || coerceAgendaStore()) : [];
+    if (!counts.all && !counts.archived && state.agenda) state.agenda.switcherQuery = '';
     const model = SurfaceState.buildLightweightPlaceSwitcherModel({
       entries,
+      hasBoards: Boolean(counts.all || counts.archived),
       query: state.agenda?.switcherQuery || '',
       filter: state.agenda?.switcherFilter || 'all',
       moreOpen: placeOntologySwitcherMoreOpen,
@@ -32181,7 +32981,8 @@
           }, model.moreToggle.label),
         ),
       ),
-      el('div', { class: 'egd-agenda-switch-search', data: { chunk: 'search' } },
+      ...(typeof buildSwitcherDeskRecord === 'function' ? [buildSwitcherDeskRecord()] : []),
+      ...((counts.all || counts.archived) ? [el('div', { class: 'egd-agenda-switch-search', data: { chunk: 'search' } },
         el('span', { class: 'egd-agenda-switch-search-icon', 'aria-hidden': 'true' }, '⌕'),
         el('input', {
           type: 'search',
@@ -32216,9 +33017,9 @@
             else if (act.action === 'close') { ev.preventDefault(); ev.stopPropagation(); closeAgendaSwitcher({ restoreFocus: true }); }
           },
         }),
-      ),
+      )] : []),
       el('div', { class: 'egd-agenda-switch-list', role: rows.length ? 'list' : null, data: { chunk: 'list' } },
-        ...(rows.length ? rows : [el('div', { class: 'egd-agenda-switch-empty' }, model.emptyMessage)]),
+        ...(rows.length ? rows : [el('div', { class: 'egd-agenda-switch-empty', data: !counts.all && !counts.archived ? { kind: 'none-saved' } : null }, model.emptyMessage)]),
       ),
       ...[moreDrawer].filter(Boolean),
     );
@@ -37096,8 +37897,8 @@
     dialogAria: '보드 목록',
     searchAria: '보드 검색',
     moreGlyph: '⋯',
-    moreTitle: '더보기',
-    moreAria: '보드 목록 더보기 (저장, 정리, 공유, 목록 보기 구분, 휴지통)',
+    moreTitle: '보드 목록 더보기',
+    moreAria: '보드 목록 더보기',
     drawerAria: '보드 목록 더보기 항목',
     filterNote: '‘{filter}’ 보드만 보는 중',
     filterNoteReset: '전체 보기',
@@ -37129,7 +37930,8 @@
 
   function boardSwitcherCalmFocusOpened(panel, ev) {
     if (boardSwitcherCalmOn() && ev?.detail === 0 && panel.dataset.egdSwitcherCalm === '1') {
-      panel.querySelector('.egd-agenda-switch-search-input')?.focus();
+      (panel.querySelector('.egd-agenda-switch-search-input')
+        || panel.querySelector('.egd-agenda-switch-empty-actions button'))?.focus();
     }
   }
 
@@ -37227,7 +38029,8 @@
         const actions = Array.from(row.querySelectorAll?.('.egd-agenda-switch-row-action') || []).filter(boardSwitcherCalmIsVisible);
         const rowStops = [openBtn, ...actions].filter(item => item && boardSwitcherCalmIsVisible(item) && item.tagName?.toLowerCase?.() !== 'div');
         const idx = rowStops.indexOf(ev.target);
-        if (idx >= 0 && rowStops.length > 1) {
+        const past = row.dataset?.mini && !rowStops[idx + (ev.key === 'ArrowRight' ? 1 : -1)]; // Boards lie side by side: past its own buttons comes the next one
+        if (idx >= 0 && rowStops.length > 1 && !past) {
           ev.preventDefault();
           ev.stopPropagation();
           const next = ev.key === 'ArrowRight' ? Math.min(rowStops.length - 1, idx + 1) : Math.max(0, idx - 1);
@@ -37247,7 +38050,11 @@
     const forward = ev.key === 'ArrowDown' || ev.key === 'ArrowRight';
     ev.preventDefault();
     ev.stopPropagation();
-    items[(index + (forward ? 1 : -1) + items.length) % items.length]?.focus?.();
+    const tiles = isVertical && typeof BoardMini !== 'undefined' && BoardMini && panel.querySelector?.('.egd-agenda-switch-row[data-mini]');
+    const next = tiles ? BoardMini.nextOnLine(items, index, forward) : items[(index + (forward ? 1 : -1) + items.length) % items.length];
+    // Nothing lies below the last line of Boards. Coming round from there, a second press stood on the button over the list, and Enter asked for a new Board.
+    if (tiles && forward && items.indexOf(next) < index) return;
+    next?.focus?.();
   }
 
   function boardSwitcherCalmClose(panel) {
@@ -41308,9 +42115,7 @@
       const accountChipTone = activeEngine.engineId !== 'codex' ? (activeEngine.ready ? 'ok' : null)
         : access.state === 'ok' ? 'ok' : access.state === 'loginInProgress' || access.resetPassed ? 'idle'
           : access.state === 'quotaExhausted' ? 'limit' : 'error';
-      const indicatorState = bridgeNotice.state === 'reconnecting'
-        ? 'idle'
-        : (bridgeNotice.state !== 'online' || engineError ? 'error' : 'ok');
+      const indicatorState = ChatState.chatConnectionIndicator(bridgeNotice.state, activeEngine, accountChipTone, engineError);
       const connectionNotice = buildCodexBridgeNotice(codex, codexBridge);
 
       const chromeActions = [];
@@ -42278,12 +43083,14 @@
           if (threadMenuOpen) {
             item.appendChild(renderThreadMenu(thread));
           }
+          if (typeof dressTalkRoom === 'function') dressTalkRoom(item, thread, doing, body);
           section.appendChild(item);
         }
         return section;
       };
 
       threadRail.appendChild(renderThreadSection(null, listedThreads, { renderWhenEmpty: true, emptyText: '조건에 맞는 대화방이 없습니다', people }));
+      if (typeof deskTouchLinks !== 'undefined' && deskTouchLinks) window.queueMicrotask(() => deskTouchLinks.refresh()); // the rows are new
       if (mode !== 'hud') oneTabStop([...threadRail.querySelectorAll('.egd-codex-thread-item')]);
       // On a card the ways on stand in one line under the last room, and stay at the foot of a long list.
       const listFoot = mode !== 'hud' && isHudListView ? el('div', { class: 'egd-codex-thread-home-foot' }) : null;
@@ -45776,6 +46583,8 @@
       renderCodexActivityPanel();
       if (typeof refreshFileCardAgentBadges === 'function') refreshFileCardAgentBadges();
       if (typeof refreshResultCardSources === 'function') refreshResultCardSources();
+      if (typeof syncBoardsAtWork === 'function') syncBoardsAtWork();
+      if (typeof dropAnsweredSteps === 'function') dropAnsweredSteps();
       if (typeof chatCardArrived !== 'undefined' && chatCardArrived) showArrivedChatCard();
       scheduleDeskSessionSave();
     };
@@ -53420,6 +54229,16 @@
     const card = state.codex.chatCardEntityId ? document.getElementById(state.codex.chatCardEntityId) : null;
     return card?.isConnected ? card : null;
   }
+  // Opening Chat from the Desk should reveal a question in another room
+  // when the last room is finished. Keep an open card or a draft in place.
+  function otherRoomWaiting() {
+    if (!pictureLookOn() || writtenChatCard()) return false;
+    const codex = state.codex, active = getActiveCodexThread(codex);
+    if (!active || !active.messages?.length || active.preparingInput || active.inputSources?.length || active.briefingInputs?.length ||
+        active.requestProjectTarget || getCodexThreadDraft(codex, active.id) || codex.draftsBeingSent?.[active.id] ||
+        codex.sendingDrafts?.[active.id] || codexThreadDoing(active)) return false;
+    return talksAtWork().some(({ run, waits }) => waits && run.localThreadId !== active.id);
+  }
   // The room a Chat card shows, and whether it shows its conversation or the list.
   function chatCardRoom(card) {
     return card?._chatRoom && card.id !== state.codex.chatCardEntityId ? card._chatRoom : { id: state.codex.activeThreadId || null, view: normalizeHudView(state.codex.hudView) };
@@ -53702,8 +54521,10 @@
       let owed = false, later = 0, due = 0, since = 0, wholeAt = -Infinity, drawn = '', linesWhole = false;
       const now = () => { const { id, view: shown } = chatCardRoom(card); return `${shown}:${id}`; };
       const draw = () => {
-        const log = card.querySelector('.egd-codex-messages'), line = state.codex._lifecycleEmitMeta;
+        const log = card.querySelector('.egd-codex-messages'), line = state.codex._lifecycleEmitMeta, before = drawn;
         drawn = now();
+        // What it showed before may still be joined to other cards by a line, with the hand on it all along.
+        if (drawn !== before && typeof deskPhysicsScheduleRelations === 'function') deskPhysicsScheduleRelations();
         chatCardsDrawing += 1;
         try { listener(view); } finally { chatCardsDrawing -= 1; }
         // Words written on, or a line added, keep the log that is there: a step that waits is still to be drawn.
@@ -53754,6 +54575,7 @@
   // The card written in was closed: the one lying on top of the others is next, so what opens the Chat finds one.
   function chatCardClosed(card) {
     if (!card?._chatRoom || card._chatToPanel || state.agenda?.restoreInProgress) return;
+    document.getElementById('egd-codex-input-panel')?._closeWithChat?.();
     const next = writtenChatCard() || state.hudOpen && state.hudApp === 'chat' ? null
       : chatCardsOnDesk().filter(other => other !== card).sort((a, b) => Number(b.style.zIndex) - Number(a.style.zIndex))[0];
     if (!next || !writeInChatCard(next)) state.codexBridge?.leaveRooms?.();
@@ -54191,10 +55013,10 @@
       state.panCanvasByWheel(ev);
     };
 
-    const activateCard = () => {
+    const activateCard = (options) => {
       if (state.panModifier) return;
       card.style.zIndex = String(++cardZ);
-      setActiveEntity(card);
+      setActiveEntity(card, options);
     };
     const focusCard = activateCard;
     const startPanIfNeeded = (ev) => {
@@ -54262,7 +55084,7 @@
     }
     body.addEventListener('wheel', routeWheelToCanvas, { passive: false });
     for (const target of [card, header, body]) {
-      target.addEventListener('mousedown', () => activateCard(), true);
+      target.addEventListener('mousedown', (ev) => activateCard({ userSelection: ev.button === 0 && ev.isTrusted }), true);
       target.addEventListener('wheel', routeWheelToCanvas, { passive: false, capture: true });
     }
     card.addEventListener('focusin', () => activateCard());
@@ -54653,6 +55475,12 @@
   function ensureFocusSplitControls() {
     if (focusSplitControlsInstance) return focusSplitControlsInstance;
     if (typeof FocusStage === 'undefined' || typeof FocusStage.createFocusSplitControls !== 'function') return null;
+    const onRatioChange = (nextRatio) => {
+      const split = state.cardFullscreen?.split;
+      if (!split) return;
+      split.ratio = FocusStage.clampFocusSplitRatio(nextRatio);
+      syncCardFullscreenLayout({ reframe: true });
+    };
     focusSplitControlsInstance = FocusStage.createFocusSplitControls({
       window,
       document,
@@ -54661,13 +55489,19 @@
       onPickSplit: (entry) => { if (entry?.card?.isConnected) enterFocusSplit(entry.card); },
       onCloseSplit: () => exitFocusSplit({ reframe: true }),
       onSwapSplit: () => swapFocusSplit(),
-      onRatioChange: (nextRatio) => {
-        if (state.cardFullscreen?.split) {
-          state.cardFullscreen.split.ratio = FocusStage.clampFocusSplitRatio(nextRatio);
-          syncCardFullscreenLayout({ reframe: true });
-        }
-      },
+      onRatioChange,
       onEscapeLayerSync: syncFocusSplitEscapeLayer,
+    });
+    const divider = focusSplitControlsInstance.dividerEl;
+    const hint = '좌우 방향키로 너비 조절 · Enter 또는 더블클릭으로 반반 나누기';
+    divider.setAttribute('title', hint);
+    divider.setAttribute('aria-description', hint);
+    divider.addEventListener('keydown', (ev) => {
+      if (ev.key !== 'Enter' || ev.defaultPrevented || ev.isComposing || ev.keyCode === 229 || ev.which === 229
+          || ev.altKey || ev.ctrlKey || ev.metaKey || ev.shiftKey || divider.hidden || !state.cardFullscreen?.split) return;
+      ev.preventDefault();
+      ev.stopPropagation();
+      if (!ev.repeat) onRatioChange(FocusStage.FOCUS_SPLIT_DEFAULT_RATIO);
     });
     window.addEventListener?.('unload', () => { try { focusSplitControlsInstance?.dispose?.(); } catch {} }, { once: true });
     return focusSplitControlsInstance;
@@ -54747,6 +55581,7 @@
         || activeTreeName
         || activeTabName
         || basePathName
+        || card._fileRecord?.name
         || rootName;
       if (fileName) return fileName;
       return '파일';
@@ -54951,7 +55786,7 @@
       sideDockEmptyEscapeId = escapeLayers.push({
         id: 'side-dock-empty',
         kind: 'popover',
-        isOpen: () => sideDockInstance?.isEmptyOpen?.() === true,
+        isOpen: () => sideDockInstance?.isEmptyOpen?.() === true && state.dragSnap?.isDragging?.() !== true, // while a card is carried, Esc lets go of the card and the panel stays
         contains: (target) => !!target?.closest?.('#egd-side-dock'),
         dismiss: () => {
           sideDockInstance?.closeEmpty?.();
@@ -55228,6 +56063,7 @@
         if (info?.visible && ['pin', 'expand', 'open-empty'].includes(info?.reason || '')) {
           if (typeof dismissTransientDeskPopovers === 'function') dismissTransientDeskPopovers();
         }
+        if (info?.reason === 'open-empty' && typeof sidePlace === 'function') sidePlace()?.dress();
         // 고정·해제로 Browser 카드가 Focus/사이드 면을 드나들면 페이지 쪽 휠 잠금과 스크롤바 숨김도 함께 따라간다 (D2).
         // 카드를 옮기면 Browser 페이지가 새로 만들어져 잠금이 풀린 채 뜨므로, 카드 생성 직후의 재동기(400·1400ms)와 같은 간격으로 한 번씩 더 맞춘다.
         if (['pin', 'unpin', 'remove', 'restore-session'].includes(info?.reason || '')) {
@@ -55423,7 +56259,7 @@
     return true;
   }
 
-  // What was written in one visit to a memo is one step, once the person has left it. While writing, the field keeps its own ⌘Z.
+  // What was written in one visit to a memo is one step in Desk history, once the person has left it.
   function watchMemoText(root, textarea) {
     let before = null;
     textarea.addEventListener('focus', () => { before = root._memoRecord.text; });
@@ -57547,6 +58383,23 @@
     return ok;
   }
 
+  // What an Agent lays on the Desk through the tools below: its place, what is kept about it, and taking it back (EGDeskAgentDesk).
+  let agentDesk = null;
+  try {
+    agentDesk = AgentDesk.createAgentDesk({ document, window, state, MemoState, el, isCard: isDeskCanvasCard, isLarge: isCardFullscreen, kindOf: cardKindForPersistence,
+      geometry: persistentEntityGeometry, setGeometry: applyPersistentEntityGeometry, safeWorld: safeViewportWorldRect, toWorld: viewportToCanvasPoint, clientRectInSight,
+      spot: SurfaceState.nearestFreeCanvasSpot, viewSize: SurfaceState.canvasViewSize,
+      frames: () => (state.entityFrames?.listFrames?.() || []).map(frame => ({ id: frame.frameId || frame.id, rect: EntityFrames.resolveEntityFrameDisplayRect(frame), whole: frame.bounds })).filter(frame => frame.rect),
+      titleOf: focusSwitcherCardTitle, labelOf: cardLabelForViewportRail, clean: sanitizeInspectText,
+      notice: text => boardDoneNotice(text, { untilSeen: true }), goTo: moveCameraToMinimapNode,
+      pageOf: card => [card._xulBrowser?.currentURI?.spec, card._browserState?.uri, card._sourceRef?.uri].filter(uri => typeof uri === 'string'),
+      spawnMemo: spawnMemoCard, spawnBrowser: spawnBrowserCard, spawnFile: options => spawnFileCard(options),
+      updateMemo: updateMemoRecord, repin: repinMemoCard, dirty: markAgendaDirty, together: reopenTogether, closeCard: closeCanvasCard, reopened: () => { if (reopenSession) reopenNameChip(reopenSession); },
+      clone: cloneJson, shapeRecord: serializeShapeState, mount: mountBoardMember, activate: setActiveEntity,
+      savedCards: async generation => (await deskStoreSync().generation(generation))?.state?.cards || [],
+      resolveFile: ({ rootId, path }) => projectFolderService(() => true, new Set(['/v1/files/resolve'])).service.resolvePath({ rootId, path }) });
+  } catch (error) { console.warn(TAG, 'agentDesk', error); }
+
   // Phase 2 Native Desk Canvas Choreography executor (`desk_inspect`, `desk_arrange`,
   // `desk_connect`, `desk_annotate`, `desk_choreograph`) with PII/path redaction,
   // strict canvas-card DOM boundary, same-card human mutex, Anti-Text-Dump,
@@ -57613,7 +58466,7 @@
       const gw = Number.isFinite(g?.width) && g.width > 0 ? Math.round(g.width) : 0;
       const gh = Number.isFinite(g?.height) && g.height > 0 ? Math.round(g.height) : 0;
       const kind = cardKindForPersistence(card);
-      const rawTitle = card._chatStoredTitle || card.querySelector('.egd-card-title, .egd-widget-card-title, .egd-result-card-title, .egd-file-card-title, .egd-chat-card-title')?.textContent
+      const rawTitle = card._chatStoredTitle || card.querySelector('.egd-card-title, .egd-widget-card-title, .egd-result-card-title, .egd-file-card-title, .egd-chat-card-title, .egd-memo-title')?.textContent
         || card.getAttribute('aria-label') || kind;
       const title = sanitizeInspectText(String(rawTitle || '').trim(), { kind }).slice(0, 96);
       const collapsed = card.classList.contains('egd-card-collapsed');
@@ -57667,6 +58520,7 @@
       from: c.from,
       to: c.to,
       label: sanitizeInspectText(c.label || ''),
+      kind: c.kind,
       state: c.state,
       direction: c.direction,
     }));
@@ -57738,8 +58592,26 @@
     };
   }
 
-  function buildLiveDeskInspectSnapshot() {
+  function buildLiveDeskInspectSnapshot({ vpcMode, vpcAllowedBoardIds } = {}) {
     const { cards, frames, connectors, safe, camera, maxRight, rawTopography, layoutMod } = collectLiveDeskTopographyState();
+    if (!vpcMode && !Array.isArray(vpcAllowedBoardIds)) {
+      for (const entry of cards) {
+        if (entry.kind !== 'ontology' || entry.collapsed) continue;
+        const card = document.getElementById(entry.id);
+        if (!isDeskCanvasCard(card) || card.hidden || card.inert || card.getClientRects?.().length === 0) continue;
+        const focus = card._ontologyProductFocus?.();
+        if (focus) {
+          entry.ontology = focus;
+          entry.ontologyInView = card._ontologyEndpointsInView?.(focus) === true;
+        }
+      }
+    }
+    const hand = typeof agentDesk === 'undefined' || vpcMode || Array.isArray(vpcAllowedBoardIds) ? null : agentDesk;
+    if (hand) for (const entry of cards) {
+      const card = document.getElementById(entry.id);
+      if (isDeskCanvasCard(card)) Object.assign(entry, hand.about(card));
+    }
+    const emptyPlaces = hand?.emptyNow() || [];
     const topography = compactTopographySnapshot(rawTopography);
     let suggestedFreeAnchor = { x: Math.round(maxRight + 48), y: 120 };
     try {
@@ -57755,23 +58627,42 @@
         }
       }
     } catch {}
+    if (emptyPlaces.length) suggestedFreeAnchor = { x: emptyPlaces[0].x, y: emptyPlaces[0].y };
+    // Report the layer that covers the Desk without reading its contents.
+    // A Firefox welcome dialog and the first full-window browser are separate.
+    const obstruction = deskSurfaceObstruction();
     return {
       camera,
       viewport: safe,
       cards,
       frames,
       connectors,
+      ...(!vpcMode && !Array.isArray(vpcAllowedBoardIds) && typeof surfaceZones !== 'undefined' &&
+        typeof surfaceZones.ontology?.spawnOntologyMapCard?.prepareProduct === 'function'
+        ? { ontologyMapVersion: 1, ...(obstruction ? { ontologyMapObstruction: obstruction } : {}) } : {}),
       storyline: state.spatialStoryline?.isRegistered?.()
         ? { id: state.spatialStoryline.getStoryline()?.id || null, playing: state.spatialStoryline.isPlaying?.() === true }
         : null,
+      ...(hand ? { emptyPlaces, ...hand.chosen() } : {}),
       suggestedFreeAnchor,
       ...(topography ? { topography } : {}),
     };
   }
 
-  function executeDeskToolCommand(op, payload = {}) {
+  function deskSurfaceObstruction() {
+    if (document.querySelector?.('#window-modal-dialog[open], dialog:modal')) return 'window-dialog';
+    return state.surface?.initialBrowserFocus ? 'initial-browser' : null;
+  }
+
+  function deskOntologyCard() {
+    return findOpenCardBySourceRef(singletonSourceRef('ontology-map', {
+      kind: 'ontology-map', path: 'ontology/index.md', openMode: 'interactive',
+    })) || document.querySelector?.('.egd-ontology-card') || null;
+  }
+
+  function executeDeskToolCommand(op, payload = {}, prepared = null) {
     if (op === 'inspect') {
-      return { ok: true, result: buildLiveDeskInspectSnapshot() };
+      return { ok: true, result: buildLiveDeskInspectSnapshot(payload || {}) };
     }
 
     const BLOCKED_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
@@ -57923,19 +58814,99 @@
       return false;
     };
 
-    if (op === 'arrange') {
+    const rollbackBoardId = safePayload.vpcMode || Array.isArray(safePayload.vpcAllowedBoardIds) ? null : activeBoardId;
+    // Where a card an Agent lays goes, and what is kept about it. Not on a board lent to a virtual PC: the answers name other cards.
+    const hand = rollbackBoardId && typeof agentDesk !== 'undefined' ? agentDesk : null;
+    const agent = safePayload.agent && typeof safePayload.agent === 'object' ? safePayload.agent : null;
+    const whereLaid = ids => {
+      const cards = hand?.whereAre(ids) || [], next = cards.length ? hand.sayWhere(cards) : null;
+      return cards.length ? { cards, ...(next ? { next } : {}) } : {};
+    };
+    if (op === 'take_back') {
+      if (!hand) return { ok: false, status: 409, code: 'DESK_TAKE_BACK_UNAVAILABLE', error: '이 책상에서는 놓은 카드를 거둘 수 없습니다.' };
+      return { ok: true, result: hand.takeBack(safePayload.takeBack, { agent, locked: isCardHumanLocked, boardId: activeBoardId }) };
+    }
+    if (op === 'undo_arrangement') {
+      const undone = rollbackBoardId && state.undoDeskArrangement?.(safePayload.undoReceipt, rollbackBoardId, isCardHumanLocked);
+      if (!undone) return { ok: false, status: 409, code: 'DESK_UNDO_UNAVAILABLE',
+        error: '그 뒤로 책상이 바뀌어 이 변경만 되돌릴 수 없습니다. desk_inspect로 지금 책상을 보고, 놓거나 옮긴 카드를 거두려면 desk_arrange의 takeBack에 그 카드의 id를 보내세요.' };
+      return { ok: true, result: { boardId: activeBoardId, undone: true } };
+    }
+
+    if (op === 'arrange' || op === 'arrange_ontology') {
       const boardDeny = enforceVpcBoardScope();
       if (boardDeny) return boardDeny;
+      const openCardsList = Array.isArray(safePayload.openCards) ? safePayload.openCards.slice(0, 32) : [];
+      const requests = openCardsList.filter(c => c?.kind === 'ontology');
+      const request = requests[0];
+      const unavailable = () => ({ ok: false, status: 409, code: 'ONTOLOGY_UNAVAILABLE', error: '현재 기억 지도에서 이 개념이나 직접 연결을 열 수 없습니다.' });
+      if (op === 'arrange_ontology' && !request) return unavailable();
+      if (request) {
+        // A board lease alone does not authorize the host's personal map.
+        if (safePayload.vpcMode || Array.isArray(safePayload.vpcAllowedBoardIds)) return unavailable();
+        const validId = id => typeof id === 'string' && !BLOCKED_KEYS.has(id) && /^[\p{L}\p{N}][\p{L}\p{N}_.:-]{0,159}$/u.test(id);
+        if (requests.length !== 1 || !validId(request.subjectId) ||
+            (request.relatedId !== undefined && (!validId(request.relatedId) || request.relatedId === request.subjectId))) return unavailable();
+        const existing = deskOntologyCard();
+        const revision = state.boardSelectionRevision || 0;
+        if (existing && (!isDeskCanvasCard(existing) || existing.hidden || existing.inert || isCardFullscreen(existing) ||
+            existing.classList.contains('egd-card-collapsed') || existing.getClientRects?.().length === 0 || isCardHumanLocked(existing))) return unavailable();
+        if (!prepared) {
+          const prepare = surfaceZones.ontology?.spawnOntologyMapCard?.prepareProduct;
+          if (!prepare) return unavailable();
+          const { subjectId, relatedId } = request;
+          const before = existing?._ontologyNavigation?.();
+          if (existing && !before) return unavailable();
+          return prepare({ subjectId, relatedId }, existing).then(open => open
+            ? executeDeskToolCommand(op, safePayload, { open, existing, revision, activeBoardId, subjectId, relatedId, before })
+            : unavailable());
+        }
+        if (existing !== prepared.existing || revision !== prepared.revision || activeBoardId !== prepared.activeBoardId ||
+            request.subjectId !== prepared.subjectId || request.relatedId !== prepared.relatedId ||
+            (existing && JSON.stringify(existing._ontologyNavigation?.()?.view) !== JSON.stringify(prepared.before.view))) return unavailable();
+      } else if (prepared) return unavailable();
+      if (safePayload.dryRun === true && safePayload.mode !== 'storyline') {
+        return { ok: true, result: { boardId: activeBoardId, dryRun: true, movedCount: 0, createdCardIds: [], frameIds: [],
+          ...(request ? { ontology: { subjectId: request.subjectId, ...(request.relatedId ? { relatedId: request.relatedId } : {}), reused: Boolean(prepared.existing) } } : {}) } };
+      }
       const undoGroupId = safeUndoGroupId();
+      state.checkDeskUndoGroup?.(undoGroupId, rollbackBoardId, isCardHumanLocked);
       const beforeFrames = state.entityFrames?.serialize?.() || null;
       const beforeConnectors = state.canvasConnectors?.serialize?.() || null;
       const tiesBefore = typeof memoTiesNow === 'function' ? memoTiesNow() : null;
       const movedItems = [];
       const createdCards = [];
       const skippedMutex = [];
+      const notFound = new Set(); // cards and frames the request names that this board does not have
 
-      const openCardsList = Array.isArray(safePayload.openCards) ? safePayload.openCards.slice(0, 32) : [];
-      for (const reqCard of openCardsList) {
+      let ontology = null;
+      if (prepared && !safePayload.dryRun) {
+        const placed = prepared.existing ? null : hand?.placeFor(request) || null;
+        const card = prepared.open(placed);
+        const focus = card?._ontologyProductFocus?.();
+        if (!focus || focus.subjectId !== request.subjectId || focus.relatedId !== request.relatedId) {
+          if (prepared.existing) prepared.existing._restoreOntologyNavigation?.(prepared.before);
+          if (card && !prepared.existing) {
+            card._closeApproved = true;
+            closeCanvasCard(card);
+          }
+          return unavailable();
+        }
+        ontology = { cardId: card.id, ...focus, reused: Boolean(prepared.existing) };
+        if (prepared.existing) {
+          const r = card.getBoundingClientRect();
+          if (r.right > 0 && r.bottom > 0 && r.left < window.innerWidth && r.top < window.innerHeight &&
+              !card._ontologyEndpointsInView?.(focus)) card.style.zIndex = String(raiseCardZ());
+        } else {
+          const geometry = placed ? null : sanitizeDeskGeometry(request.geometry, { minWidth: 680, minHeight: 440 });
+          if (geometry) applyPersistentEntityGeometry(card, geometry);
+          hand?.mark(card, { agent, why: request.topic, near: request.near });
+          createdCards.push({ id: card.id, kind: 'ontology', subjectId: focus.subjectId, relatedId: focus.relatedId, geometry: persistentEntityGeometry(card), ...hand?.field(card) });
+        }
+      }
+      const laid = !safePayload.dryRun && hand ? hand.lay(openCardsList, { agent, clear: sanitizeDeskGeometry, address: sanitizeDeskBrowserUrl }) : null;
+      if (laid) createdCards.push(...laid.created);
+      for (const reqCard of safePayload.dryRun || laid ? [] : openCardsList) {
         if (!reqCard || typeof reqCard !== 'object' || Array.isArray(reqCard)) continue;
         if (reqCard.kind === 'memo') {
           const text = String(reqCard.text || '').slice(0, 420);
@@ -58001,8 +58972,11 @@
         const pushStoryCard = (cid, override = null) => {
           if (!cid || seenStoryIds.has(cid)) return;
           const card = document.getElementById(cid);
-          if (!isDeskCanvasCard(card) || isCardFullscreen(card)) return;
-          if (isCardHumanLocked(card)) {
+          if (!isDeskCanvasCard(card)) {
+            notFound.add(cid);
+            return;
+          }
+          if (isCardFullscreen(card) || isCardHumanLocked(card)) {
             if (!skippedMutex.includes(card.id)) skippedMutex.push(card.id);
             return;
           }
@@ -58205,6 +59179,7 @@
               createdCardIds: createdCards.map(c => c.id),
               frameIds: [],
               skippedMutex,
+              ...(notFound.size ? { notFound: [...notFound] } : {}),
             },
           };
         }
@@ -58215,9 +59190,12 @@
       for (const place of placementsList) {
         if (!place || typeof place !== 'object' || typeof place.cardId !== 'string' || !place.cardId.trim()) continue;
         const card = document.getElementById(place.cardId);
-        if (!isDeskCanvasCard(card) || isCardFullscreen(card)) continue;
-        // Same-card human interaction mutex (Philosophy #5): never overwrite a card a human is actively dragging/editing.
-        if (isCardHumanLocked(card)) {
+        if (!isDeskCanvasCard(card)) {
+          notFound.add(place.cardId);
+          continue;
+        }
+        // Same-card human interaction mutex (Philosophy #5): never overwrite a card a human is actively dragging/editing, or has open in full.
+        if (isCardFullscreen(card) || isCardHumanLocked(card)) {
           skippedMutex.push(card.id);
           continue;
         }
@@ -58247,20 +59225,34 @@
         const safeLayerDescription = typeof fOp.layerDescription === 'string' && fOp.layerDescription.trim()
           ? (typeof fOp.layerDescription.toWellFormed === 'function' ? fOp.layerDescription.toWellFormed() : fOp.layerDescription).replace(/\r/g, '').trim().slice(0, 280)
           : undefined;
+        if (action !== 'create') {
+          const named = [
+            safeOpFrameId && !state.entityFrames.getFrame?.(safeOpFrameId) ? safeOpFrameId : null,
+            (action === 'bind' || action === 'unbind') && typeof fOp.cardId === 'string' && fOp.cardId && !isDeskCanvasCard(document.getElementById(fOp.cardId)) ? fOp.cardId : null,
+          ].filter(Boolean);
+          for (const id of named) notFound.add(id);
+          if (named.length) continue;
+        }
         if (action === 'create') {
-          frameCreateSeq += 1;
           const validCardIds = [];
           for (const cid of Array.isArray(fOp.cardIds) ? fOp.cardIds : []) {
             if (typeof cid !== 'string' || !cid) continue;
             const c = document.getElementById(cid);
-            if (!isDeskCanvasCard(c)) continue;
+            if (!isDeskCanvasCard(c)) {
+              notFound.add(cid);
+              continue;
+            }
             validCardIds.push(cid);
             if (!beforeRectById.has(cid)) beforeRectById.set(cid, persistentEntityGeometry(c));
           }
+          if (!validCardIds.length && fOp.cardIds?.length) continue; // no empty frame in place of cards that are not here
+          frameCreateSeq += 1;
           const safeFrameId = safeOpFrameId || null;
           const safeSubjectId = sanitizeDeskSafeId(fOp.subjectId, 96)
             || (safeFrameId ? `subj:${safeFrameId}` : `desk-frame-${Date.now().toString(36)}-${frameCreateSeq}`);
-          const safeLabel = typeof fOp.label === 'string' && fOp.label.trim() ? fOp.label.trim().slice(0, 96) : '작업 묶음';
+          // Cards put into a frame that is there already, with no word of its name: it keeps the one it has.
+          const had = (safeFrameId && state.entityFrames.getFrame?.(safeFrameId)) || state.entityFrames.getFrameBySubject?.(safeSubjectId);
+          const safeLabel = typeof fOp.label === 'string' && fOp.label.trim() ? fOp.label.trim().slice(0, 96) : had?.label || '작업 묶음';
           const created = state.entityFrames.promoteSubject?.({
             frameId: safeFrameId,
             subjectId: safeSubjectId,
@@ -58308,6 +59300,9 @@
         }
       }
 
+      // The outline of a frame follows its cards here too, as it does after a move by hand.
+      if (beforeRectById.size) state.entityFrames?.syncAll?.();
+
       // Capture exact final post-frame-clamp rects so 1-step ⌘Z Undo never trips stale detection.
       for (const [cid, beforeRect] of beforeRectById.entries()) {
         const card = document.getElementById(cid);
@@ -58315,15 +59310,24 @@
         movedItems.push({ id: cid, before: beforeRect, after: persistentEntityGeometry(card) });
       }
 
+      hand?.noteMoves(movedItems, tiesBefore, agent);
+      hand?.noteFrames(touchedFrames, beforeFrames, agent);
+      if (hand) for (const spec of createdCards) if (spec.agentMark) Object.assign(spec, hand.field(document.getElementById(spec.id))); // undone and done again, it is known where this step put it
       state.canvasConnectors?.syncAll?.();
       refreshDeskMinimap?.();
       const afterFrames = state.entityFrames?.serialize?.() || null;
       const afterConnectors = state.canvasConnectors?.serialize?.() || null;
       const framesChanged = JSON.stringify(beforeFrames) !== JSON.stringify(afterFrames);
       const connectorsChanged = JSON.stringify(beforeConnectors) !== JSON.stringify(afterConnectors);
+      if (notFound.size && !movedItems.length && !createdCards.length && !touchedFrames.length && !framesChanged && !skippedMutex.length && !ontology) {
+        return { ok: false, status: 404, code: 'DESK_TARGET_NOT_FOUND',
+          error: `이 보드에 없는 ID라서 바뀐 것이 없습니다: ${[...notFound].slice(0, 8).join(', ')}. desk_inspect로 지금 있는 카드와 묶음을 확인하세요.` };
+      }
       const undoRes = state.recordAtomicUndoGroup?.(undoGroupId, {
+        rollbackBoardId,
         before: { frames: framesChanged ? beforeFrames : null, connectors: connectorsChanged ? beforeConnectors : null },
         after: { frames: framesChanged ? afterFrames : null, connectors: connectorsChanged ? afterConnectors : null, createdCards, createdShapes: [] },
+        ...(prepared?.existing ? { navigation: { before: prepared.before, after: prepared.existing._ontologyNavigation() } } : {}),
         movedItems,
         tiesBefore,
       });
@@ -58333,11 +59337,17 @@
         result: {
           boardId: activeBoardId,
           undoGroupId: undoRes?.undoGroupId || undoGroupId,
+          ...(undoRes?.undoReceipt ? { undoReceipt: undoRes.undoReceipt } : {}),
           movedCount: movedItems.length,
           createdCardIds: createdCards.map(c => c.id),
+          ...(ontology ? { ontology, ontologyInView: document.getElementById(ontology.cardId)?._ontologyEndpointsInView?.(ontology) === true } : {}),
           frameIds: touchedFrames,
           skippedMutex,
+          ...(notFound.size || laid?.notFound.length ? { notFound: [...new Set([...notFound, ...(laid?.notFound || [])])] } : {}),
           ...(storylineMeta || {}),
+          ...whereLaid([...createdCards.map(c => c.id), ...(ontology ? [ontology.cardId] : []), ...(laid?.open || []), ...movedItems.map(item => item.id)]),
+          ...(laid?.open.length ? { alreadyOpen: laid.open } : {}),
+          ...(laid?.refused.length ? { refused: laid.refused } : {}),
         },
       };
     }
@@ -58347,10 +59357,15 @@
       if (boardDeny) return boardDeny;
       if (!state.canvasConnectors) return { ok: false, status: 503, error: 'Canvas connectors unavailable' };
       const undoGroupId = safeUndoGroupId();
+      state.checkDeskUndoGroup?.(undoGroupId, rollbackBoardId, isCardHumanLocked);
       const beforeList = Array.isArray(state.canvasConnectors.list?.()) ? state.canvasConnectors.list() : [];
       const beforeById = new Map(beforeList.filter(c => c?.id).map(c => [c.id, cloneJson(c)]));
       const action = typeof safePayload.action === 'string' ? safePayload.action : 'add';
-      const safeConnId = sanitizeDeskSafeId(safePayload.id, 128);
+      const connectorIdLimit = 'conn-frame--frame-'.length + 2 * 96;
+      const safeConnId = sanitizeDeskSafeId(safePayload.id, connectorIdLimit);
+      if (safePayload.id !== undefined && (!safeConnId || safeConnId !== safePayload.id.trim())) {
+        return { ok: false, status: 400, error: '커넥터 id를 그대로 확인할 수 없습니다.' };
+      }
       let outcome = null;
       if (action === 'remove') {
         if (!safeConnId) return { ok: false, status: 400, error: '커넥터를 찾을 수 없습니다.' };
@@ -58365,14 +59380,17 @@
         outcome = { connector: updated.connector };
       } else {
         const cleanSpec = stripProtoKeys(safePayload);
-        if (cleanSpec.id !== undefined) {
-          const validId = sanitizeDeskSafeId(cleanSpec.id, 128);
-          if (validId) cleanSpec.id = validId;
-          else delete cleanSpec.id;
-        }
+        if (cleanSpec.id !== undefined) cleanSpec.id = safeConnId;
+        // An ID on its own names a group as well as a card. One that is neither here would be a line nobody sees.
+        const isFrame = id => Boolean(state.entityFrames?.getFrame?.(id));
+        for (const end of ['from', 'to']) if (typeof cleanSpec[end] === 'string' && isFrame(cleanSpec[end])) cleanSpec[end] = { kind: 'frame', id: cleanSpec[end] };
         const check = CanvasConnectors?.validateAgentConnectorSpec ? CanvasConnectors.validateAgentConnectorSpec(cleanSpec) : { ok: true, connector: cleanSpec };
         if (!check?.ok) return { ok: false, status: 400, reason: check?.reason, error: check?.error };
-        const added = state.canvasConnectors.add(check.connector);
+        const absent = [check.connector.from, check.connector.to].map(end => (typeof end === 'string' ? { id: end } : end)).filter(end => (end.kind === 'frame' ? !isFrame(end.id) : !isDeskCanvasCard(document.getElementById(end.id)))).map(end => end.id);
+        if (absent.length) return { ok: false, status: 404, code: 'DESK_TARGET_NOT_FOUND', error: `이 보드에 없는 ID라서 잇지 않았습니다: ${absent.join(', ')}. desk_inspect로 지금 있는 카드와 묶음을 확인하세요.` };
+        const there = hand?.joined(check.connector, cleanSpec.id !== undefined);
+        if (there?.kept) return { ok: true, result: { boardId: activeBoardId, connector: there.line, kept: there.kept } };
+        const added = state.canvasConnectors.add(there ? { ...cleanSpec, id: there.line.id } : check.connector);
         if (!added?.ok) return { ok: false, status: 400, error: added?.reason || '커넥터 생성 실패' };
         outcome = { connector: added.connector };
       }
@@ -58386,18 +59404,48 @@
           connectorChanges.push({ id: cid, before: prev, after: next });
         }
       }
+      hand?.noteLines(connectorChanges, agent);
       const undoRes = state.recordAtomicUndoGroup?.(undoGroupId, {
+        rollbackBoardId,
         before: { frames: null, connectors: null, connectorChanges },
         after: { frames: null, connectors: null, connectorChanges, createdCards: [], createdShapes: [] },
         movedItems: [],
       });
-      return { ok: true, result: { boardId: activeBoardId, undoGroupId: undoRes?.undoGroupId || undoGroupId, ...outcome } };
+      return { ok: true, result: { boardId: activeBoardId, undoGroupId: undoRes?.undoGroupId || undoGroupId, ...(undoRes?.undoReceipt ? { undoReceipt: undoRes.undoReceipt } : {}), ...outcome, ...hand?.aboutLine(outcome.connector?.id) } };
     }
 
-    if (op === 'annotate') {
+    if (op === 'annotate' || op === 'annotate_target') {
       const boardDeny = enforceVpcBoardScope();
       if (boardDeny) return boardDeny;
+      const targetCardId = op === 'annotate_target' && safePayload.kind === 'widget'
+        ? sanitizeDeskEntityId(safePayload.targetCardId) : null;
+      const unavailableTarget = () => {
+        const id = targetCardId || sanitizeDeskEntityId(safePayload.targetCardId) || memoId, card = id ? document.getElementById(id) : null;
+        const why = !isDeskCanvasCard(card) ? `이 보드에 없는 카드라 고치지 않았습니다: ${id || '읽을 수 없는 ID'}. 닫혔을 수 있어요. desk_inspect로 지금 있는 카드를 보고, 없으면 targetCardId 없이 새로 놓으세요.`
+          : isCardHumanLocked(card) || card._egdWriting?.() ? '사용자가 지금 쓰고 있는 카드라 그대로 두었습니다. 잠시 뒤 다시 보내거나, targetCardId 없이 새로 놓으세요.'
+            : '이 카드의 내용은 고칠 수 없습니다. 고칠 수 있는 것은 책상에 펼쳐진 메모와 위젯입니다. desk_inspect로 카드의 종류와, 접힌 묶음 안에 있는지를 확인하세요.';
+        return { ok: false, status: 409, code: 'DESK_EDIT_UNAVAILABLE', error: why };
+      };
+      const memoId = hand && safePayload.kind === 'memo'
+        ? sanitizeDeskEntityId(op === 'annotate_target' ? safePayload.targetCardId : hand.memoNamed(safePayload.placementIntent)) : '';
+      if (op === 'annotate_target' && !targetCardId && !memoId) return unavailableTarget();
       const undoGroupId = safeUndoGroupId();
+      state.checkDeskUndoGroup?.(undoGroupId, rollbackBoardId, isCardHumanLocked);
+      if (memoId) {
+        const memo = document.getElementById(memoId);
+        if (!isDeskCanvasCard(memo) || !memo._memoRecord || memo.hidden || memo.inert) return unavailableTarget();
+        const held = hand.wordsHeld(memo, isCardHumanLocked);
+        if (held) return { ok: false, status: 409, code: 'DESK_EDIT_UNAVAILABLE', error: `${held}. 이 메모는 그대로 두었습니다. 덧붙일 말은 새 메모로 그 옆에 놓으세요.` };
+        const { before, after } = hand.rewriteMemo(memo, String(safePayload.text || '').slice(0, 420));
+        const undoRes = state.recordAtomicUndoGroup?.(undoGroupId, {
+          rollbackBoardId,
+          before: { frames: null, connectors: null, updatedWidgets: [{ id: memo.id, memoText: before.text }] },
+          after: { frames: null, connectors: null, createdCards: [], createdShapes: [], updatedWidgets: [{ id: memo.id, memoText: after.text }] },
+          movedItems: JSON.stringify(before.geometry) === JSON.stringify(after.geometry) ? [] : [{ id: memo.id, before: before.geometry, after: after.geometry }],
+        });
+        return { ok: true, result: { boardId: activeBoardId, undoGroupId: undoRes?.undoGroupId || undoGroupId, ...(undoRes?.undoReceipt ? { undoReceipt: undoRes.undoReceipt } : {}),
+          kind: 'memo', createdId: memo.id, updatedExisting: true, ...whereLaid([memo.id]) } };
+      }
       const beforeFrames = state.entityFrames?.serialize?.() || null;
       const beforeConnectors = state.canvasConnectors?.serialize?.() || null;
       const createdCards = [];
@@ -58413,7 +59461,7 @@
       if (safeRequestedId && (safePayload.kind === 'memo' || safePayload.kind === 'widget')
           && document.getElementById(safeRequestedId)
           && !(safePayload.kind === 'widget' && safePayload.placementIntent?.relation === 'update-existing')) {
-        return { ok: false, status: 409, error: '이미 목록에 있습니다.' };
+        return { ok: false, status: 409, error: '같은 id의 카드가 이미 있습니다. 그 내용을 고치려면 targetCardId로 보내세요.' };
       }
       const layoutMod = typeof CanvasLayout !== 'undefined' ? CanvasLayout : null;
       const PLACEMENT_RELATION_MAP = Object.freeze({
@@ -58509,7 +59557,7 @@
         let resolvedGeom = safeGeom;
 
         const skipAutoAudit = safePayload.skipAutoAudit === true || safePayload.autoSelfAudit === false;
-        const runWidgetPostPlacementSelfAudit = (targetCard, isChromeless) => {
+        const runWidgetPostPlacementSelfAudit = (targetCard, isChromeless, allowGeometryRepair = true) => {
           if (typeof isCardFullscreen === 'function' && isCardFullscreen(targetCard)) {
             return { selfAudit: null, autoRepaired: false };
           }
@@ -58547,7 +59595,8 @@
           };
           const camZoom = Number.isFinite(state.zoom) && state.zoom > 0 ? state.zoom : 1;
           const chromeLayerEl = document.getElementById?.('egd-card-chrome-layer') || null;
-          const chromeActive = Boolean(
+          // With the bar at the top edge of the window nothing stands above a card: measured with it, cards that stand clear would count as covering each other.
+          const chromeActive = document?.documentElement?.getAttribute?.('data-egd-edge-context-bar') !== '1' && Boolean(
             document?.documentElement?.getAttribute?.('data-egd-card-chrome-layer') === '1'
             || document?.documentElement?.dataset?.egdCardChromeLayer === '1'
             || (chromeLayerEl && !chromeLayerEl.hidden)
@@ -58567,6 +59616,7 @@
           const SELF_HUD_IDS = ['egd-desk-rail', 'egd-dock', 'egd-side-dock', 'egd-canvas-design-bar', 'egd-storyline-hud', 'egd-desk-minimap', 'egd-preset-bag', 'egd-zoom-indicator'];
           const measureHudRects = () => {
             const out = [];
+            if (typeof hand !== 'undefined' && hand?.whereAre([targetCard.id])[0]?.inView === false) return out; // the tools float over what is in sight now, not over where this card is seen
             for (const hid of SELF_HUD_IDS) {
               const hel = document.getElementById?.(hid) || null;
               if (!hel || !isNodeVis(hel)) continue;
@@ -58611,7 +59661,7 @@
           let finalAudit = first.audit;
           let autoRepaired = false;
 
-          const canMutate = !(typeof isCardFullscreen === 'function' && isCardFullscreen(targetCard))
+          const canMutate = allowGeometryRepair && !(typeof isCardFullscreen === 'function' && isCardFullscreen(targetCard))
             && !(typeof isCardHumanLocked === 'function' && isCardHumanLocked(targetCard));
           if (canMutate && first.audit) {
             const curGeom = persistentEntityGeometry(targetCard);
@@ -58691,7 +59741,7 @@
           };
         };
 
-        if (cleanIntent || !safeGeom) {
+        if (targetCardId || cleanIntent || !safeGeom) {
           const targetSize = {
             width: safeGeom?.width || cleanIntent?.size?.width || recommendedSize?.width || 460,
             height: safeGeom?.height || cleanIntent?.size?.height || recommendedSize?.height || 320,
@@ -58703,19 +59753,28 @@
             chromeless,
             kind: chromeless ? 'artboard' : 'widget',
           };
-          if (liveTopography && typeof layoutMod?.resolveContextualPlacement === 'function') {
-            placementDecision = layoutMod.resolveContextualPlacement(liveTopography, solverIntent);
+          if (targetCardId) {
+            placementDecision = { action: 'update-existing', updateCardId: targetCardId };
+          } else if (liveTopography && typeof layoutMod?.resolveContextualPlacement === 'function') {
+            const decide = passed => layoutMod.resolveContextualPlacement(liveTopography, passed.length ? { ...solverIntent, excludeCardIds: [...(solverIntent.excludeCardIds || []), ...passed] } : solverIntent);
+            placementDecision = hand ? hand.ownGuess(decide) : decide([]);
           }
           const updateCardId = placementDecision?.action === 'update-existing'
             ? (placementDecision.updateCardId || placementDecision.updateExistingCandidate?.cardId || null)
             : null;
           if (updateCardId) {
             const existingCard = document.getElementById(updateCardId);
+            const unread = hand?.unread(existingCard, Boolean(targetCardId)) || false;
+            if (unread && targetCardId) return { ok: false, status: 409, code: 'DESK_EDIT_UNAVAILABLE', error: hand.answered(existingCard) ? `${unread}. 그 답은 그대로 두었습니다. 다시 물으려면 targetCardId 없이 새 카드로 놓으세요.` : `${unread}. egdesk_read_card로 지금 글을 읽고, 사용자가 고친 것을 그대로 담은 spec 전체를 다시 보내세요.` };
             if (
               isDeskCanvasCard(existingCard)
               && typeof existingCard._renderWidgetRecord === 'function'
+              && !unread
               && !isCardHumanLocked(existingCard)
+              && !existingCard._egdWriting?.() // drawn again, a reason that is not sent yet would be gone
+              && (!targetCardId || !existingCard.hidden && !existingCard.inert)
             ) {
+              const asLeft = hand?.asLeft(existingCard);
               const beforeWidget = cloneJson(existingCard._widgetRecord);
               const beforeGeom = persistentEntityGeometry(existingCard);
               const beforePlacementMeta = existingCard._placementMeta ? cloneJson(existingCard._placementMeta) : null;
@@ -58747,7 +59806,8 @@
                   ? beforeRestoreSize.height
                   : beforeGeom?.height;
                 if (
-                  !(typeof isCardFullscreen === 'function' && isCardFullscreen(existingCard))
+                  !targetCardId
+                  && !(typeof isCardFullscreen === 'function' && isCardFullscreen(existingCard))
                   && recommendedSize
                   && Number.isFinite(baseCompareWidth)
                   && Number.isFinite(baseCompareHeight)
@@ -58774,7 +59834,7 @@
                     }
                   }
                 }
-                const selfAuditRes = runWidgetPostPlacementSelfAudit(existingCard, chromeless);
+                const selfAuditRes = runWidgetPostPlacementSelfAudit(existingCard, chromeless, !targetCardId);
                 if (selfAuditRes.autoRepaired) {
                   afterGeom = persistentEntityGeometry(existingCard);
                 }
@@ -58785,6 +59845,7 @@
                     : (beforePlacementMeta?.anchorIds ? [...beforePlacementMeta.anchorIds] : []),
                 };
                 existingCard._placementMeta = nextPlacementMeta;
+                hand?.remark(existingCard, asLeft, { why: cleanIntent?.topic, near: cleanIntent?.anchorIds });
                 let afterRestoreSize = beforeRestoreSize;
                 if (existingCard.classList?.contains?.('egd-card-collapsed')) {
                   if (
@@ -58823,6 +59884,7 @@
                 );
                 const validRestore = (s) => s && Number.isFinite(s.width) && s.width > 0 && Number.isFinite(s.height) && s.height > 0;
                 const undoRes = state.recordAtomicUndoGroup?.(undoGroupId, {
+                  rollbackBoardId,
                   before: {
                     frames: null,
                     connectors: null,
@@ -58853,18 +59915,22 @@
                   result: {
                     boardId: activeBoardId,
                     undoGroupId: undoRes?.undoGroupId || undoGroupId,
+                    ...(undoRes?.undoReceipt ? { undoReceipt: undoRes.undoReceipt } : {}),
                     kind: 'widget',
                     createdId: existingCard.id,
                     updatedExisting: true,
-                    placementDecision: decisionWithId,
-                    ...(selfAuditRes.selfAudit ? { selfAudit: selfAuditRes.selfAudit } : {}),
+                    geometry: persistentEntityGeometry(existingCard),
+                    placementDecision: hand ? { action: 'update-existing', strategy: 'update-existing', updateCardId: existingCard.id } : decisionWithId,
+                    ...whereLaid([existingCard.id]),
+                    ...(selfAuditRes.selfAudit ? { selfAudit: hand ? { ...selfAuditRes.selfAudit, repairSuggestions: hand.ownOnly(selfAuditRes.selfAudit.repairSuggestions) } : selfAuditRes.selfAudit } : {}),
                     autoRepaired: selfAuditRes.autoRepaired,
                     ...(widgetWarnings.length ? { warnings: widgetWarnings } : {}),
                   },
                 };
               }
             }
-            // Existing card could not be updated in place (e.g. human drag mutex): place cleanly beside it instead.
+            if (targetCardId) return unavailableTarget();
+            // When placement was inferred, fall back beside the card if it is busy.
             if (liveTopography && typeof layoutMod?.resolveContextualPlacement === 'function') {
               placementDecision = layoutMod.resolveContextualPlacement(liveTopography, {
                 ...solverIntent,
@@ -58935,9 +60001,18 @@
             anchorIds: cleanIntent.anchorIds ? [...cleanIntent.anchorIds] : [],
           };
         }
-        const selfAuditRes = runWidgetPostPlacementSelfAudit(card, chromeless);
+        // Without a place of its own it goes where all of it can be read in sight; a place the request names stays as named.
+        const ownPlace = !cleanIntent && !placementDecision && Number.isFinite(safeGeom?.x) && Number.isFinite(safeGeom?.y);
+        if (hand && !ownPlace) {
+          const size = { width: safeGeom?.width || cleanIntent?.size?.width || recommendedSize?.width || 460, height: safeGeom?.height || cleanIntent?.size?.height || recommendedSize?.height || 320 };
+          hand.settle(card, { size, least: { width: Math.min(size.width, recommendedSize?.minWidth || 320), height: 150 }, near: cleanIntent?.anchorIds, side: cleanIntent?.preferredSide });
+        }
+        const selfAuditRes = runWidgetPostPlacementSelfAudit(card, chromeless, !hand || ownPlace);
         widgetSelfAudit = selfAuditRes.selfAudit;
         widgetAutoRepaired = selfAuditRes.autoRepaired;
+        hand?.mark(card, { agent, why: cleanIntent?.topic, near: cleanIntent?.anchorIds });
+        if (hand && widgetSelfAudit) widgetSelfAudit.repairSuggestions = hand.ownOnly(widgetSelfAudit.repairSuggestions);
+        if (hand && !ownPlace) placementDecision = hand.decision(card, cleanIntent?.anchorIds); // where it did go, not where it was first meant to
         createdId = card.id;
         createdCards.push({
           id: card.id,
@@ -58945,7 +60020,18 @@
           widget: cloneJson(card._widgetRecord),
           geometry: persistentEntityGeometry(card),
           ...(card._placementMeta ? { placementMeta: cloneJson(card._placementMeta) } : {}),
+          ...hand?.field(card),
         });
+      } else if (safePayload.kind === 'memo' && hand) {
+        const cleanIntent = sanitizePlacementIntent(safePayload.placementIntent);
+        const { width, height } = safePayload.geometry || {};
+        const [made] = hand.lay([{ kind: 'memo', text: safePayload.text, near: cleanIntent?.anchorIds, side: cleanIntent?.preferredSide, topic: cleanIntent?.topic,
+          geometry: cleanIntent ? { width, height } : safePayload.geometry, avoid: safePayload.autoAvoidOverlap === true }], { agent, clear: sanitizeDeskGeometry }).created;
+        const memo = made && document.getElementById(made.id);
+        if (!memo) return { ok: false, status: 500, error: '메모 카드 생성에 실패했습니다.' };
+        if (safeRequestedId) { retargetRestoredEntityId(memo, safeRequestedId); made.id = memo.id; }
+        createdId = memo.id;
+        createdCards.push(made);
       } else if (safePayload.kind === 'memo') {
         const text = String(safePayload.text || '').slice(0, 420);
         const safeGeom = sanitizeDeskGeometry(safePayload.geometry, { minWidth: 160, minHeight: 100 });
@@ -59040,6 +60126,7 @@
           { x: g.x + g.width, y: g.y + g.height },
           { defaultSize: true }
         );
+        hand?.noteShape(shape, agent);
         createdId = shape.id;
         const serializedShape = serializeShapeState(shape);
         if (serializedShape) createdShapes.push(serializedShape);
@@ -59050,18 +60137,25 @@
       state.canvasConnectors?.syncAll?.();
       refreshDeskMinimap?.();
       const undoRes = state.recordAtomicUndoGroup?.(undoGroupId, {
+        rollbackBoardId,
         before: { frames: null, connectors: null },
         after: { frames: null, connectors: null, createdCards, createdShapes },
         movedItems: [],
       });
+      const lost = hand?.absent(sanitizePlacementIntent(safePayload.placementIntent)?.anchorIds) || [];
       return {
         ok: true,
         result: {
           boardId: activeBoardId,
           undoGroupId: undoRes?.undoGroupId || undoGroupId,
+          ...(undoRes?.undoReceipt ? { undoReceipt: undoRes.undoReceipt } : {}),
           kind: payload.kind, createdId, ...(widgetWarnings.length ? { warnings: widgetWarnings } : {}),
+          // Where the card ended up: placement and auto-repair may both have changed what was asked for.
+          ...(createdCards[0]?.geometry ? { geometry: createdCards[0].geometry } : {}),
           ...(placementDecision ? { placementDecision } : {}),
-          ...(placementValidation ? { placementValidation } : {}),
+          ...(placementValidation && !hand ? { placementValidation } : {}),
+          ...whereLaid(createdCards.map(c => c.id)),
+          ...(lost.length ? { notFound: lost } : {}),
           ...(widgetSelfAudit ? { selfAudit: widgetSelfAudit } : {}),
           ...(safePayload.kind === 'widget' ? { autoRepaired: widgetAutoRepaired } : {}),
         },
@@ -59206,6 +60300,8 @@
         || document?.documentElement?.dataset?.egdCardChromeLayer === '1'
         || (chromeLayerEl && !chromeLayerEl.hidden)
       );
+      // With the bar of the chosen card at the top of the Desk, the bars over the cards are gone and lines pass 24px over a card: only a bar that shows takes room.
+      const barsOverCards = document?.documentElement?.getAttribute?.('data-egd-edge-context-bar') !== '1';
       const cameraZoom = Number.isFinite(state.zoom) && state.zoom > 0 ? state.zoom : 1;
       const measureCardOuterRect = (card) => {
         const rect = readClientRect(card);
@@ -59214,7 +60310,7 @@
           || card._widgetRecord?.variant === 'artboard'
           || card.dataset?.widgetVariant === 'artboard';
         if (chromeLayerActive && !isArtboard) {
-          let chromeBarHeight = Math.round(32 * Math.min(1, cameraZoom));
+          let chromeBarHeight = barsOverCards ? Math.round(32 * Math.min(1, cameraZoom)) : 0;
           if (chromeLayerEl && card.id && typeof chromeLayerEl.querySelector === 'function') {
             try {
               const escId = typeof CSS !== 'undefined' && typeof CSS.escape === 'function' ? CSS.escape(card.id) : card.id;
@@ -59737,6 +60833,7 @@
           cardRects: visibleCards,
           cardWorldRect: cardWorldRects.get(card.id) || null,
           cardWorldRects,
+          movableCardIds: [card.id],
           strictAlignment,
           rectScale: cameraZoom,
         });
@@ -59779,6 +60876,7 @@
             cardRects: visibleCards,
             cardWorldRect: cardWorldRects.get(card.id) || null,
             cardWorldRects,
+            movableCardIds: targetCards.map(entry => entry.id),
             strictAlignment,
             rectScale: cameraZoom,
           });
@@ -59952,6 +61050,8 @@
         };
       }
 
+      if (hand && geometryAudit?.repairSuggestions) geometryAudit.repairSuggestions = hand.ownOnly(geometryAudit.repairSuggestions);
+      const outOfSight = (hand?.whereAre(auditedCardIds) || []).filter(card => !card.inView);
       const liveSnap = buildLiveDeskInspectSnapshot();
       const topo = liveSnap?.topography || null;
       const safeSnapCards = Array.isArray(liveSnap?.cards)
@@ -60074,6 +61174,7 @@
           auditedCardIds,
           geometryAudit,
           repairSuggestions: Array.isArray(geometryAudit?.repairSuggestions) ? geometryAudit.repairSuggestions : [],
+          ...(outOfSight.length ? { outOfSight } : {}),
           topographySummary,
         },
       };
@@ -60083,6 +61184,10 @@
       const boardDeny = enforceVpcBoardScope();
       if (boardDeny) return boardDeny;
       if (!state.spatialStoryline?.register) return { ok: false, status: 503, error: 'Storyline controller unavailable' };
+      // A step leads to a card or a group of this board. With none of them here, the one that is offered now stays.
+      const steps = Array.isArray(safePayload.steps) ? safePayload.steps : [];
+      const notFound = typeof storylineTargetOf === 'function' ? [...new Set(steps.filter(step => step?.targetId && !storylineTargetOf(step)?.here).map(step => step.targetId))] : [];
+      if (notFound.length && steps.every(step => notFound.includes(step?.targetId))) return { ok: false, status: 404, code: 'DESK_TARGET_NOT_FOUND', error: `이 보드에 없는 ID라서 흐름을 만들지 않았습니다: ${notFound.join(', ')}. desk_inspect로 지금 있는 카드와 묶음을 확인하세요.` };
       const reg = state.spatialStoryline.register(stripProtoKeys(safePayload));
       if (!reg?.ok) return { ok: false, status: 400, error: reg?.error || 'Storyline 등록 실패' };
       const kept = typeof keepAgentStoryline === 'function' ? keepAgentStoryline(activeBoardId, reg.storyline) : null; // null while EGDESK_DESK_AUTHORING_PLUS is off
@@ -60093,6 +61198,7 @@
           storyline: kept?.ok ? state.spatialStoryline.getStoryline() : reg.storyline,
           cameraMoved: false,
           entryChipLabel: reg.entryChipLabel,
+          ...(notFound.length ? { notFound } : {}),
           ...(kept?.ok === false ? { saved: false, notSavedReason: kept.error } : {}),
         },
       };
@@ -60101,11 +61207,63 @@
     return { ok: false, status: 400, error: `Unknown desk command op: ${op}` };
   }
 
+  async function lookAtProjectDesk(payload, obstruction) {
+    if (!Services.prefs.getBoolPref('egdesk.project.startAtDesk', false)) {
+      return { ok: false, status: 403, code: 'PROJECT_DESK_ONLY' };
+    }
+    let card = null;
+    if (!obstruction && payload.cardId) {
+      card = document.getElementById(payload.cardId);
+      if (!isDeskCanvasCard(card) || card.hidden || card.inert || !card.getClientRects().length) {
+        return { ok: false, status: 404, code: 'CARD_OUTSIDE_VIEW' };
+      }
+    }
+    const Look = ChromeUtils.importESModule('chrome://userchrome/content/EGDeskProjectLook.sys.mjs');
+    const rect = Look.projectLookRect(window.innerWidth, window.innerHeight, card?.getBoundingClientRect());
+    if (!rect) return { ok: false, status: 404, code: 'CARD_OUTSIDE_VIEW' };
+    const shot = await Look.captureProjectLook({ window, document, rect,
+      frames: recordingMaskFrames, chromeCovers: recordingChromeCovers });
+    return { ok: true, result: { ...shot, obstruction: obstruction || deskSurfaceObstruction() } };
+  }
+
   async function handleDeskCommandBridgeEvent(event, fetchFn) {
     if (!event || event.type !== 'desk.command' || !event.requestId) return false;
     let outcome;
     try {
-      outcome = executeDeskToolCommand(event.op, event.payload || {});
+      const obstruction = event.op === 'inspect' ? null : deskSurfaceObstruction();
+      if (event.op === 'look') {
+        outcome = await lookAtProjectDesk(event.payload || {}, obstruction);
+      } else if (obstruction === 'window-dialog') {
+        outcome = { ok: false, status: 409, code: 'DESK_WINDOW_DIALOG',
+          error: 'Firefox 대화상자가 책상을 가리고 있습니다. 사용자가 창에서 선택하면 책상을 다시 확인하세요.' };
+      } else if (obstruction === 'initial-browser') {
+        outcome = { ok: false, status: 409, code: 'DESK_BEHIND_BROWSER',
+          error: '처음 열린 브라우저가 책상을 덮고 있습니다. 책상으로 들어간 뒤 다시 확인하세요.' };
+      } else if (event.op === 'arrange_lookup') {
+        // Files are named as their folder card shows them, cards of an earlier day by the id they had. Both are looked up before anything opens.
+        const payload = event.payload || {}, openCards = Array.isArray(payload.openCards) ? payload.openCards : [];
+        outcome = typeof agentDesk === 'undefined' || !agentDesk || payload.vpcMode || Array.isArray(payload.vpcAllowedBoardIds)
+          ? { ok: false, status: 409, code: 'DESK_FILES_UNAVAILABLE', error: '이 책상에서는 파일이나 지난 카드를 열 수 없습니다.' }
+          : await executeDeskToolCommand(openCards.some(card => card?.kind === 'ontology') ? 'arrange_ontology' : 'arrange', { ...payload, openCards: await agentDesk.lookUp(openCards) });
+      } else {
+        outcome = await executeDeskToolCommand(event.op, event.payload || {});
+      }
+      // The lines from the chosen or pointed card run to where the other cards lie now.
+      if (typeof deskPhysicsScheduleRelations === 'function') deskPhysicsScheduleRelations(); // EGDESK_DESK_OBJECT_PHYSICS (default off)
+      const focus = outcome?.result?.ontology;
+      if (outcome?.ok && focus?.cardId && !outcome.result.dryRun) {
+        // Tied memos return to the front on the next frame. Do not report
+        // a transient hit, or wait indefinitely for a background window.
+        const painted = await new Promise(resolve => {
+          const timer = window.setTimeout(() => resolve(false), 200);
+          window.requestAnimationFrame(() => window.requestAnimationFrame(() => {
+            window.clearTimeout(timer);
+            resolve(true);
+          }));
+        });
+        outcome.result.ontologyInView = painted &&
+          document.getElementById(focus.cardId)?._ontologyEndpointsInView?.(focus) === true;
+      }
     } catch (err) {
       outcome = { ok: false, status: 500, error: err?.message || 'Desk command execution error' };
     }
@@ -65750,11 +66908,13 @@
       else closing = false;
     };
 
+    const closeName = options.closeName || ({ memo: '메모', browser: '웹 카드', file: '파일', ontology: '기억 지도', terminal: '터미널', chat: '대화' }[kind] || '카드');
+    const closeLabel = `${closeName} 닫기`;
     const closeControl = el('span', {
       class: 'egd-card-dot egd-card-dot-close egd-desk-window-control',
       role: 'button',
       tabindex: '0',
-      title: '카드 닫기',
+      title: closeLabel,
       onclick: (ev) => { ev.stopPropagation(); requestClose(); },
     });
     // UX-06: the yellow dot folds the window to its title row. A window type
@@ -65784,7 +66944,7 @@
         toggleCardFullscreen(root);
       },
     });
-    closeControl.setAttribute('aria-label', '카드 닫기');
+    closeControl.setAttribute('aria-label', closeLabel);
     for (const control of [closeControl, minimizeControl, maximizeControl]) {
       control.addEventListener('keydown', (ev) => {
         if (ev.isComposing || ev.keyCode === 229) return;
@@ -65872,13 +67032,13 @@
       el('div', { class: 'egd-card-dots-shell' },
         el('div', { class: 'egd-card-dots' }, closeControl, minimizeControl, maximizeControl),
       ),
-      el('span', { class: 'egd-window-grip', 'aria-hidden': 'true' }, deskIcon('grip')),
+      el('span', { class: 'egd-window-grip', title: '카드 이동', 'aria-hidden': 'true' }, deskIcon('grip')),
       identity,
       boardMetadata,
       boardMenu,
       actions,
       pinSideButton,
-      typeof cardHeadCloseButton === 'function' ? cardHeadCloseButton(requestClose) : null,
+      typeof cardHeadCloseButton === 'function' ? cardHeadCloseButton(requestClose, closeLabel) : null,
     );
     const header = el('div', {
       class: ['egd-card-header', 'egd-desk-window-header', options.headerClassName]
@@ -65947,7 +67107,7 @@
           || (Boolean(ev.target?.closest?.('.egd-card-header, .egd-chat-card-header'))
             && !ev.target?.closest?.('input, button, textarea, select, .egd-card-dot, [data-no-window-drag], .egd-desk-window-toolbar'))
         );
-        focus(isDragOrResize ? { skipClearance: true } : undefined);
+        focus({ skipClearance: isDragOrResize, userSelection: ev.button === 0 && ev.isTrusted });
       }
     };
     root.addEventListener('mousedown', onRootMouseDown, true);
@@ -66419,6 +67579,7 @@
   }
 
   const spawnOntologyMapCard = surfaceForward('ontology', 'spawnOntologyMapCard');
+  const fileConcepts = surfaceForward('ontology', 'fileConcepts');
 
   state.cardHighlights = (() => {
     try {
@@ -66634,7 +67795,7 @@
       // and would run this sync again on every frame.
       const text = linked.length ? `→ ${linked[0]}${linked.length > 1 ? ` 외 ${linked.length - 1}개` : ''}` : anchorState === 'free' ? '위치 고정' : anchorState === 'missing' ? '대상 없음' : `📎 ${label || '카드'}`;
       if (badge.textContent !== text) badge.textContent = text;
-      badge.hidden = anchorState === 'free' && !linked.length; // tied to nothing is the plain case: nothing to tell
+      badge.hidden = anchorState === 'missing' || (anchorState === 'free' && !linked.length);
       const goTo = anchorState === 'attached' ? label || '카드' : linked[0] || '';
       if (badge.setAttribute && badge.dataset && (badge.dataset.goTo || '') !== goTo) {
         badge.dataset.goTo = goTo;
@@ -66642,7 +67803,14 @@
         if (goTo) { badge.tabIndex = 0; badge.setAttribute('aria-label', `${goTo} 위치로 이동`); }
         else { badge.removeAttribute('tabindex'); badge.removeAttribute('aria-label'); }
       }
-      badge.title = anchorState === 'missing' ? '이 메모가 붙어 있던 카드가 닫혔습니다. 마지막 위치에 남아 있습니다.' : anchorState === 'free' ? '캔버스 위치에 고정된 메모' : `${label || '카드'} 위에 붙은 메모 · 카드가 움직이면 따라갑니다`;
+      badge.title = anchorState === 'missing' ? '이 메모가 붙어 있던 카드가 닫혔습니다. 마지막 위치에 남아 있습니다.' : anchorState === 'free' ? (goTo ? `${goTo} 위치로 이동 · 메모는 제자리에 남습니다` : '캔버스 위치에 고정된 메모') : `${goTo} 위치로 이동 · 카드가 움직이면 따라갑니다`;
+      const links = root.querySelector('.egd-memo-links') || root._deskWindowShell?.slots?.actions?.querySelector?.('.egd-memo-links');
+      if (links) {
+        const caption = anchorState === 'attached' ? '떼기…' : '연결';
+        const hint = anchorState === 'attached' ? `${goTo}에서 떼거나 다른 창과 연결합니다. 메모는 제자리에 남습니다.` : '이 메모의 연결 끊기 · 다른 창도 잇기';
+        if (links.textContent !== caption) links.textContent = caption;
+        if (links.title !== hint) links.title = hint;
+      }
     }
   }
 
@@ -66656,8 +67824,9 @@
         if (changed || !root.style.height) root.style.height = `${frame.height}px`;
       }
     }
+    const shown = root.dataset.memoExpanded !== undefined; // a memo only now put on the Desk stands at its first line, and setting that lays out the whole window
     root.dataset.memoExpanded = nextExpanded;
-    if (nextExpanded === 'false') {
+    if (shown && nextExpanded === 'false') {
       const ta = root.querySelector?.('.egd-memo-text');
       if (ta && (typeof document === 'undefined' || document.activeElement !== ta)) {
         try { ta.scrollTop = 0; } catch {}
@@ -66968,8 +68137,7 @@
     } catch (error) { boardNotice(ErrorText.extractErrorText(error)); return false; }
   }
 
-  // What follows the anchor state on the memo: its line, and for '대상 없음'
-  // the row that names the closed window and offers [다시 연결] [삭제].
+  // The tether and the note below the body follow the anchor's availability.
   function syncMemoLinkUi(root, shared) {
     if (!root?._memoRecord) return;
     syncMemoTether(root, shared);
@@ -66982,7 +68150,7 @@
     parts.row.hidden = anchorState !== 'missing' && !picking;
     const name = root._memoSeenTarget || (anchor?.kind === 'card' && anchor.label) || '';
     // Text is written only when it changed (see syncMemoCardPosition).
-    const labelText = picking ? '연결할 창을 누르세요 · Esc 취소' : name ? `원래 창: ${name}` : '붙어 있던 창이 닫혔습니다';
+    const labelText = picking ? '연결할 창을 누르세요 · Esc 취소' : name ? `닫힘 · ${name}` : '연결한 창이 닫혔습니다';
     if (parts.label.textContent !== labelText) parts.label.textContent = labelText;
     parts.label.title = picking ? '' : name ? `이 메모가 붙어 있던 창: ${name} (닫힘)` : '';
     const relinkText = picking ? '취소' : '다시 연결';
@@ -67077,6 +68245,60 @@
     // The memo changed size: lines and their names are laid out against the new frame, not at the next click.
     if (unfolded !== root.dataset?.memoExpanded) state.canvasConnectors?.scheduleSyncAll?.();
     markAgendaDirty(reason, root);
+  }
+
+  // The head menu can follow the same tie in either direction. Read the
+  // Desk only on demand, never while painting lines or moving the camera.
+  function memoNavigationRows(card, row) {
+    const layer = document.getElementById('egd-canvas-layer');
+    const onDesk = node => node?.isConnected && node.parentNode === layer && !node.hidden && !node._egdClosed
+      && !node.dataset.jointManaged && !node._sideDockSnapshot && !node.classList.contains('egd-board-missing')
+      && node.classList.contains('egd-canvas-card') && document.getElementById(node.id) === node;
+    if (!onDesk(card) || state.cardFullscreen) return [];
+    const ids = note => MemoLink.memoNavigationIds(note._memoRecord, note.dataset.memoAnchor === 'attached');
+    const fromMemo = !!card._memoRecord;
+    const destinations = fromMemo ? ids(card) : null;
+    // The badge already covers a single destination, except when the anchor is missing.
+    if (fromMemo && destinations.size <= 1 && card.dataset.memoAnchor !== 'missing') return [];
+    const peers = fromMemo
+      ? Array.from(destinations, id => document.getElementById(id)).filter(node => onDesk(node) && !node._memoRecord)
+      : memoCards().filter(note => onDesk(note) && ids(note).has(card.id));
+    const counts = new Map();
+    const entries = peers.map(peer => {
+      const name = fromMemo ? minimapEntityTitle(peer) : MemoState.memoName(peer._memoRecord);
+      const key = String(name).trim().replace(/\s+/g, ' ').normalize();
+      const ordinal = (counts.get(key) || 0) + 1;
+      counts.set(key, ordinal);
+      return { peer, name, key, ordinal };
+    });
+    return entries.map(({ peer, name, key, ordinal }) => {
+      // Put the number before the title so it survives the menu's ellipsis.
+      const number = counts.get(key) > 1 ? ` (${ordinal})` : '';
+      const label = `${fromMemo ? '카드' : '메모'}로 이동${number} · ${name}`;
+      return row(label, 'placement-memo-jump', () => {
+        // A menu may outlive a link or even the card carrying that id.
+        const [note, target] = fromMemo ? [card, peer] : [peer, card];
+        if (!onDesk(card) || !onDesk(peer) || !ids(note).has(target.id)) {
+          boardNotice('메모의 연결을 찾을 수 없습니다.');
+          return;
+        }
+        if (state.panModifier || state.cardFullscreen) return;
+        focusCanvasCard(peer);
+        revealRecordChatCard(peer);
+        const grip = state.cardChromeLayer?.getItemForCard?.(peer.id)?.querySelector?.('.egd-card-chrome-grip');
+        const head = grip?.tabIndex >= 0 && grip.getClientRects().length ? grip : peer.querySelector('.egd-card-header');
+        if (head?.tabIndex >= 0) head.focus({ preventScroll: true });
+      }, 'own');
+    });
+  }
+
+  // The placement menu fits its position to the width and height of one-line
+  // entries. Keep the full title on each button and scroll a long list in place.
+  function fitMemoNavigationMenu(menu, width) {
+    Object.assign(menu.style, { width: `${width}px`, maxHeight: `calc(100vh - ${menu.style.top} - 8px)`, overflowY: 'auto' });
+    for (const button of menu.querySelectorAll('[data-testid="placement-memo-jump"]')) {
+      Object.assign(button.style, { whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' });
+    }
   }
 
   // The name on the memo leads to that window: it is selected, and the view moves only when part of it is off screen.
@@ -67436,7 +68658,9 @@
     if (toggle) { toggle.textContent = memo.expanded ? '접기' : '펼치기'; toggle.setAttribute('aria-expanded', String(memo.expanded)); }
     const resolve = root.querySelector('.egd-memo-resolve') || shell.slots?.toolbar?.querySelector?.('.egd-memo-resolve');
     if (resolve) {
-      resolve.textContent = memo.resolved ? '다시 할 일로' : '끝난 일로 표시';
+      // A box to tick, by the look. Where no box is drawn, from far away and without the look, the words say what a press does.
+      resolve.dataset.barWords = memo.resolved ? '다시 할 일로' : '끝난 일로 표시';
+      resolve.textContent = typeof designVirtualWatch !== 'undefined' && designVirtualWatch?.isOn?.() === true ? '끝난 일' : resolve.dataset.barWords;
       resolve.title = memo.resolved ? '흐려진 글을 다시 또렷하게 보입니다.' : '끝난 일로 표시합니다. 글이 흐려질 뿐 지워지지 않습니다.';
       resolve.setAttribute('aria-pressed', String(memo.resolved));
       if (typeof syncMemoResolve === 'function') syncMemoResolve(root, resolve);
@@ -67538,6 +68762,146 @@
     if (typeof accentRoleDisciplineDecorateMemoAsk === 'function') accentRoleDisciplineDecorateMemoAsk(askButton); // EGDESK_ACCENT_ROLE_DISCIPLINE (default off)
   }
 
+  // The memo editor keeps its own steps. Firefox may merge typing across a newline.
+  function bindMemoTextHistory(textarea, onChange, now = () => performance.now(), onAvailabilityChange = () => {}) {
+    const undo = [], redo = [];
+    const updateCommands = () => {
+      onAvailabilityChange();
+      textarea.ownerDocument?.defaultView?.goUpdateUndoEditMenuItems?.();
+    };
+    const snapshot = () => ({ value: textarea.value, start: textarea.selectionStart,
+      end: textarea.selectionEnd, direction: textarea.selectionDirection });
+    let current = snapshot(), before = null, composition = null, lastEdit = null;
+    const sync = (live) => {
+      if (live.value === current.value) return;
+      // A Desk-level undo or other external text replacement starts a new editor history.
+      undo.length = redo.length = 0;
+      lastEdit = null;
+      current = live;
+    };
+    const record = (from, to, kind) => {
+      sync(from);
+      if (from.value === to.value) return;
+      const at = now();
+      const typing = kind === 'insertText' || kind === 'deleteContentBackward' || kind === 'deleteContentForward';
+      const merge = typing && kind === lastEdit?.kind && at - lastEdit.at < 750
+        && from.start === from.end && from.start === current.start && from.end === current.end;
+      const updateMenu = !undo.length || redo.length > 0;
+      if (merge) undo.at(-1).after = to;
+      else {
+        undo.push({ before: from, after: to });
+        if (undo.length > 100) undo.shift();
+      }
+      redo.length = 0;
+      current = to;
+      lastEdit = { kind, at };
+      if (updateMenu) updateCommands();
+    };
+    const restore = (forward) => {
+      sync(snapshot());
+      lastEdit = before = null;
+      const step = (forward ? redo : undo).pop();
+      if (!step) return;
+      (forward ? undo : redo).push(step);
+      const next = forward ? step.after : step.before;
+      textarea.value = next.value;
+      textarea.setSelectionRange(next.start, next.end, next.direction);
+      current = next;
+      onChange();
+      updateCommands();
+    };
+    // Firefox's Edit menu and textarea context menu both dispatch these
+    // commands to the focused field. Other edit commands keep their controller.
+    const supportsCommand = command => command === 'cmd_undo' || command === 'cmd_redo';
+    const isCommandEnabled = command => supportsCommand(command) && !composition
+      && textarea.value === current.value && (command === 'cmd_undo' ? undo : redo).length > 0;
+    const controller = {
+      supportsCommand, isCommandEnabled,
+      doCommand(command) { if (isCommandEnabled(command)) restore(command === 'cmd_redo'); },
+      onEvent() {},
+    };
+    textarea.controllers?.insertControllerAt(0, controller);
+    textarea.addEventListener('beforeinput', (ev) => {
+      if (composition || ev.isComposing) return;
+      if (ev.cancelable && (ev.inputType === 'historyUndo' || ev.inputType === 'historyRedo')) {
+        ev.preventDefault();
+        restore(ev.inputType === 'historyRedo');
+      } else before = snapshot();
+    });
+    textarea.addEventListener('input', (ev) => {
+      if (composition || ev.isComposing) return;
+      const kind = ev.data?.includes('\n') ? 'insertLineBreak' : ev.inputType;
+      record(before || current, snapshot(), kind);
+      before = null;
+    });
+    const commitComposition = () => {
+      if (!composition) return;
+      const from = composition;
+      composition = null;
+      record(from, snapshot(), 'insertText');
+      updateCommands();
+    };
+    textarea.addEventListener('compositionstart', () => { composition = snapshot(); before = null; updateCommands(); });
+    textarea.addEventListener('compositionend', commitComposition);
+    textarea.addEventListener('blur', () => { commitComposition(); before = lastEdit = null; });
+    textarea.addEventListener('keydown', (ev) => {
+      if (ev.defaultPrevented || composition || ev.isComposing || ev.keyCode === 229 || ev.which === 229
+        || ev.altKey || !(ev.metaKey || ev.ctrlKey)) return;
+      const key = ev.key?.toLowerCase();
+      const redoKey = ev.ctrlKey && !ev.metaKey && !ev.shiftKey && key === 'y';
+      if (key !== 'z' && !redoKey) return;
+      ev.preventDefault();
+      ev.stopPropagation();
+      restore(redoKey || ev.shiftKey);
+    });
+    return controller;
+  }
+
+  function bindMemoSaveFeedback(notice, initialText) {
+    let text = initialText, savedText = initialText, lastFinishedText = initialText;
+    let finished = true, timer = 0;
+    const show = (kind, message) => {
+      if (notice.textContent === message) return;
+      notice.dataset.state = kind;
+      notice.textContent = message;
+    };
+    const clear = () => {
+      if (timer) clearTimeout(timer);
+      timer = 0;
+      show('', '');
+    };
+    // Said at each pause while the writer is still here, and read aloud only once they leave.
+    const confirm = () => {
+      if (text !== savedText) return;
+      notice.setAttribute('aria-live', finished ? 'polite' : 'off');
+      if (text !== lastFinishedText) show('saved', '저장됨');
+      if (!finished) return;
+      lastFinishedText = text;
+      if (notice.dataset.state === 'saved' && !timer) timer = setTimeout(clear, 2400);
+    };
+    return {
+      edit(next) {
+        if (next === text) return;
+        text = next;
+        finished = false;
+        if (notice.dataset.state !== 'failed') clear();
+      },
+      finish() {
+        finished = true;
+        confirm();
+      },
+      record(snapshotText, saved) {
+        if (saved) savedText = snapshotText;
+        if (snapshotText !== text) return;
+        if (saved) {
+          if (notice.dataset.state === 'failed') clear();
+          confirm();
+        } else if (text !== savedText) show('failed', '저장 실패');
+      },
+      clear,
+    };
+  }
+
   // One memo card on the Canvas. point: where it is dropped (world); record:
   // a saved MemoRecord to restore; anchorCards default to what is on screen.
   function spawnMemoCard(options = {}) {
@@ -67550,7 +68914,7 @@
       memo = options.record ? MemoState.normalizeMemoRecord(options.record, { now }) : MemoState.createMemoRecord({
         id: options.id || `memo-${now.toString(36)}-${Math.random().toString(36).slice(2, 8)}`,
         seq: MemoState.nextMemoSeq(memoCards().map(root => root._memoRecord)),
-        point: options.point, cards, target: options.target || null, text: options.text || '', now,
+        point: options.point, cards: options.freeAnchor ? [] : cards, target: options.target || null, text: options.text || '', author: options.author || null, now,
       });
     } catch (error) {
       // A saved record that cannot be read becomes a Board '구성원 다시 확인' placeholder, not a blank memo.
@@ -67594,10 +68958,11 @@
         ev.stopPropagation();
       } }));
     shell.slots.toolbar.appendChild(shell.slots.actions);
-    shell.slots.actions.appendChild(el('button', {
+    // Done is said of what is written, closing of the card. The box to tick stands under the writing, and closing alone at the end of the head.
+    const resolveButton = el('button', {
       type: 'button', class: 'egd-memo-resolve egd-desk-window-action', data: { testid: 'memo-resolve', noWindowDrag: 'true' },
       onclick: (ev) => { ev.stopPropagation(); root._closeMemoLinkMenu?.(); updateMemoRecord(root, MemoState.setMemoResolved(root._memoRecord, !root._memoRecord.resolved), 'memo-resolve'); if (typeof recordMemoResolvedStep === 'function') recordMemoResolvedStep(root); },
-    }, '끝난 일로 표시'));
+    }, '끝난 일');
     if (typeof MemoLink !== 'undefined') shell.slots.actions.appendChild(el('button', {
       type: 'button', class: 'egd-memo-links egd-desk-window-action', 'aria-haspopup': 'menu', 'aria-expanded': 'false',
       title: '이 메모의 연결 끊기 · 다른 창도 잇기', data: { testid: 'memo-links', noWindowDrag: 'true' },
@@ -67610,6 +68975,9 @@
 
     // Body: the user's text. Saving it never calls an Agent.
     let saveTimer = 0, composingMemoBody = false;
+    const saveNotice = el('span', { class: 'egd-memo-save-notice', 'aria-live': 'polite', 'aria-atomic': 'true', data: { testid: 'memo-save-notice' } });
+    const saveFeedback = bindMemoSaveFeedback(saveNotice, memo.text);
+    root._noteMemoTextSave = saveFeedback.record;
     const stageText = () => {
       const next = MemoState.editMemoText(root._memoRecord, textarea.value);
       if (next === root._memoRecord) return;
@@ -67618,6 +68986,7 @@
       // replace the user's still-unsaved textarea/caret.
       root._memoRecord = next;
       root._memoTextDirty = true;
+      saveFeedback.edit(next.text);
       syncMemoName(root);
       if (typeof syncMemoResolve === 'function') syncMemoResolve(root);
       // Body input changes only the existing revision notes, never the reply
@@ -67631,6 +69000,9 @@
         if (root._memoTextDirty) {
           delete root._memoTextDirty;
           markAgendaDirty('memo-edit', root);
+          if (state.surface?.recoveryProtected || (state.codex?.legacyChatBackupRequired && !state.codex.legacyChatBackupKey)) {
+            saveFeedback.record(root._memoRecord.text, false);
+          }
         }
       }
       catch (error) { boardNotice(ErrorText.extractErrorText(error)); }
@@ -67639,13 +69011,15 @@
       if (saveTimer) { clearTimeout(saveTimer); saveTimer = 0; }
       try { stageText(); } catch {}
     };
+    const onTextChange = () => {
+      try { stageText(); } catch (error) { boardNotice(ErrorText.extractErrorText(error)); return; }
+      if (saveTimer) clearTimeout(saveTimer);
+      saveTimer = setTimeout(saveText, 400);
+    };
     const textarea = el('textarea', {
       class: 'egd-memo-text', placeholder: '메모를 입력합니다', dir: 'auto', 'aria-label': '메모 본문', maxlength: String(MemoState.MEMO_LIMITS.text),
       data: { testid: 'memo-text' },
-      oninput: () => {
-        try { stageText(); } catch (error) { boardNotice(ErrorText.extractErrorText(error)); return; }
-        if (saveTimer) clearTimeout(saveTimer); saveTimer = setTimeout(saveText, 400);
-      },
+      oninput: onTextChange,
       onkeydown: (ev) => {
         if (ev.key === 'Escape' && !ev.defaultPrevented && !ev.repeat && !ev.isComposing && !composingMemoBody
           && ev.keyCode !== 229 && ev.which !== 229 && !state.cardFullscreen?.cardId
@@ -67656,31 +69030,58 @@
           if (title?.tabIndex >= 0 && title.getClientRects().length) {
             title.focus({ preventScroll: true });
             if (document.activeElement === title) {
+              root._memoReturn?.putDown();
               ev.preventDefault();
               ev.stopPropagation();
               return;
             }
           }
         }
-        if ((ev.metaKey || ev.ctrlKey) && ev.key?.toLowerCase?.() === 's' && !ev.isComposing && !composingMemoBody && ev.keyCode !== 229) {
+        if ((ev.metaKey || ev.ctrlKey) && ev.key?.toLowerCase?.() === 's' && !ev.isComposing && !composingMemoBody && ev.keyCode !== 229 && ev.which !== 229) {
           ev.preventDefault();
           ev.stopPropagation();
           if (saveTimer) { clearTimeout(saveTimer); }
           saveText();
-          if (typeof boardDoneNotice === 'function') boardDoneNotice('메모를 저장했습니다.');
+          saveFeedback.finish();
+          if (!persistDeskSession({ reason: 'explicit' })) saveFeedback.record(root._memoRecord.text, false);
         }
       },
-      onblur: () => {
+      onblur: (ev) => {
         composingMemoBody = false;
         delete textarea._egdImeComposing;
         delete root._egdImeComposing;
+        if (ev?.relatedTarget === undoButton) return;
         if (saveTimer) { clearTimeout(saveTimer); saveText(); }
+        saveFeedback.finish();
+        root._memoReturn?.leave();
         if (root.dataset?.memoExpanded !== 'true') {
           try { textarea.scrollTop = 0; } catch {}
         }
       },
     });
+    if (typeof MemoReturn !== 'undefined' && MemoReturn) root._memoReturn = MemoReturn.createMemoReturn(root, textarea);
     textarea.value = memo.text;
+    const syncUndoButton = (focused = textarea.ownerDocument?.activeElement) => {
+      undoButton.hidden = (focused !== textarea && focused !== undoButton) || !textHistory.isCommandEnabled('cmd_undo');
+    };
+    const textHistory = bindMemoTextHistory(textarea, onTextChange, undefined, syncUndoButton);
+    const undoButton = el('button', {
+      type: 'button', class: 'egd-memo-text-undo', hidden: true, 'aria-label': '메모에 방금 쓴 글 되돌리기',
+      data: { testid: 'memo-text-undo', noWindowDrag: 'true' },
+      onmousedown: (ev) => { if (ev.button === 0) ev.preventDefault(); },
+      onblur: (ev) => {
+        syncUndoButton(ev.relatedTarget);
+        if (ev.relatedTarget !== textarea) saveFeedback.finish();
+      },
+      onclick: (ev) => {
+        ev.stopPropagation();
+        if (!textHistory.isCommandEnabled('cmd_undo')) return;
+        textarea.focus({ preventScroll: true });
+        textHistory.doCommand('cmd_undo');
+      },
+    }, '방금 쓴 글 되돌리기');
+    textarea.addEventListener('focus', () => syncUndoButton(textarea));
+    textarea.addEventListener('blur', (ev) => syncUndoButton(ev.relatedTarget));
     if (typeof watchMemoText === 'function') watchMemoText(root, textarea);
     textarea.addEventListener('compositionstart', () => { composingMemoBody = true; textarea._egdImeComposing = true; root._egdImeComposing = true; });
     textarea.addEventListener('compositionend', () => { composingMemoBody = false; delete textarea._egdImeComposing; delete root._egdImeComposing; });
@@ -67752,7 +69153,7 @@
         if (talk) renderMemoCard(root);
       } }, 'Agent에게 묻기…');
     const askRow = el('div', { class: 'egd-memo-ask', data: { testid: 'memo-ask' } }, select, question, askButton);
-    // '대상 없음': the window this memo was on is closed. Shown by syncMemoLinkUi.
+    // The window this memo was on is closed. Shown by syncMemoLinkUi.
     const missingLabel = el('span', { class: 'egd-memo-missing-label', data: { testid: 'memo-missing-label' } });
     const relinkButton = el('button', { type: 'button', class: 'egd-memo-relink', 'aria-pressed': 'false', data: { testid: 'memo-relink' },
       title: '다음에 누르는 창에 이 메모를 연결합니다. 메모는 지금 자리에 그대로 있습니다.',
@@ -67760,13 +69161,21 @@
       onclick: (ev) => { ev.stopPropagation(); toggleMemoRelink(root, { keyboard: ev.detail === 0 }); } }, '다시 연결');
     const removeButton = el('button', { type: 'button', class: 'egd-memo-remove', data: { testid: 'memo-remove' },
       title: '이 메모를 닫아 지웁니다.',
-      onclick: (ev) => { ev.stopPropagation(); closeCanvasCard(root); } }, '삭제');
-    root._memoMissing = { row: el('div', { class: 'egd-memo-missing', role: 'group', 'aria-label': '대상이 없는 메모', hidden: true, data: { testid: 'memo-missing' } },
+      onclick: (ev) => { ev.stopPropagation(); closeCanvasCard(root); } }, '메모 삭제');
+    root._memoMissing = { row: el('div', { class: 'egd-memo-missing', role: 'group', 'aria-label': '닫힌 연결 창', hidden: true, data: { testid: 'memo-missing' } },
       missingLabel, relinkButton, removeButton), label: missingLabel, relink: relinkButton, remove: removeButton };
     // CNV-06: the window list for [다시 연결] from the keyboard, and the [연결] menu.
     root._memoRelinkList = el('div', { class: 'egd-memo-relink-list', role: 'listbox', hidden: true, data: { testid: 'memo-relink-list' } });
     root._memoLinkMenu = el('div', { class: 'egd-memo-unlink-menu', role: 'menu', 'aria-label': '메모 연결', hidden: true, data: { testid: 'memo-link-menu' } });
-    shell.slots.content.appendChild(el('div', { class: 'egd-memo-body' }, root._memoMissing.row, root._memoRelinkList, root._memoLinkMenu, textarea, status));
+    const editorTools = el('div', { class: 'egd-memo-editor-tools' }, undoButton, resolveButton, saveNotice);
+    const paper = el('div', { class: 'egd-memo-body' }, textarea, editorTools, root._memoMissing.row, root._memoRelinkList, root._memoLinkMenu, status);
+    shell.slots.content.appendChild(paper);
+    // What was typed after a press on the bare paper went nowhere. The edge of an open memo lies around its replies too, so there it is left alone.
+    shell.slots.content.addEventListener('mousedown', ev => {
+      const bare = ev.target === paper || ev.target === editorTools || ev.target === saveNotice || (ev.target === shell.slots.content && !root._memoRecord.expanded);
+      if (!bare || ev.button !== 0 || ev.shiftKey || ev.altKey || ev.ctrlKey || ev.metaKey || state.activeTool !== 'select') return;
+      if (root._memoReturn?.atEnd()) ev.preventDefault(); // the paper would take the cursor out again
+    });
     shell.slots.content.appendChild(el('div', { class: 'egd-memo-detail' }, thread, replyInput, askStatus, askRow));
     root._egdWriting = () => !!(replyInput.value.trim() || question.value.trim()); // not part of the memo until sent
 
@@ -67800,6 +69209,7 @@
       shell.slots.header.removeEventListener('mousedown', onHeaderDown);
       window.removeEventListener('mouseup', onDrop);
       root._flushMemoDraft?.();
+      saveFeedback.clear();
       if (memoRelink?.root === root) memoRelink.stop();
       root._memoTether?.remove();
       for (const line of root._memoLinkLines?.values() || []) line.remove();
@@ -67811,30 +69221,62 @@
     return root;
   }
 
-  // Dock [메모]: a new memo opens in an empty spot of the visible Canvas, never
-  // over another window (CNV-02 placement). With a window selected it opens
-  // just beside that window and stays attached to it (the line shows which);
-  // otherwise it is a free memo. Ready for typing.
-  function spawnMemoFromDock() {
-    const active = state.activeEntityId ? document.getElementById(state.activeEntityId) : null;
-    const anchorCard = active?.classList.contains('egd-canvas-card') && !active.classList.contains('egd-memo-card') && !active.classList.contains('egd-board-missing') ? active : null;
+  function memoDockAnchor(chosen, activeId) {
+    return chosen?.isConnected && chosen.id === activeId && chosen.parentNode?.id === 'egd-canvas-layer'
+      && chosen.classList.contains('egd-canvas-card') && !chosen.classList.contains('egd-memo-card') && !chosen.classList.contains('egd-board-missing')
+      && !chosen.hidden && !chosen.dataset.jointManaged && !chosen.dataset.closeState && chosen.dataset.egdEntityFrameHidden !== 'true' ? chosen : null;
+  }
+
+  function syncMemoDockHint(activeId, button = document.querySelector('#egd-dock button[data-id="memo"]')) {
+    if (!button) return;
+    const target = memoDockAnchor(state.memoSelectedWindow, activeId);
+    // The same clip appears on the attached memo. Show it before hover, in the
+    // existing icon slot, without changing the label or covering the canvas.
+    if (button.hasAttribute('data-memo-attach') !== Boolean(target)) {
+      button.toggleAttribute('data-memo-attach', Boolean(target));
+      button.querySelector('.egd-dock-icon')?.replaceChildren(deskIcon(target ? 'paperclip' : 'note'));
+    }
+    // The dock paints its fixed caption from aria-label. Keep the destination
+    // in the description so selecting a long title cannot move the buttons.
+    const description = target ? `${cardLabelForViewportRail(target) || '선택한 카드'}에 붙이기. 따로 쓰려면 빈 책상을 두 번 누르세요.` : '빈 책상을 두 번 눌러도 그 자리에 놓입니다';
+    const title = `새 메모. ${description}`;
+    if (button.title !== title) button.title = title;
+    if (button.getAttribute('aria-description') !== description) button.setAttribute('aria-description', description);
+  }
+
+  // Dock [메모]: use the space already in sight, and put the cursor on the paper.
+  function spawnMemoFromDock(opener = null) {
+    const chosen = state.memoSelectedWindow;
+    const anchorCard = memoDockAnchor(chosen, state.activeEntityId);
     const folded = MemoState.MEMO_FRAME.folded;
     const safe = safeViewportWorldRect();
-    const occupied = Array.from(document.querySelectorAll('.egd-canvas-card, .egd-canvas-shape, .egd-board-region')).map(persistentEntityGeometry);
-    let target = null, near = null;
+    const occupied = Array.from(document.querySelectorAll('#egd-canvas-layer > :is(.egd-canvas-card, .egd-canvas-shape, .egd-board-region)'))
+      .filter(node => !node.hidden && !node.dataset.closeState && node.dataset.egdEntityFrameHidden !== 'true')
+      .map(node => {
+        const rect = persistentEntityGeometry(node);
+        if (node.classList.contains('egd-card-collapsed')) {
+          rect.width = node.offsetWidth || rect.width;
+          rect.height = node.offsetHeight || rect.height;
+        }
+        return { rect, isCard: node.classList.contains('egd-canvas-card') };
+      });
+    let target = null;
+    let near = { x: (safe.left + safe.right - folded.width) / 2, y: (safe.top + safe.bottom - folded.height) / 2 };
     if (anchorCard) {
       const rect = persistentEntityGeometry(anchorCard);
       target = { id: anchorCard.id, label: cardLabelForViewportRail(anchorCard), rect: { x: rect.x, y: rect.y, width: rect.width, height: rect.height } };
       // Preferred spot: right of the window, level with its top (44px clears the external right scroll rail).
-      near = { x: rect.x + rect.width + 44 + folded.width / 2, y: rect.y + 48 + folded.height / 2 };
+      near = { x: rect.x + rect.width + 44, y: rect.y + 48 };
     }
-    const placement = SurfaceState.placeCanvasView({ size: folded, safe, occupied, anchor: near, gap: 24 });
-    const point = placement ? { x: placement.x, y: placement.y }
-      : { x: Math.round((safe.left + safe.right) / 2 - folded.width / 2), y: Math.round((safe.top + safe.bottom) / 2 - folded.height / 2) };
-    const root = spawnMemoCard({ point, target });
-    focusCanvasCard(root);
-    revealPlacedCanvasCard(root, placement, { kind: 'memo' });
-    root.querySelector('.egd-memo-text')?.focus();
+    const freeSpot = SurfaceState.nearestFreeCanvasSpot({ ...folded, target: near, bounds: safe, occupied: occupied.map(item => item.rect), gap: 24 });
+    const openerRect = !freeSpot && !anchorCard && opener?.getBoundingClientRect();
+    if (openerRect) {
+      const press = viewportToCanvasPoint(openerRect.x + openerRect.width / 2, openerRect.y + openerRect.height / 2);
+      near = { x: press.x - folded.width / 2, y: press.y - folded.height / 2 };
+    }
+    const point = freeSpot || MemoState.leastCoveredMemoPoint(safe, near, occupied.filter(item => item.isCard).map(item => item.rect), Boolean(openerRect));
+    const root = spawnMemoCard({ point, target, freeAnchor: true });
+    root.querySelector('.egd-memo-text')?.focus({ preventScroll: true });
     return root;
   }
 
@@ -68156,7 +69598,7 @@
           deskIcon('settings', 'egd-ui-icon egd-window-kind-icon'),
           el('strong', { class: 'egd-settings-title' }, '설정'),
         ),
-        typeof cardHeadCloseButton === 'function' ? cardHeadCloseButton(() => closeCanvasCard(card)) : null,
+        typeof cardHeadCloseButton === 'function' ? cardHeadCloseButton(() => closeCanvasCard(card), '설정 닫기') : null,
       ),
     );
 
@@ -70525,8 +71967,8 @@
     ensureCodexSubscription();
 
     // D-12: keep Settings card active (traffic lights + active border) on any body or tab click.
-    shell.addEventListener('mousedown', () => {
-      focusCanvasCard(card, { skipClearance: true });
+    shell.addEventListener('mousedown', (ev) => {
+      focusCanvasCard(card, { skipClearance: true, userSelection: ev.button === 0 && ev.isTrusted });
     });
 
     // Drag support
@@ -74495,11 +75937,9 @@
   // EGD-BROWSER-BG-LIVE-END
 
   // L42 (egdesk.perf.sleepHiddenCards, default on): a Browser card off the screen or shown small is put to sleep (inactive <browser>),
-  // woken when it is seen again or an Agent/Decision-model tool reaches it. See EGDeskCardSleep.sys.mjs. No UI, no text.
+  // woken when it is seen again or an Agent/Decision-model tool reaches it. See EGDeskCardSleep.sys.mjs. No UI, no text. (CardSleep lazy proxy declared at top of IIFE.)
   let cardSleeper = null, cardSleepTimer = 0;
   const cardSleepFrames = new Map(); // card id -> browser whose sleep frame must be released if the card closes asleep
-  let cardSleepModule = null; // imported only when the flag is on
-  const CardSleep = new Proxy({}, { get: (_, key) => (cardSleepModule ||= ChromeUtils.importESModule('chrome://userchrome/content/EGDeskCardSleep.sys.mjs'))[key] });
   // L54 (egdesk.cardLease, default off): while an Agent task works on a Browser card the person's input on its page area is blocked until pause/stop,
   // task end, handoff, bridge loss or the inactivity expiry. See EGDeskCardLease.sys.mjs. No new text: a shield with a not-allowed cursor. (CardLease lazy proxy declared at top of IIFE.)
   function cardLeaseFlagOn() { try { return readSurfacePref('egdesk.cardLease') === 'on'; } catch { return false; } }
@@ -76508,6 +77948,11 @@
       const cookieImportSupported = cookieImportSupport.supported;
       const cookieImportUnavailable = typeof browserCookieImportReasonMessage === 'function'
         ? browserCookieImportReasonMessage(cookieImportSupport.reason) : 'Chrome 로그인 가져오기를 사용할 수 없습니다.';
+      const downloadsAvailable = typeof window.DownloadsPanel?.showPanel === 'function';
+      const menuLostFocus = () => {
+        const focused = document.activeElement;
+        return !focused?.isConnected || focused === document.body || focused === document.documentElement;
+      };
       const item = (label, title, action, { testid = null, nativeWindow = false, disabled = false } = {}) => el('button', {
         class: 'egd-browser-menu-item',
         role: 'menuitem',
@@ -76525,10 +77970,7 @@
           ev.stopPropagation();
           closeBrowserMenu();
           const result = action(ev);
-          const focused = document.activeElement;
-          if (!nativeWindow && (!focused?.isConnected || focused === document.body || focused === document.documentElement)) {
-            focusBrowserMenuReturn(anchor, result);
-          }
+          if (!nativeWindow && menuLostFocus()) focusBrowserMenuReturn(anchor, result);
         },
       }, label);
       // Not offered where the AI of the conversation cannot do it: allowed there, every word after it would be refused.
@@ -76587,6 +78029,15 @@
           { testid: 'browser-library-bookmarks', nativeWindow: true }),
         item('방문 기록…', 'Firefox 방문 기록', () => openFirefoxBrowserLibrary('History', card),
           { testid: 'browser-library-history', nativeWindow: true }),
+        item('다운로드… (모든 카드)', downloadsAvailable ? 'Firefox 전체 다운로드 목록 열기' : 'Firefox 다운로드 패널을 사용할 수 없습니다.',
+          async () => {
+            try {
+              await window.DownloadsPanel.showPanel(true);
+            } catch {
+              boardNotice('Firefox 다운로드 목록을 열지 못했습니다.');
+              if (!browserMenuPanel && menuLostFocus()) focusBrowserMenuReturn(anchor);
+            }
+          }, { testid: 'browser-downloads', nativeWindow: true, disabled: !downloadsAvailable }),
         item(!cookieImportSupported && cookieImportSupport.reason === 'platform-unsupported'
           ? 'Chrome 로그인 가져오기… (macOS 전용)' : 'Chrome 로그인 가져오기…',
           cookieImportSupported ? 'Chrome 프로필을 선택해 쿠키를 새 분리 환경으로 가져옵니다.' : cookieImportUnavailable,
@@ -76624,7 +78075,7 @@
       panel._keydownHandler = (ev) => {
         if (browserMenuPanel !== panel) return;
         if (ev.key === 'Enter' && (ev.isComposing || ev.keyCode === 229 || ev.repeat) &&
-            ev.target?.dataset?.testid === 'browser-menu-keep-background') {
+            ['browser-menu-keep-background', 'browser-downloads'].includes(ev.target?.dataset?.testid)) {
           ev.preventDefault();
           ev.stopPropagation();
           return;
@@ -80302,6 +81753,7 @@
         // UX-05: the window a Briefing is reading, then windows an Agent is working in, keep their own dot first.
         const sets = windowAttentionSets(cards);
         if (typeof pageAsks === 'function') sets.briefingIds = [...sets.briefingIds, ...cards.filter(pageAsks).map(card => card.id)]; // a question that waits keeps its own dot too
+        if (typeof agentDesk !== 'undefined' && agentDesk) sets.briefingIds = [...sets.briefingIds, ...agentDesk.toSee()]; // so do the cards a notice speaks of
         dots = ViewportExtras.edgeDotModel(points, { titles, priority: id => SurfaceKeys.windowPriorityRank(id, sets),
           bounds: { left: safe.left + 6, top: safe.top + 6, right: safe.right - 6, bottom: safe.bottom - 6 } });
         // c35: the bottom-side dots sit beside the dock, not on top of the card above it
@@ -80348,6 +81800,7 @@
         node.remove();
         edgeDotNodes.delete(key);
       }
+      let fresh = false;
       for (const dot of dots) {
         if (!dot || !Number.isFinite(dot.x) || !Number.isFinite(dot.y)) continue;
         let node = edgeDotNodes.get(dot.key);
@@ -80367,8 +81820,10 @@
           });
           edgeDotNodes.set(dot.key, node);
           edgeDotsHost.appendChild(node);
+          fresh = true;
         }
         if (node.dataset.targetId !== dot.id) node.dataset.targetId = dot.id;
+        node._egdStandsFor = dot.ids;
         if (node.dataset.side !== dot.side) node.dataset.side = dot.side;
         if (node.dataset.kind !== dot.type) node.dataset.kind = dot.type;
         const asks = typeof pageAsks === 'function' && dot.type === 'view' && pageAsks(document.getElementById(dot.id));
@@ -80391,6 +81846,7 @@
         if (node.style.top !== nextTop) node.style.top = nextTop;
       }
       if (typeof agentOnsiteRefineEdgeDotLayout === 'function') agentOnsiteRefineEdgeDotLayout(edgeDotNodes); // EGDESK_AGENT_ONSITE_PRESENCE (default off)
+      if (fresh && typeof deskTouchLinks !== 'undefined') deskTouchLinks?.refresh(); // what is pointed at may lead to one of these
     };
     function scheduleEdgeDots() {
       if (typeof panZoomDisposed !== 'undefined' && panZoomDisposed) return;
@@ -80716,6 +82172,8 @@
       if (!(target instanceof Element)) return false;
       if (typeof unifiedDebugDrawerOn === 'function' && unifiedDebugDrawerOn() && target.closest('#egd-unified-debug-drawer')) return true; // EGDESK_UNIFIED_DEBUG_DRAWER (default off)
       if (target.closest('#egd-agenda-switcher, #egd-rail-search-results, #egd-resource-detail, #egd-joint-panel, #egd-board-scope, .egd-agenda-close-guard, .egd-board-menu, .egd-browser-menu, .egd-store-panel, .egd-placement-dialog, .egd-review-dialog, #egd-portable-dialog, #egd-dock-menu, #egd-proc-panel, #egd-board-agent-ask-dialog, .egd-codex-projects, .egd-codex-projects-pick, .egd-codex-projects-reask')) return true;
+      const list = target.closest('[data-folds]'); // the list of a file card (EGDeskFileView), while it lies over the words
+      if (list && getComputedStyle(list).zIndex !== 'auto') return true;
       return !!target.closest('#egd-hud, #egd-codex-activity-panel, #egd-codex-input-panel, #egd-answer-briefing, #egd-zoom-indicator, #egd-dock, #egd-preset-bag, #egd-desk-rail, #egd-edge-context-bar, #egd-desk-minimap, #egd-canvas-design-bar, #egd-canvas-widget-menu, #egd-storyline-hud, #egd-storyline-author-popover');
     };
     const wheelSession = {
@@ -81566,11 +83024,15 @@
         if (byInput === 'consume') return true;
         if (byInput === 'pass') return false;
       }
+      let relationList = null;
       if (ev.target instanceof Element && ev.target.closest('.egd-ontology-stage')) {
         const ontoCard = ev.target.closest('.egd-ontology-card');
         if (typeof deskCanvasWheelUnifiedOn !== 'function' || !deskCanvasWheelUnifiedOn()
             || (typeof isCardInFocusOrSideDock === 'function' && isCardInFocusOrSideDock(ontoCard))) {
           return false;
+        }
+        if (ontoCard && ontoCard.id === state.activeEntityId && ontoCard.dataset?.egdCardLease !== 'agent' && !ev.ctrlKey && !ev.metaKey) {
+          relationList = ev.target.closest('.egd-ontology-graph-node-card-scroll');
         }
       }
       const now = performance.now();
@@ -81581,7 +83043,7 @@
         || !!ev.target?.classList?.contains?.('egd-board-region');
       const sessionExpired = !wheelSession.nativeActive
         && (!wheelSession.owner || (now - wheelSession.lastTs) > WHEEL_SESSION_IDLE_MS
-          || (wheelSession.owner === 'entity' && isEmptyDeskTarget && (now - wheelSession.lastTs) >= 48));
+          || ((wheelSession.owner === 'entity' || wheelSession.owner === 'relations') && isEmptyDeskTarget && (now - wheelSession.lastTs) >= 48));
       // Hybrid A+B: hovering over the active card's right-side scroll rail lets deliberate
       // wheel/trackpad gestures scroll that card, while an in-flight canvas pan glide
       // grazing the rail keeps gliding the canvas without accidental card scrolling.
@@ -81605,7 +83067,13 @@
         && !!wheelSession.entityId && wheelSession.entityId === state.activeEntityId && shouldAllowActiveEntityScroll(ev.target);
       if (continuesEntityScroll) { wheelSession.lastTs = now; return false; }
       if (sessionExpired || (wheelSession.nativeActive && !wheelSession.owner)) {
-        resolveWheelSessionOwner(ev.target);
+        // A long list in the open graph detail takes a vertical gesture from its first
+        // tick to its last. A Desk glide crossing the list still belongs to the Desk.
+        if (relationList && !ev.shiftKey && !ev.altKey && Math.abs(ev.deltaY) > Math.abs(ev.deltaX || 0)
+            && relationList.scrollHeight > relationList.clientHeight) {
+          wheelSession.owner = 'relations';
+          wheelSession.entityId = state.activeEntityId;
+        } else resolveWheelSessionOwner(ev.target);
       }
       wheelSession.lastTs = now;
       // 상단 고정 바(#egd-edge-context-bar, #egd-desk-rail) 위 Ctrl/⌘ 휠은 캔버스 줌·팬으로 넘기지 않고
@@ -81638,6 +83106,7 @@
         resetWheelSession();
         return false;
       }
+      if (wheelSession.owner === 'relations') return !relationList || wheelSession.entityId !== state.activeEntityId;
       if (wheelSession.owner === 'entity') {
         const sessionEntityActive = wheelSession.entityId && wheelSession.entityId === state.activeEntityId;
         if (sessionEntityActive && shouldAllowActiveEntityScroll(ev.target)) {
@@ -82738,11 +84207,13 @@
     };
     const closeDockHasFocus = redo => {
       const active = document.activeElement;
+      // The memo takes words back with steps of its own (bindMemoTextHistory), and the editor's history is empty after one.
+      const memoHasSteps = text => ['cmd_undo', 'cmd_redo'].some(name => text.controllers?.getControllerForCommand?.(name)?.isCommandEnabled(name));
       const step = history.top(redo), label = step?.label;
       // The Dock button, the link or the button that opened the card keeps the focus: its undo works from there.
       return label === 'open-card' ? !!active && (!!active.closest?.('#egd-dock') || step.token?.control?.deref() === active
         // A memo just laid down has the cursor in it. While nothing was ever written there, not even words taken back since, the undo is of the memo.
-        || (!!active.matches?.('.egd-memo-text') && active.value === '' && !active.editor?.canUndo && !active.editor?.canRedo && !!step.token?.view?.deref()?.contains(active))
+        || (!!active.matches?.('.egd-memo-text') && active.value === '' && !active.editor?.canUndo && !active.editor?.canRedo && !memoHasSteps(active) && !!step.token?.view?.deref()?.contains(active))
         // The address of a page just opened from the bar has the cursor too, until something is typed there.
         || (!!active._egdOpened && active._egdOpened === step.token?.view?.deref()))
         // Someone who joined or left a room comes back from the head of that room.
@@ -82831,7 +84302,7 @@
       }
       return Array.from(byId.values()).filter(item => !sameConnectorRecord(item.before, item.after));
     };
-    state.recordAtomicUndoGroup = (undoGroupId, { before, after, movedItems = [], tiesBefore = null } = {}) => {
+    state.recordAtomicUndoGroup = (undoGroupId, { before, after, movedItems = [], tiesBefore = null, navigation = null, rollbackBoardId = null } = {}) => {
       // A moved memo keeps its tie from before and after the step; the first `before` of a joined step stays.
       const tieOfItem = (item, prev) => {
         const from = prev ? prev.tie?.before : tiesBefore?.get?.(item.id);
@@ -82842,6 +84313,7 @@
       const isCoalescing = Boolean(
         lastAtomicUndoRun
         && lastAtomicUndoRun.externalToken === token
+        && lastAtomicUndoRun.rollbackBoardId === rollbackBoardId
         && history.top()?.token === lastAtomicUndoRun.internalToken
         && atomicUndoSnapshots.has(lastAtomicUndoRun.internalToken)
       );
@@ -82938,6 +84410,12 @@
         };
       }
       const createdCardIdSet = new Set(entry.after.createdCards.map(c => c?.id).filter(Boolean));
+      if (navigation?.after && createdCardIdSet.has(navigation.after.id)) {
+        const spec = entry.after.createdCards.find(c => c?.kind === 'ontology' && c.id === navigation.after.id);
+        if (spec) Object.assign(spec, { subjectId: navigation.after.view.humanSubjectId, relatedId: navigation.after.view.graphRelatedId });
+      } else if (navigation?.after) {
+        entry.navigation = { before: prevEntry?.navigation?.before || navigation.before, after: navigation.after };
+      } else if (prevEntry?.navigation) entry.navigation = prevEntry.navigation;
       const historyMovedItems = Array.from(entry.movedById.values()).filter(item => !createdCardIdSet.has(item.id));
       const pendingOwnerTokens = [];
       for (const spec of entry.after.createdCards) {
@@ -82953,7 +84431,7 @@
       const framesDiffer = snapshotsDiffer(entry.before.frames, entry.after.frames);
       const connectorsDiffer = snapshotsDiffer(entry.before.connectors, entry.after.connectors);
       if (prevEntry?.connectorChanges?.length && !entry.connectorChanges.length
-        && !framesDiffer && !connectorsDiffer && !historyMovedItems.length
+        && !framesDiffer && !connectorsDiffer && !historyMovedItems.length && !entry.navigation
         && !entry.after.createdCards.length && !entry.after.createdShapes.length
         && !entry.before.updatedWidgets.length && !entry.after.updatedWidgets.length) {
         history.drop(prevInternalToken);
@@ -83004,9 +84482,16 @@
           if (original) previousPeers.set(c.id, cloneJson(original));
         }
       }
-      const createdCardsGuardSnapshot = removeCards.map(c => ({ id: c.id, ownerToken: c.ownerToken }));
-      const guard = (connChangesSnapshot.length || createdCardsGuardSnapshot.length)
+      const createdCardsGuardSnapshot = removeCards.map(c => ({ id: c.id, ownerToken: c.ownerToken,
+        ontology: entry.after.createdCards.some(spec => spec?.id === c.id && spec.kind === 'ontology') }));
+      const guard = (connChangesSnapshot.length || createdCardsGuardSnapshot.length || entry.navigation)
         ? (expect) => {
+            if (entry.navigation) {
+              const expected = entry.navigation[expect];
+              const present = document.getElementById(expected.id)?._ontologyNavigation?.();
+              if (!present || present.owner !== expected.owner || present.view.humanSubjectId !== expected.view.humanSubjectId ||
+                  present.view.graphRelatedId !== expected.view.graphRelatedId || present.view.viewMode !== expected.view.viewMode) return false;
+            }
             if (connChangesSnapshot.length) {
               const liveList = Array.isArray(state.canvasConnectors?.list?.()) ? state.canvasConnectors.list() : [];
               const liveById = new Map(liveList.filter(c => c?.id).map(c => [c.id, c]));
@@ -83032,7 +84517,7 @@
               if (expect === 'before') {
                 // Redo must not proceed if a target card ID is already occupied by another card.
                 for (const spec of createdCardsGuardSnapshot) {
-                  if (document.getElementById(spec.id)) return false;
+                  if (document.getElementById(spec.id) || (spec.ontology && deskOntologyCard())) return false;
                 }
               } else if (expect === 'after') {
                 // Undo must not close an unrelated card that replaced the original created card.
@@ -83053,7 +84538,31 @@
         guard,
         ...(isCoalescing && prevInternalToken ? { replaceToken: prevInternalToken } : {}),
       });
+      // The remote caller can only undo the latest revision it actually saw.
+      // Do not close browser cards remotely: they can contain unsaved page input.
+      const undoReceipt = recorded && rollbackBoardId && !entry.after.createdCards.some(card => ['browser', 'file', 'earlier'].includes(card?.kind))
+        ? window.crypto?.randomUUID?.() : null;
       if (recorded) {
+        if (undoReceipt) {
+          const cardIds = new Set([
+            ...createdCardIdSet, ...entry.movedById.keys(),
+            ...entry.after.updatedWidgets.map(item => item.id),
+            ...(entry.navigation ? [entry.navigation.after.id] : []),
+          ]);
+          const affected = [...cardIds].map(id => document.getElementById(id)).filter(Boolean);
+          const read = () => ({
+            cards: affected.map(card => [
+              persistentEntityGeometry(card), card._widgetRecord,
+              card.querySelector?.('textarea')?.value, card._ontologyProductFocus?.(), card._memoRecord ?? null, card._egdWriting?.() === true,
+            ]),
+            shapes: entry.after.createdShapes.map(shape => serializeShapeState(document.getElementById(shape.id))),
+            frames: framesDiffer ? state.entityFrames?.serialize?.() : null,
+          });
+          const expected = JSON.stringify(read());
+          entry.rollback = { boardId: rollbackBoardId, undoReceipt,
+            stillCurrent: locked => affected.every(card => card.isConnected && !locked(card)) &&
+              JSON.stringify(read()) === expected && (!guard || guard('after')) };
+        }
         for (const { id, ownerToken } of pendingOwnerTokens) {
           const live = document.getElementById(id);
           if (live && isDeskCanvasCard(live)) live._egdUndoOwnerToken = ownerToken;
@@ -83071,9 +84580,9 @@
           atomicUndoSnapshots.delete(oldestKey);
         }
         lastConnectorPeers = previousPeers;
-        lastAtomicUndoRun = { externalToken: token, internalToken };
+        lastAtomicUndoRun = { externalToken: token, internalToken, rollbackBoardId };
       }
-      return { ok: recorded, undoGroupId: token };
+      return { ok: recorded, undoGroupId: token, undoReceipt };
     };
     // A card one of these steps made was closed and brought back by hand: from then on undo leaves what the step made, with the lines and frames that are only its own.
     // What it changed besides still goes back. With nothing besides, the step is gone and undo goes on to what was done before it.
@@ -83124,11 +84633,24 @@
             const point = spec.geometry && Number.isFinite(spec.geometry.x) && Number.isFinite(spec.geometry.y)
               ? { x: spec.geometry.x, y: spec.geometry.y }
               : undefined;
-            const memo = spawnMemoCard({ restore: true, text: spec.text || '', point });
+            const record = payload.memos?.[spec.id];
+            const memo = spawnMemoCard({ restore: true, ...(record ? { record } : { text: spec.text || '', point }) });
             if (memo) {
               if (typeof retargetRestoredEntityId === 'function') retargetRestoredEntityId(memo, spec.id);
-              if (spec.geometry) applyPersistentEntityGeometry(memo, spec.geometry);
+              // Left open for its replies, it opens at that size; the step only knows the size it was laid down with.
+              const { width, height, ...place } = spec.geometry || {};
+              applyPersistentEntityGeometry(memo, record?.expanded ? place : { ...place, width, height });
               recreated = memo;
+            }
+          } else if (spec.kind === 'ontology' && spec.subjectId && !deskOntologyCard()) {
+            // Redo retains IDs, never a previously authorized graph or resource.
+            const productFocus = { subjectId: spec.subjectId, relatedId: spec.relatedId };
+            const card = surfaceZones.ontology.spawnOntologyMapCard({ subjectId: spec.subjectId }, { productFocus });
+            if (card) {
+              retargetRestoredEntityId(card, spec.id);
+              registerSourceRefCard(card);
+              if (spec.geometry) applyPersistentEntityGeometry(card, spec.geometry);
+              recreated = card;
             }
           } else if (spec.kind === 'browser' && spec.url) {
             const card = spawnBrowserCard(spec.url, { openMode: 'new', background: true });
@@ -83138,10 +84660,16 @@
               if (spec.geometry) applyPersistentEntityGeometry(card, spec.geometry);
               recreated = card;
             }
+          } else if (spec.kind === 'file' && spec.record) {
+            recreated = spawnFileCard({ openMode: 'new', restore: true, record: spec.record, placement: spec.geometry });
+            retargetRestoredEntityId(recreated, spec.id);
+          } else if (spec.kind === 'earlier' && spec.saved) {
+            recreated = agentDesk?.standAgain({ ...spec.saved, geometry: spec.geometry }) || null;
           }
           if (recreated && recreated.id === spec.id) {
             if (spec._undoOwnerToken) recreated._egdUndoOwnerToken = spec._undoOwnerToken;
             if (spec.placementMeta !== undefined) recreated._placementMeta = cloneJson(spec.placementMeta);
+            if (spec.agentMark) agentDesk?.restore(recreated, spec);
           }
         }
       }
@@ -83159,6 +84687,7 @@
       }
       if (Array.isArray(payload.restoreWidgets)) {
         for (const item of payload.restoreWidgets) {
+          if (typeof item?.memoText === 'string' && document.getElementById(item.id)?._memoRecord) applyMemoTextStep({ id: item.id, text: item.memoText });
           if (!item?.id || !item.widget) continue;
           const card = document.getElementById(item.id);
           if ((isDeskCanvasCard(card) || card?._sideDockSnapshot) && typeof card._renderWidgetRecord === 'function') {
@@ -83326,7 +84855,14 @@
       }
       const entry = atomicUndoSnapshots.get(result.token), { direction } = result.extra;
       const framesFrom = entry?.[direction === 'undo' ? 'after' : 'before']?.frames || null;
-      state.applyAtomicUndoGroup({ ...result.extra, ...(framesFrom ? { framesFrom } : {}), ...entry?.kept?.[direction] }, verb);
+      // The step knows a memo only by the words it was laid down with. What was added since (a reply, a question, a link) leaves with the memo and comes back with it.
+      if (entry && direction === 'undo') for (const { id } of result.extra.removeCards || []) {
+        const memo = document.getElementById(id)?._memoRecord;
+        if (memo) (entry.memos ||= {})[id] = cloneJson(memo);
+      }
+      state.applyAtomicUndoGroup({ ...result.extra, ...(framesFrom ? { framesFrom } : {}), ...(entry?.memos ? { memos: entry.memos } : {}), ...entry?.kept?.[direction] }, verb);
+      const navigation = entry?.navigation?.[direction === 'undo' ? 'before' : 'after'];
+      if (navigation) document.getElementById(navigation.id)?._restoreOntologyNavigation?.(navigation);
       scheduleGroupFrames();
       if (typeof deskPhysicsScheduleRelations === 'function') deskPhysicsScheduleRelations(); // EGDESK_DESK_OBJECT_PHYSICS (default off)
       try { state.cardChromeLayer?.syncNow?.(); } catch {}
@@ -83335,8 +84871,32 @@
       state.canvasConnectors?.syncAll?.();
       return true;
     };
-    const undoLayout = () => { lastAtomicUndoRun = null; const step = () => runHistoryStep(history.undo(readLiveRect), '되돌릴'); return typeof reopenBatchRun === 'function' ? reopenBatchRun(false, step) : step(); };
+    // As with ⌫: words not sent yet (a reply, a reason, an answer) are nowhere but on their card, and ⇧⌘Z could not bring them back.
+    // An undo that would close that card or draw it anew leaves it, and says so.
+    const undoWaitsForWords = () => {
+      const top = history.top(), entry = atomicUndoSnapshots.get(top?.token);
+      const cards = top?.label === 'open-card' ? [top.token?.view?.deref()]
+        : entry ? [...(entry.kept ? [] : entry.after.createdCards), ...entry.after.updatedWidgets.filter(item => item?.widget)].map(item => document.getElementById(item?.id)) : [];
+      if (!cards.some(card => card?._egdWriting?.())) return false;
+      boardNotice('저장하지 않은 글을 편집 중인 카드가 있어 되돌리지 않았습니다. 글을 저장하거나, 그 카드를 닫기 단추로 닫아 주세요.');
+      return true;
+    };
+    const undoLayout = () => { lastAtomicUndoRun = null; const step = () => (typeof undoWaitsForWords === 'function' && undoWaitsForWords()) || runHistoryStep(history.undo(readLiveRect), '되돌릴'); return typeof reopenBatchRun === 'function' ? reopenBatchRun(false, step) : step(); };
     const redoLayout = () => { lastAtomicUndoRun = null; const step = () => runHistoryStep(history.redo(readLiveRect), '다시 실행할'); return typeof reopenBatchRun === 'function' ? reopenBatchRun(true, step) : step(); };
+    state.checkDeskUndoGroup = (groupId, boardId, locked) => {
+      if (lastAtomicUndoRun?.externalToken !== groupId || lastAtomicUndoRun.rollbackBoardId !== boardId ||
+          history.top()?.token !== lastAtomicUndoRun.internalToken) return;
+      const rollback = atomicUndoSnapshots.get(lastAtomicUndoRun.internalToken)?.rollback;
+      if (rollback && !rollback.stillCurrent(locked)) lastAtomicUndoRun = null;
+    };
+    state.undoDeskArrangement = (receipt, boardId, locked) => {
+      const rollback = atomicUndoSnapshots.get(history.top()?.token)?.rollback;
+      if (!rollback || rollback.undoReceipt !== receipt || rollback.boardId !== boardId || !rollback.stillCurrent(locked)) return false;
+      const result = history.undo(readLiveRect);
+      if (result.status !== 'undone') return false;
+      lastAtomicUndoRun = null;
+      return runHistoryStep(result, '되돌릴');
+    };
     state.undoCanvasLayout = undoLayout;
     state.redoCanvasLayout = redoLayout;
     window.addEventListener('keydown', ev => {
@@ -83553,7 +85113,10 @@
         const chosen = [...document.querySelectorAll('.egd-entity-selected')];
         // Moving the Desk leaves what was selected before; that press picked nothing.
         if (press === ended && (chosen.includes(ended.node) || (state.canvasSelectionRevision || 0) !== ended.revision)) picked = new Set(chosen.map(node => node.id));
-        if (press === ended && type === 'pointerup' && ev.button === 0 && ended.node && !ended.second && Math.hypot(ev.clientX - ended.x, ev.clientY - ended.y) <= 4) waitInWords(ended.node, ended.field);
+        if (press !== ended || type !== 'pointerup' || ev.button !== 0 || ended.second || Math.hypot(ev.clientX - ended.x, ev.clientY - ended.y) > 4) return;
+        // A memo that was left while it was being written goes on at its cursor; a press on the bare Desk is where one stops writing.
+        if (!ended.node) for (const memo of document.querySelectorAll('.egd-memo-card')) memo._memoReturn?.putDown();
+        else if (ev.shiftKey || ev.metaKey || ev.ctrlKey || !ended.node._memoReturn?.back(ended.field)) waitInWords(ended.node, ended.field);
       }, 0);
     }, true);
     window.addEventListener('keydown', ev => {
@@ -84004,6 +85567,7 @@
           top: `${Math.round(Math.max(8, Math.min(window.innerHeight - height - 8, clientY)))}px`,
         },
       }, ...parts.flatMap((part, at) => (at ? [el('div', { class: 'egd-dock-menu-sep', role: 'separator' }), ...part] : part)));
+      if (own.some(entry => entry.testid === 'placement-memo-jump')) fitMemoNavigationMenu(menu, width);
       const enabled = () => items.filter(node => !node.disabled);
       menu.addEventListener('keydown', ev => {
         if (ev.isComposing || ev.keyCode === 229) return;
@@ -84118,8 +85682,12 @@
   }
 
   function writeSurfacePref(key, value) {
-    try { servicesRef().prefs.setStringPref(key, JSON.stringify(value)); return true; }
-    catch (error) { console.warn(TAG, 'surface state write failed', key, error); return false; }
+    try {
+      const prefs = servicesRef().prefs, text = JSON.stringify(value);
+      if (key === DESK_SESSION_PREF) LongPref.writeLongPref(prefs, key, text); // read back by rawDeskRecord
+      else prefs.setStringPref(key, text);
+      return true;
+    } catch (error) { console.warn(TAG, 'surface state write failed', key, error); return false; }
   }
 
   let deskRecoveryStore = null;
@@ -84128,15 +85696,15 @@
       read: key => {
         try {
           const prefs = servicesRef().prefs;
-          if (!prefs.prefHasUserValue(key)) return null;
-          try { return prefs.getStringPref(key); } catch { return ''; }
+          if (!prefs.prefHasUserValue(key)) return LongPref.readLongPref(prefs, key, null);
+          try { return LongPref.readLongPref(prefs, key, prefs.getStringPref(key)); } catch { return ''; }
         } catch { return null; }
       },
-      write: (key, value) => servicesRef().prefs.setStringPref(key, value),
+      write: (key, value) => LongPref.writeLongPref(servicesRef().prefs, key, value),
       listKeys: prefix => {
         try {
           const keys = servicesRef().prefs.getChildList(prefix);
-          return Array.isArray(keys) ? keys : [];
+          return Array.isArray(keys) ? LongPref.longPrefOwners(keys) : [];
         } catch { return []; }
       },
     });
@@ -84158,7 +85726,9 @@
       writeBoardMarks: marks => { writeSurfacePref(BOARD_MARKS_PREF, marks); },
       boardClaims: RecoveryState.boardSaveClaims,
       isOpen: () => !window.closed,
-      onNotice: message => boardNotice(message),
+      // These say that the settings kept the Desk; when those refused it too, that is not so.
+      onNotice: message => boardNotice(deskRecordStatus.failed && ['deskTooLarge', 'deskPrivate', 'deskFailed']
+        .some(name => message === RecoveryState.DESK_STORE_NOTICES[name]) ? DESK_NOT_SAVED : message),
       onChange: () => { syncDeskHistoryOpener(); syncBoardCanvasExport(); },
     });
     deskStoreSyncRef.windowGuard ||= RecoveryState.createDeskWindowGuard({
@@ -85623,6 +87193,7 @@
       earlierRecords ? el('button', { type: 'button', class: 'egd-store-link', data: { focusKey: 'earlier' },
         onclick: () => { closeDeskHistoryPanel(); renderDeskRecoveryNotice(true); } }, '이전 복구 원본 보기') : null,
     ].filter((node) => node != null));
+    if (typeof deskThenAndNow === 'function') deskThenAndNow()?.dress(panel, deskHistory.rows.map(row => row.generation), deskHistory.record?.state);
     if (focusKey) {
       const safeKey = typeof focusKey === 'string' && /^[A-Za-z0-9:_-]+$/.test(focusKey);
       const hit = [...(panel.querySelectorAll?.('[data-focus-key]') || [])].find(n => n.dataset?.focusKey === focusKey)
@@ -85821,7 +87392,13 @@
   }
 
   function rawDeskRecord() {
-    return servicesRef().prefs.prefHasUserValue(DESK_SESSION_PREF) ? servicesRef().prefs.getStringPref(DESK_SESSION_PREF) : null;
+    const prefs = servicesRef().prefs;
+    return LongPref.readLongPref(prefs, DESK_SESSION_PREF, prefs.prefHasUserValue(DESK_SESSION_PREF) ? prefs.getStringPref(DESK_SESSION_PREF) : null);
+  }
+
+  // As readSurfacePref: a record that cannot be read is evidence of a returning user, never a fresh-profile signal.
+  function savedDeskSession() {
+    try { return JSON.parse(rawDeskRecord() || 'null'); } catch { return { unreadable: true }; }
   }
 
   function prepareLegacyChatBackup(deskSession, raw) {
@@ -85914,32 +87491,54 @@
     // also keeps this Desk as a recovery point (offline, 503 or timeout: preferences only).
     const store = deskStoreSync();
     const snapshot = store.windowGuard?.prepare?.(drawing) || drawing;
+    const noteMemoWrites = saved => {
+      for (const card of snapshot.cards) {
+        if (card.type !== 'memo' || typeof card.runtimeState?.text !== 'string') continue;
+        document.getElementById(card.id)?._noteMemoTextSave?.(card.runtimeState.text, saved);
+      }
+    };
     if (store.windowGuard?.protect(snapshot)) {
-      // A verified local copy is a record, not permission to publish the shared Desk.
-      noteDeskRecord(store.windowGuard.copySaved);
-      try { servicesRef().prefs.savePrefFile(null); } catch { /* Best effort, including unload. */ }
+      // A recovery copy belongs to this window; it did not replace the current Desk.
+      let copySaved = store.windowGuard.copySaved;
+      if (copySaved && typeof servicesRef === 'function') {
+        try { servicesRef().prefs.savePrefFile(null); } catch { copySaved = false; }
+      }
+      noteDeskRecord(copySaved, { copy: copySaved });
+      noteMemoWrites(false);
       return false;
     }
     const saved = writeSurfacePref(DESK_SESSION_PREF, snapshot);
-    noteDeskRecord(saved);
     if (saved) store.windowGuard?.accepted(snapshot);
+    let written = saved;
     if (saved && typeof servicesRef === 'function') {
-      try { servicesRef().prefs?.savePrefFile?.(null); } catch {}
+      try { servicesRef().prefs.savePrefFile(null); } catch { written = false; }
     }
+    const record = noteDeskRecord(written);
+    noteMemoWrites(written);
     if (saved && typeof DeskPhoto !== 'undefined') for (const card of snapshot.cards) {
       if (card.type !== 'memo') continue;
       const root = document.getElementById(card.id);
       if (root) DeskPhoto.noteDeskMemoPhotoSaved(root, card.runtimeState);
     }
-    void store.saveDesk(snapshot, { reason: options?.reason === 'explicit' ? 'explicit' : 'autosave' });
+    const journal = store.saveDesk(snapshot, { reason: options?.reason === 'explicit' ? 'explicit' : 'autosave' });
+    if (!written && journal?.then) void journal.then(result => {
+      // The store has a recovery point, but the next start opens what the settings hold: this Desk stays unsaved, and says where the copy is.
+      // A journal response may arrive after this window has already written a newer Desk.
+      if (result?.stored === 'both' && record === deskRecordStatus) noteDeskRecord(false, { copy: true });
+    }, () => {});
     store.onFallbackWrite?.();
-    return saved;
+    return written;
   }
 
   function scheduleDeskSessionSave() {
     if (!SurfaceState.canPersistDeskSession(state.surface)) return;
-    if (deskSaveTimer) window.clearTimeout(deskSaveTimer);
-    deskSaveTimer = window.setTimeout(() => { deskSaveTimer = null; persistDeskSession(); }, 300);
+    const wasPending = Boolean(deskSaveTimer);
+    if (wasPending) window.clearTimeout(deskSaveTimer);
+    deskSaveTimer = window.setTimeout(() => {
+      deskSaveTimer = null;
+      if (!persistDeskSession()) syncDeskRecordStatus();
+    }, 300);
+    if (!wasPending) syncDeskRecordStatus();
   }
 
   function setSurfaceMode(mode) {
@@ -86347,7 +87946,13 @@
       state.surface.recoveryAcknowledged = (recovery.backupKey || recovery.recoveryProtected) ? false : !!deskSession?.surface?.recoveryAcknowledged;
       state.surface.recoveryReason = recovery.reason;
       const mode = SurfaceState.initialSurfaceMode({ lifecycle, deskSession, legacyStore });
-      const focusInitialBrowser = SurfaceState.shouldFocusInitialBrowser({ lifecycle, deskSession, legacyStore, recoveryProtected: recovery.protected })
+      // A new project-only profile explicitly starts at the Desk. An
+      // existing session or a recovery always follows its own entry plan.
+      let startAtDesk = false;
+      if (!deskSession && !legacyStore && !recovery.protected && !recovery.recoveryProtected) {
+        try { startAtDesk = servicesRef().prefs.getBoolPref('egdesk.project.startAtDesk', false) === true; } catch {}
+      }
+      const focusInitialBrowser = !startAtDesk && (SurfaceState.shouldFocusInitialBrowser({ lifecycle, deskSession, legacyStore, recoveryProtected: recovery.protected })
         || (typeof FirstRun?.shouldLaunchIntoBrowserFocus === 'function'
           && FirstRun.shouldLaunchIntoBrowserFocus({
             lifecycle,
@@ -86356,7 +87961,7 @@
             recoveryProtected: recovery.protected,
             liveCards: Array.from(document.querySelectorAll('#egd-canvas-layer > .egd-canvas-card')),
             startUri: EGDESK_START_URI,
-          }));
+          })));
       state.surface.browserCardId = deskSession?.surface?.browserCardId || lifecycle?.browserCardId || null;
       if (focusInitialBrowser) {
         const launchPlan = typeof FirstRun?.buildBrowserFocusLaunchPlan === 'function'
@@ -87124,6 +88729,7 @@
       if (!activeDrag || activeDrag.members.length > 0 || activeDrag.snapCancelled || !DragSnap?.resolveDragSnapZone) {
         if (activeDrag) activeDrag.snapZone = null;
         dragSnapPreview?.hide?.();
+        if (typeof sidePlace === 'function') sidePlace()?.rest();
         return null;
       }
       const clientX = Number.isFinite(ev?.clientX) ? ev.clientX : activeDrag.lastClientX;
@@ -87143,6 +88749,7 @@
           }
         } catch {}
       }
+      const free = ev?.altKey === true || activeDrag.free === true, forSideDock = !activeDrag.card.dataset?.jointManaged && !activeDrag.card.classList?.contains?.('egd-side-dock-card');
       const nextSnap = DragSnap.resolveDragSnapZone({
         clientX,
         clientY,
@@ -87151,16 +88758,18 @@
         sideDockSide: state.sideDock?.getSide?.() || 'right',
         sideDockWidth: state.sideDock?.reservedWidth?.() || DragSnap.DRAG_SNAP_DEFAULT_SIDE_DOCK_WIDTH,
         sideDockOpen: state.sideDock?.isVisible?.() === true,
-        altKey: ev?.altKey === true || activeDrag.free === true,
+        altKey: free,
         cardEligibleForFocus: !isCardFullscreen(activeDrag.card) && !activeDrag.card.classList?.contains?.('egd-card-collapsed'),
-        cardEligibleForSideDock: !activeDrag.card.dataset?.jointManaged && !activeDrag.card.classList?.contains?.('egd-side-dock-card'),
+        cardEligibleForSideDock: forSideDock,
         activeZone: activeDrag.snapZone,
         topInsetPx,
       });
-      activeDrag.snapZone = nextSnap;
-      if (nextSnap) dragSnapPreview?.show?.(nextSnap);
+      // While the side panel stands empty, its own place shows where the card would be, and the hand anywhere over the panel is enough.
+      const place = typeof sidePlace === 'function' ? sidePlace() : null, inPlace = !free && forSideDock ? place?.hold(activeDrag.card, { x: clientX, y: clientY }) : place?.rest();
+      activeDrag.snapZone = inPlace ? { zone: 'side-dock', inPlace } : nextSnap;
+      if (nextSnap && !inPlace) dragSnapPreview?.show?.(nextSnap);
       else dragSnapPreview?.hide?.();
-      return nextSnap;
+      return activeDrag.snapZone;
     };
 
     const EDGE_PAN_BLOCK_SELECTOR = '#egd-side-dock, #egd-desk-minimap, #egd-hud, .egd-rail-popover, [role="dialog"], [role="menu"]';
@@ -87333,6 +88942,7 @@
       activeDrag = null;
       edgePanLoop?.stop?.();
       dragSnapPreview?.hide?.();
+      if (typeof sidePlace === 'function') sidePlace()?.rest();
       const chatDropTarget = drag.chatDropTarget || null;
       setCanvasChatDropHighlight(chatDropTarget, null);
       setDraggedCardOverChat(drag.card, false);
@@ -87352,7 +88962,11 @@
         }
         if (snapZone.zone === 'side-dock' && typeof pinCardToSideDock === 'function') {
           const preferStack = (state.sideDock?.tabCount?.() || 0) > 0 || state.sideDock?.hasTabs?.() === true;
-          pinCardToSideDock(drag.card, { activate: true, preferStack });
+          const from = snapZone.inPlace && typeof cardTravel === 'function' && cardTravel([drag.card]) ? snapZone.inPlace : null; // it opens from the place it was let go on
+          pinCardToSideDock(drag.card, { activate: true, preferStack, ...(from && { travel: false }) });
+          if (from) travelFrom(drag.card, from, 18 / from.width);
+          // The way to the panel leads past its edge, where the Desk slides along. Nothing was moved on it, so it slides back, as after a conversation (below).
+          if (snapZone.inPlace && drag.edgePanned && drag.startPan) state.setCanvasPanTarget?.({ ...drag.startPan });
           if (typeof scheduleSpatialBriefCardEdgesRefresh === 'function') {
             scheduleSpatialBriefCardEdgesRefresh({ immediate: true });
           }
@@ -87516,6 +89130,7 @@
         activeDrag.chatDropTarget = setCanvasChatDropHighlight(activeDrag.chatDropTarget, null);
         setDraggedCardOverChat(activeDrag.card, false);
         dragSnapPreview?.hide?.();
+        if (typeof sidePlace === 'function') sidePlace()?.rest();
         edgePanLoop?.stop?.();
         state.entityFrames?.setDropHighlight?.(null);
         const activeCancelFn = activeDrag.card?._egdCancelDrag;
@@ -87601,7 +89216,10 @@
       const thread = threadId ? getCodexThreadById(state.codex, threadId) : null, chat = thread ? over : null;
       // In the side panel the pane shows the mark, as for a card held over it.
       fileDropChat = setCanvasChatDropHighlight(fileDropChat, ev.type === 'drop' ? null : chat && (chat.closest('.egd-side-dock-stack-item, #egd-side-dock') || chat));
-      if (!chat) {
+      // Only the bare surface itself takes a Finder drop. A page or control under the hand keeps its own drag.
+      const onDesk = !chat && (under === canvasViewport || under === canvasLayer || under?.classList?.contains('egd-board-region'));
+      if (onDesk && (ev.target !== under || ev.dataTransfer.mozSourceNode)) return;
+      if (!chat && !onDesk) {
         // Let go here the file only flies back. Held still, it has the person told where it goes, once; a web page may take it itself.
         const now = performance.now();
         if (!fileHeld || Math.hypot(ev.clientX - fileHeld.x, ev.clientY - fileHeld.y) > 12) fileHeld = { x: ev.clientX, y: ev.clientY, since: now, told: fileHeld?.told };
@@ -87613,6 +89231,20 @@
       ev.dataTransfer.dropEffect = 'copy';
       if (ev.type !== 'drop') return;
       fileHeld = null;
+      if (onDesk) {
+        // Resolve only against live folders or the Board, without a picker, a chat grant or a picture upload.
+        if (ev.dataTransfer.mozItemCount !== 1) { boardNotice('책상에는 파일을 한 번에 하나씩 놓아 주세요.'); return; }
+        let file;
+        try {
+          const one = ev.dataTransfer.mozGetDataAt('application/x-moz-file', 0);
+          if (one instanceof Ci.nsIFile && one.exists() && one.isFile() && !one.isSymlink() && !one.isSpecial()) {
+            file = { name: one.leafName, path: one.path };
+          }
+        } catch { /* A file can disappear while being dragged. */ }
+        if (file) openRailSearchFile(file, { closeSearch: false });
+        else boardNotice('이 항목을 열 수 없습니다. 읽을 수 있는 일반 파일을 놓아 주세요.');
+        return;
+      }
       const dropped = Array.from({ length: ev.dataTransfer.mozItemCount }, (_, i) => ev.dataTransfer.mozGetDataAt('application/x-moz-file', i)).filter(file => file instanceof Ci.nsIFile);
       if (!dropped.length) return;
       const NOT_YET = '첨부를 준비하는 중이라 놓은 파일을 붙이지 않았습니다. 잠시 뒤 다시 놓아 주세요.';
@@ -87646,6 +89278,7 @@
       drag.chatDropTarget = setCanvasChatDropHighlight(drag.chatDropTarget, null);
       setDraggedCardOverChat(drag.card, false);
       dragSnapPreview?.hide?.();
+      if (typeof sidePlace === 'function') sidePlace()?.rest();
       edgePanLoop?.stop?.();
       state.entityFrames?.setDropHighlight?.(null);
       if (drag.edgePanned && drag.startPan) {
@@ -88983,6 +90616,7 @@
         delete frameEl.dataset.egdJustDraggedAt;
       }
       if (controller.beginFrameDrag(frameId, ev.clientX, ev.clientY)) {
+        if (isCollapsed && typeof raiseInOrder === 'function') raiseInOrder([frameEl]); // like a card that is pressed
         draggingFrame = {
           frameId,
           frameEl,
@@ -89585,6 +91219,14 @@
       canvasLayer,
       store,
       getTargetRect,
+      getTargetName: ({ kind, id }) => {
+        const target = storylineTargetOf({ targetKind: kind, targetId: id });
+        if (!target?.here || target.hidden) return '';
+        if (kind === 'frame') return sanitizeInspectText(target.title).slice(0, 60);
+        const card = document.getElementById(id);
+        if (!isDeskCanvasCard(card) || card.hidden || card.dataset?.egdEntityFrameHidden === 'true') return '';
+        return sanitizeInspectText(presentationBadgeLabel(card), { kind: cardKindForPersistence(card) }).slice(0, 60);
+      },
       listTargets,
       getZoom: () => state.zoom,
       isCardMoving: () => state.cardMoving === true,
@@ -90848,7 +92490,7 @@
       state._vpcCloseHud = () => toggleHUD(null);
       ensureBrowserIdentityObserver();
       const lifecycle = readSurfacePref(SURFACE_LIFECYCLE_PREF);
-      const deskSession = readSurfacePref(DESK_SESSION_PREF);
+      const deskSession = savedDeskSession();
       deskStoreSync(); // Establish this window's baseline before any asynchronous restore.
       const legacyChatRecords = prepareLegacyChatBackup(deskSession, rawDeskRecord());
       const legacyStore = readSurfacePref(AGENDA_STORAGE_PREF);
@@ -90874,6 +92516,7 @@
       installAgentCameraFollow(canvasViewport);
       installSpatialStoryline();
       installEmptyCanvasHint(canvasViewport, canvasLayer);
+      installDeskTouchLinks();
       installDeskCloseShortcut();
       installEmergencyStopShortcut();
       installBrowserShortcuts();
@@ -92476,6 +94119,8 @@
     return presentNativeBriefWidgetBundle(NativeBriefBuilders.buildNativeWidgetsFromLegacyBrief(brief));
   }
 
+  const roomShownName = ChatState.roomShownName;
+
   // ============ Surface zone modules (overlay/resources/surface) ============
   const SURFACE_MODULE_BASE = 'chrome://userchrome/content/surface/';
   const surfaceZones = Object.create(null);
@@ -92497,7 +94142,9 @@
       clearFileOpenNotice,
       cloneJson,
       completeAgendaClose,
+      deskOntologyCard,
       el,
+      fileConcepts,
       fileOpenAsked,
       focusCanvasCard,
       focusOpenSourceCard,
@@ -92513,6 +94160,7 @@
       resolveCanvasCardPlacement,
       revealOpenCanvasCard,
       revealPlacedCanvasCard,
+      roomShownName,
       scheduleDeskSessionSave,
       setActiveEntity,
       singletonSourceRef,

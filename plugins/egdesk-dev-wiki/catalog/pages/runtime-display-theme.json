@@ -1,0 +1,39 @@
+{
+  "version": 3,
+  "about": "화면 모드를 전달하는 범위와 셸 토큰 정의",
+  "pages": [
+    {
+      "id": "decision/shell-theme-token-scope",
+      "kind": "decision",
+      "area": "design",
+      "rankTier": 4,
+      "docStatus": "Locked",
+      "title": "화면 모드를 셸과 시작 페이지에 적용하는 범위",
+      "readWhen": "light-dark()를 시작 페이지에 쓰거나 Terminal·Browser까지 어두운 모드를 전파할지 판단할 때",
+      "aliases": [
+        "light-dark()",
+        "Terminal 고정 다크",
+        "EGDeskDesignTokens",
+        "data-egd-theme"
+      ],
+      "summary": "셸은 모드별 토큰을 유지하고 시작 페이지에만 Desk에서 고른 화면 모드를 옮긴다.",
+      "body": [
+        "- `eg-desk-surface.uc.css`의 `--egd-*` 토큰은 모드별 정의를 유지한다. 대비 검사기는 `var()`와 `color-mix()`를 풀고 시스템 어두움과 직접 고른 어두움의 값은 시험에서 비교한다. 어두운 모드의 그림자는 색뿐 아니라 번짐·거리도 바뀐다.",
+        "- 시작 페이지 `egdesk-start.html`은 Desk의 `data-egd-theme`을 받아 `color-scheme: light dark`와 `light-dark()`를 쓴다. 셸 전체에 color-scheme을 바꿔 전파하면 Browser, Terminal, Ontology의 독립 경계가 깨진다.",
+        "- Terminal은 두 모드 모두 `color-scheme: dark`이고 스크롤바와 셸 선택 상자도 어둡다. Browser의 웹페이지 색은 사이트가 정한다."
+      ],
+      "sources": [
+        {
+          "path": "apps/firefox-ui-demo/docs/EGDESK_DESIGN_CONTRAST.md",
+          "headings": [
+            "화면 모드와 light-dark() (DSN-01, 2026-11-17 추론 결정)"
+          ],
+          "sha256": "bfef927cb5a9ee81b832207b3637af738f45adb85e91e1814cc996105d1404e6"
+        }
+      ],
+      "links": [
+        "protocol/design-contrast"
+      ]
+    }
+  ]
+}

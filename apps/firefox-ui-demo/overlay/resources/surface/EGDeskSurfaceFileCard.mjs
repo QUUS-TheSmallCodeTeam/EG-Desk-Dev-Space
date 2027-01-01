@@ -12,15 +12,18 @@ export function createFileCardZone(deps) {
     clearFileOpenNotice,
     cloneJson,
     el,
+    fileConcepts,
     fileOpenAsked,
     focusCanvasCard,
     getCodexThreadById,
     getProjectTarget,
     markAgendaDirty,
+    ontologyRecordLinks,
     openChatInputPanel,
     resolveCanvasCardPlacement,
     revealOpenCanvasCard,
     revealPlacedCanvasCard,
+    roomShownName,
     spawnDeskWindowShell,
     spawnTerminalCard,
     state,
@@ -435,7 +438,10 @@ export function createFileCardZone(deps) {
   // actual Board binding before looking at existing cards or creating one.
   function openBoardProjectFile(options = {}) {
     const opts = options && typeof options === 'object' ? options : {};
-    const allowPicker = opts.allowPicker !== false;
+    // A resolved code link belongs to one project, even if another folder
+    // with an identical relative path is connected while the map is open.
+    const expected = opts.expectedProject;
+    const allowPicker = !expected && opts.allowPicker !== false;
     const quiet = opts.quiet === true;
     const containsPath = typeof opts.containsPath === 'string' && opts.containsPath ? opts.containsPath : null;
     const allowSame = opts.allowSame === true;
@@ -451,6 +457,7 @@ export function createFileCardZone(deps) {
     }
     const target = Object.freeze({ boardId: selected.boardId, title: selected.title,
       projectionId: selected.projectionId ?? null, selectionRevision: selected.selectionRevision ?? null });
+    if (expected && expected.boardId !== target.boardId) return Promise.resolve({ status: 'stale' });
     if (allowPicker && boardProjectOpening && sameProjectSelection(boardProjectOpening.target, target)) return boardProjectOpening.promise;
     const request = allowPicker ? ++boardProjectRequest : boardProjectRequest;
     const current = () => {
@@ -511,6 +518,7 @@ export function createFileCardZone(deps) {
               || project.projectId !== attached.projectId || project.rootId !== attached.rootId
               || project.directoryId !== attached.directoryId) return unavailable();
         } else if (response?.source !== 'board' || !validConnected(project)) return unavailable();
+        if (expected && (expected.projectId !== project.projectId || expected.rootId !== project.rootId)) return { status: 'stale' };
         if (containsPath && !pathInsideProjectRoot(containsPath, project.displayPath, { allowSame })) {
           return { status: 'outside' };
         }
@@ -599,19 +607,49 @@ export function createFileCardZone(deps) {
     let documentOnCard = false;
     // EGDESK_MULTIMODAL_DOCS (default off): a document is on the card, but the bridge takes none now.
     const documentNotNow = () => boardNotice('지금은 이 문서를 첨부할 수 없습니다. 잠시 뒤 다시 눌러 주세요.');
-    const openAttachPanel = () => {
-      const threadId = state.codex.activeThreadId;
-      if (!threadId || !getCodexThreadById(state.codex, threadId)) { boardNotice('대화방을 먼저 선택해 주세요.'); return; }
-      if (!chatInputSourceForView(card)) { if (documentOnCard) documentNotNow(); else boardNotice('첨부할 작업사본을 먼저 열어 주세요.'); return; }
-      openChatInputPanel(threadId, { viewIds: [card.id] });
+    const currentAttachThread = () => {
+      const id = state.codex?.activeThreadId;
+      return id ? getCodexThreadById(state.codex, id) : null;
     };
+    let shownAttachThreadId = null;
+    let shownAttachLabel = '';
+    const openAttachPanel = () => {
+      const thread = currentAttachThread();
+      if (!thread) { boardNotice('대화를 먼저 선택해 주세요. 파일은 첨부되지 않았습니다.'); return; }
+      if (thread.id !== shownAttachThreadId) {
+        syncAttachTarget();
+        boardNotice('선택한 대화가 바뀌었습니다. 첨부할 대화를 확인해 주세요.');
+        return;
+      }
+      if (!chatInputSourceForView(card)) { if (documentOnCard) documentNotNow(); else boardNotice('첨부할 작업사본을 먼저 열어 주세요.'); return; }
+      openChatInputPanel(thread.id, { viewIds: [card.id] });
+    };
+    const attachTargetName = el('span', { class: 'egd-file-attach-target' });
+    const attachKind = el('span'); // a narrow card has no room for the word
+    const attachAction = el('span', { class: 'egd-file-attach-action' });
     const attachButton = el('button', { type: 'button', class: 'egd-file-chat-attach', disabled: 'true',
-      title: '현재 작업사본을 대화에 첨부',
-      'aria-label': '현재 작업사본을 대화에 첨부', data: { testid: 'file-chat-attach' }, onclick: (event) => {
+      'aria-haspopup': 'dialog', data: { testid: 'file-chat-attach' }, onclick: (event) => {
         event.stopPropagation();
         openAttachPanel();
-      } }, '대화에 첨부');
+      } }, attachTargetName, attachKind, attachAction);
+    function syncAttachTarget() {
+      const thread = currentAttachThread();
+      const name = thread ? (roomShownName?.(thread) || thread.title || '이름 없는 대화') : '';
+      const source = documentOnCard ? '현재 문서를' : '현재 작업사본을';
+      const label = thread ? `${source} ‘${name}’ 대화에 첨부` : '대화를 먼저 선택해 주세요. 파일은 첨부되지 않습니다.';
+      shownAttachThreadId = thread?.id ?? null;
+      if (shownAttachLabel === label) return;
+      shownAttachLabel = label;
+      attachTargetName.textContent = thread ? `‘${name}’` : '대화 선택 필요';
+      attachKind.textContent = thread ? '\u00A0대화' : '';
+      attachAction.textContent = thread ? '에 첨부' : '';
+      attachButton.title = label;
+      attachButton.setAttribute('aria-label', label);
+    }
     shell.slots.actions.appendChild(attachButton);
+    syncAttachTarget();
+    const stopAttachTargetSync = state.codexBridge?.subscribe?.(syncAttachTarget);
+    if (typeof stopAttachTargetSync === 'function') shell.registerCleanup?.(stopAttachTargetSync);
     const notice = el('div', { class: 'egd-file-card-notice', role: 'status', hidden: true, data: { testid: 'file-card-notice' } });
     const mount = el('div', { class: 'egd-file-card-mount' });
     shell.slots.content.append(notice, mount);
@@ -624,6 +662,7 @@ export function createFileCardZone(deps) {
         : (mount.clientWidth || mount.offsetWidth || Number.parseFloat(card.style?.width) || placement.width || 0);
       if (!(rawW > 0)) return;
       mount.classList?.toggle?.('egd-file-card-narrow', rawW <= FILE_CARD_NARROW_MAX_WIDTH);
+      attachKind.hidden = rawW < 400;
     };
     syncNarrowLayout();
     // Only the first folder makes the card grow, and only from the size it was opened in: a size the person gave it stays.
@@ -763,11 +802,13 @@ export function createFileCardZone(deps) {
       if (!await authorized()) return false;
       return boundView.onFileChanged(change, scope) === true;
     });
-    let lastPublishedRecordJson = null;
+    let lastPublishedRecordJson = null, refusedClose = null;
     const publish = (snapshot, publishOptions = null) => {
       if (!folderLeft) showRoot(card, snapshot?.rootId || null, fileService);
       if (snapshot?.fileId) lookAtOpenFile(card);
       if (!card.isConnected || restoring) return;
+      // What a refused close said goes once the words it could not write down are written.
+      if (refusedClose && snapshot.bufferRevision !== refusedClose.at) { if (notice.textContent === refusedClose.said) notice.hidden = true; refusedClose = null; }
       const prevRecordJson = lastPublishedRecordJson;
       const failedOriginal = preserveRestoreRecord && (!snapshot.fileId || (snapshot.fileId === options.record?.fileId && options.record?.draftId && !snapshot.draftId));
       if (!failedOriginal) {
@@ -778,10 +819,14 @@ export function createFileCardZone(deps) {
       lastPublishedRecordJson = nextRecordJson;
       const connectedName = rootHandle?.name || snapshot?.rootName || '';
       const isRootConnected = Boolean(connectedName || snapshot?.rootId);
+      // With a file open the card is that file, and its folder stands small behind the name. Three files of one folder are three names.
+      // One that cannot be opened now keeps its name until another folder is connected here.
+      const sameFolder = !snapshot.rootId || snapshot.rootId === card._fileRecord?.root?.rootId;
+      const fileName = snapshot.fileName || (failedOriginal && sameFolder ? card._fileRecord?.name : '') || '';
       if (isRootConnected) growForFolder();
       badge.textContent = failedOriginal ? '복구 확인 필요' : rootNeedsReconnect || snapshot.sourceConnection === 'reconnect-required' ? '보관 사본 · 원본 재연결 필요' : snapshot.dirty ? '작업사본 · 미저장'
         // The title already reads '파일' until a folder is connected; the state must not repeat it.
-        : isRootConnected ? '파일' : snapshot.fileId ? '파일 열림' : '폴더 연결 전';
+        : isRootConnected ? (fileName && connectedName) || '파일' : snapshot.fileId ? '파일 열림' : '폴더 연결 전';
       // Said a second time by the '폴더 연결' button in the middle of the card; the look leaves the button (stylesheet).
       badge.toggleAttribute?.('data-egd-said-below', badge.textContent === '폴더 연결 전');
       badge.setAttribute?.('data-egd-dirty', snapshot.dirty ? 'true' : 'false');
@@ -795,13 +840,13 @@ export function createFileCardZone(deps) {
           notice.hidden = true; notice.replaceChildren();
         }
       }
-      title.textContent = connectedName || '파일';
-      title.title = title.textContent;
+      title.textContent = fileName || connectedName || '파일';
+      title.title = fileName && connectedName ? `${fileName} · ${connectedName}` : title.textContent;
+      title.toggleAttribute?.('data-egd-file', !!fileName);
+      badge.toggleAttribute?.('data-egd-folder', !!fileName && badge.textContent === connectedName);
       attachButton.disabled = !snapshot.fileId || !(snapshot.draftId || snapshot.document);
-      if (documentOnCard !== !!snapshot.document) {
-        documentOnCard = !documentOnCard;
-        for (const name of ['title', 'aria-label']) attachButton.setAttribute(name, documentOnCard ? '현재 문서를 대화에 첨부' : '현재 작업사본을 대화에 첨부');
-      }
+      documentOnCard = !!snapshot.document;
+      syncAttachTarget();
       const recordChanged = prevRecordJson === null || nextRecordJson !== prevRecordJson;
       if (!publishOptions?.quietDirty && (!(options.restore || options.quietDirty) || recordChanged)) {
         markAgendaDirty('file-view-state', card);
@@ -833,8 +878,12 @@ export function createFileCardZone(deps) {
         }
         const pickers = fileModule.createEGDeskNativeFilePickers({ service, pickDirectory: pickNativeFileDirectory, pickSaveFile: pickNativeFileSaveFile });
         let projectSwitchSeq = 0;
+        // A retained draft still needs its old connection for saving. Its
+        // concepts stop belonging to the Board as soon as the folder changes.
+        let projectSuperseded = false;
         const cardAlive = () => !fileViewDisposed && card.isConnected && !card.dataset?.closeState;
         const rememberProject = (project, target) => {
+          projectSuperseded = false;
           projectTarget = Object.freeze({ boardId: target.boardId, title: target.title });
           projectConnection = Object.freeze({ projectId: project.projectId, rootId: project.rootId, displayPath: project.displayPath });
           projectReference = { boardId: target.boardId, projectId: project.projectId };
@@ -888,7 +937,11 @@ export function createFileCardZone(deps) {
           const next = latest?.source === 'board' ? latest.project : null;
           const validNext = next?.status === 'connected' && ['projectId', 'rootId', 'directoryId'].every(key => validProjectId(next[key]));
           if (validNext && boundProject && next.projectId === boundProject.projectId && next.rootId === boundProject.rootId) {
-            if (next.displayPath !== boundProject.displayPath || rootNeedsReconnect) { rememberProject(next, boundTarget); publish(boundView.snapshot()); }
+            if (next.displayPath !== boundProject.displayPath || rootNeedsReconnect || projectSuperseded) {
+              rememberProject(next, boundTarget);
+              boundView.refreshProjectTarget?.();
+              publish(boundView.snapshot());
+            }
             return 'same';
           }
           const label = boundTarget.title ? `Board ‘${boundTarget.title}’` : 'Board';
@@ -896,12 +949,15 @@ export function createFileCardZone(deps) {
             if (!boundProject) return 'same';
             // Keep the Board link so a folder picked later is followed again.
             projectConnection = null; projectReference = null; rootNeedsReconnect = true;
+            boundView.refreshProjectTarget?.();
             followNotice(next?.status === 'reconnect-required'
               ? `${label}의 프로젝트 폴더를 다시 선택해야 합니다. 이 카드는 이전 폴더 내용을 보여 주지만 보드 프로젝트로 쓰지 않습니다.`
               : `${label}의 프로젝트 폴더 연결이 해제되었습니다. 이 카드는 이전 폴더 내용을 보여 주지만 보드 프로젝트로 쓰지 않습니다.`);
             publish(boundView.snapshot());
             return 'detached';
           }
+          projectSuperseded = true;
+          boundView.refreshProjectTarget?.();
           const current = boundView.snapshot();
           if (current.dirty || current.originalDirty) {
             const name = next.title || next.name || '새 폴더';
@@ -928,6 +984,7 @@ export function createFileCardZone(deps) {
           if (opened) {
             projectSwitchSeq += 1;
             rememberProject(next, boundTarget);
+            boundView.refreshProjectTarget?.();
             followNotice(`${label}의 프로젝트 폴더가 바뀌어 ‘${next.title || next.name || '프로젝트'}’을(를) 열었습니다.`);
           }
           publish(boundView.snapshot());
@@ -982,6 +1039,17 @@ export function createFileCardZone(deps) {
             return selected;
           },
           getProjectTarget: runFile ? undefined : getProjectTarget,
+          canLookupConcepts: () => ontologyRecordLinks?.humanMapOn?.() === true &&
+            ontologyRecordLinks?.codeLinksOn?.() === true && !watcherRunBinding && !rootNeedsReconnect && !projectSuperseded &&
+            !!projectTarget?.boardId && projectTarget.boardId === getProjectTarget?.()?.boardId,
+          lookupConcepts: !runFile && typeof fileConcepts === 'function' ? (file, stillOpen) => {
+            const target = getProjectTarget?.(), bound = projectTarget, connection = projectConnection;
+            const current = () => stillOpen() && cardAlive() && !rootNeedsReconnect && !watcherRunBinding && !projectSuperseded &&
+              !!target?.boardId && bound?.boardId === target.boardId && projectTarget === bound &&
+              projectConnection === connection && connection?.projectId === file.projectId &&
+              connection.rootId === file.rootId && sameProjectSelection(getProjectTarget?.(), target);
+            return current() ? fileConcepts({ ...file, boardId: target.boardId }, current) : null;
+          } : undefined,
           hasOpenBoard: () => document.documentElement?.dataset?.egdOpenBoards !== '0',
           chooseProject: !runFile && typeof getProjectTarget === 'function' ? chooseProject : undefined,
           chooseSaveAs: options => pickers.chooseSaveAs(options),
@@ -1220,15 +1288,25 @@ export function createFileCardZone(deps) {
         return false;
       } finally { if (view) { view.element.inert = !!runFile && !originOpened; view.element.setAttribute('aria-busy', 'false'); } }
     })();
+    const stays = message => { notice.hidden = false; notice.textContent = message; refusedClose = { said: message, at: view?.snapshot?.().bufferRevision }; };
     const closeGate = FileCardState.createFileCloseGate({
-      dispose: async () => { disconnectNarrowObserver(); await ready; fileViewDisposed = true; const closed = view ? await view.close() : true; if (closed !== false) leaveFolder(); return closed; },
+      dispose: async () => {
+        await ready;
+        if (view && await view.close() === false) return false;
+        fileViewDisposed = true; disconnectNarrowObserver(); leaveFolder();
+        return true;
+      },
       onState: status => {
         if (runFile && status.status === 'closing') openingCancelled = true;
+        // Refused, the card stays on the Desk like any other: links, an Agent and a press on its file go on finding it.
+        if (status.status === 'blocked') { delete card.dataset.closeState; stays(status.message); return; }
         card.dataset.closeState = status.status;
         if (status.status !== 'closed') { notice.hidden = false; notice.textContent = status.message; }
       },
     });
     card._beforeClose = () => closeGate.requestClose();
+    // Asked before a whole Board or Desk goes away. Its words are written down, and it goes on being used until all of them can close.
+    card._mayClose = async () => { await ready; if (await view?.writeDown?.() !== false) return true; stays(FileCardState.FILE_CARD_STAYS); return false; };
     card._fileReady = ready;
     return card;
   }
@@ -1239,7 +1317,8 @@ export function createFileCardZone(deps) {
   // opens; anything else is reported, never resolved elsewhere.
   async function openBoardProjectFileAt(location, options = {}) {
     const opts = options && typeof options === 'object' ? options : {};
-    const allowPicker = opts.allowPicker !== false;
+    const expectedProject = opts.expectedProject;
+    const allowPicker = !expectedProject && opts.allowPicker !== false;
     const quiet = opts.quiet === true;
     const opener = opts.opener || null;
     const asked = opts.asked ?? fileOpenAsked?.();
@@ -1252,7 +1331,8 @@ export function createFileCardZone(deps) {
     const relativePath = validLocPath(location?.relativePath, { disallowTraversal: true }) ? location.relativePath : null;
     // No line: the file as it opens. A line that is no line is still refused.
     if ((location?.line != null && !line) || !(printed || relativePath)) return { status: 'unavailable' };
-    const opened = await openBoardProjectFile({ allowPicker, quiet, ...(!allowPicker && printed && !relativePath ? { containsPath: printed } : {}) });
+    if (expectedProject && (!relativePath || printed)) return { status: 'unavailable' };
+    const opened = await openBoardProjectFile({ allowPicker, quiet, expectedProject, ...(!allowPicker && printed && !relativePath ? { containsPath: printed } : {}) });
     if (opened?.status !== 'opened') return opened || { status: 'unavailable' };
     const card = document.getElementById(opened.cardId);
     const view = card?._fileView;

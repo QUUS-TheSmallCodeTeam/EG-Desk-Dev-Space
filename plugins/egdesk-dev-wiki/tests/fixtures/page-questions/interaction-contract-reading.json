@@ -1,0 +1,46 @@
+[
+  {
+    "query": "책상 위에 전표 카드가 가까이 있으면 담당 Agent가 자동으로 본문까지 받아도 돼?",
+    "page": "protocol/run-context-admission"
+  },
+  {
+    "query": "만 쪽짜리 자료 요약인데 키워드가 나온 부분만 읽고 전체를 읽었다고 해도 돼?",
+    "page": "protocol/smart-read-admission"
+  },
+  {
+    "query": "PDF가 커서 토큰 초과가 났어. 자료 자체가 손상됐다고 표시할까?",
+    "page": "protocol/read-recovery"
+  },
+  {
+    "query": "두 브라우저에서 전표 내용이 똑같은데 하나에서 일어난 쓰기 권한도 다른 쪽에서 그대로 써도 돼?",
+    "page": "concept/resource-identity-planes"
+  },
+  {
+    "query": "작업 기록에 원본 PDF 전체와 요약이 둘 다 있는데 모델이 실제로 어디까지 받았는지 어떻게 알아?",
+    "page": "protocol/observation-fidelity"
+  },
+  {
+    "query": "생각 버블에서 오래된 웹 관찰을 열었는데 지금 로그인된 사이트에 연결돼야 해?",
+    "page": "protocol/snapshot-live-view"
+  },
+  {
+    "query": "Reader한테 읽기 방향을 바꿔 달라면 앞선 요약을 쓰나, 원문을 다시 보나?",
+    "page": "protocol/reader-session-revision"
+  },
+  {
+    "query": "PDF가 커서 못 넣으면 뒤를 잘라 보내도 돼?",
+    "page": "protocol/smart-read-admission"
+  },
+  {
+    "query": "지금 파일이 바뀌었는데 이전 답이 봤던 버전은 어디서 봐?",
+    "page": "protocol/observation-fidelity"
+  },
+  {
+    "query": "같은 URL을 두 계정으로 열면 한 장으로 합쳐야 하나?",
+    "page": "concept/resource-identity-planes"
+  },
+  {
+    "query": "같은 URL을 다른 컨테이너에서 열었어. 같은 카드나 같은 권한으로 봐도 돼?",
+    "page": "concept/resource-identity-planes"
+  }
+]

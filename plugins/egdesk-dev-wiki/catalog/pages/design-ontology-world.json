@@ -1,0 +1,76 @@
+{
+  "version": 2,
+  "about": "기억 접근과 대화 압축의 경계",
+  "pages": [
+    {
+      "id": "protocol/dream-statement-evidence",
+      "kind": "protocol",
+      "area": "ontology",
+      "rankTier": 4,
+      "docStatus": "Locked",
+      "title": "DREAM이 진술과 질문을 구별해 기록한다",
+      "readWhen": "사람이 질문한 문장이 사실로 굳거나, 브라우저 카드에서 본 내용이 말과 함께 기록되거나, 기존 구성이 기억에 중복될 때",
+      "aliases": [
+        "DREAM 원문 근거",
+        "composition_match",
+        "source_statement",
+        "browserBounded DREAM"
+      ],
+      "summary": "호스트가 진술 근거를 대조해 사실을 쓰고, 질문과 가정은 별개 항목으로 남긴다.",
+      "body": [
+        "- 저장되는 Codex 방에서 답이 끝나면 DREAM을 시작한다. 답변은 기록을 기다리지 않고, 같은 방의 쓰기만 턴 순서를 지킨다. `browserBounded` DM에서는 사람의 말만 보내고 카드 본문, 도구 결과와 Agent 답은 보내지 않는다. 일회성 방과 QA 방은 제외한다.",
+        "- 기록 없음 또는 기존 값과 완전 일치는 판정에서 재확인한다. 불일치, 불확실, 충돌 또는 판정 호출 실패면 도구 없는 Codex 작성기를 쓴다. `ephemeral: true` 확인이 없거나 저장 경로가 있으면 원문을 넘기지 않는다.",
+        "- 호스트는 인용 위치·대상·시점·이전 값을 대조한다. 사실, 변경, 정정, 직접 관찰은 `statement`만 받는다. 출처가 한 말은 `source_statement`로 두고 사실로 승격하지 않는다. 현재 구성의 대상·수가 정확히 같은 `composition_match`에는 변경과 보류 모두 남기지 않는다."
+      ],
+      "sources": [
+        {
+          "path": "apps/firefox-ui-demo/docs/design/EGDESK_ONTOLOGY_WORLD.md",
+          "headings": [
+            "한 턴의 기록",
+            "설정"
+          ],
+          "sha256": "0512d2c715d55c0b86cb105be876399f4622f6de5cc48c6eacb02abe9c6cfd45"
+        }
+      ],
+      "links": [
+        "protocol/agent-llm-wiki",
+        "concept/ontology"
+      ]
+    },
+    {
+      "id": "protocol/dream-next-turn-restore",
+      "kind": "protocol",
+      "area": "ontology",
+      "rankTier": 4,
+      "docStatus": "Locked",
+      "title": "밝혀야 할 질문과 압축 뒤에 복원할 기억",
+      "readWhen": "대화 압축 뒤 기억이 빠지거나, 확인 질문을 같은 방에서 거듭 묻거나, 저장이 끝나기도 전에 다음 턴으로 넘길 때",
+      "aliases": [
+        "ASK_NEXT",
+        "egdesk_compacted_ontology",
+        "DREAM 압축 복원",
+        "thread/compact/start"
+      ],
+      "summary": "확인 질문은 답이 나간 뒤 소비하고, 대화를 압축한 다음 같은 범위의 커밋된 기억만 복원한다.",
+      "body": [
+        "- `ASK_NEXT`는 같은 방·Agent의 미해결 질문 하나를 고른다. 지시와 질문 데이터는 분리한다. 이번 말이 이미 답했으면 되묻지 않고, 턴을 받았다는 이유로 지우지 않는다. 최종 답변 발행 뒤 한 번만 소비하며, DREAM이 먼저 해소한 질문은 건너뛴다.",
+        "- 호스트 압축은 같은 방의 DREAM을 최대 90초 기다린 다음 `thread/compact/start`를 요청한다. 기다림이 끝나도 기록을 취소하지 않고 커밋 성공으로 세지 않는다. 압축 항목과 압축 턴 둘 다 끝나야 다음 턴에 같은 범위의 커밋된 `id`·`label`만 `egdesk_compacted_ontology`로 한 번 넣는다.",
+        "- 이 경로의 `EGDESK_MEMBRAIN_DREAM`, `EGDESK_MEMBRAIN_DREAM_ASK_NEXT`, `EGDESK_COMPACT_BY_EGDESK`는 기본 꺼짐이다. 방과 Agent 경계 밖의 본문은 복원에 넣지 않는다."
+      ],
+      "sources": [
+        {
+          "path": "apps/firefox-ui-demo/docs/design/EGDESK_ONTOLOGY_WORLD.md",
+          "headings": [
+            "한 턴의 기록",
+            "압축과 복원",
+            "설정"
+          ],
+          "sha256": "54d35cd4dcbc911bc20899d57c7e63e6d9e243b7269ddea6f0d7d5be90f21ec0"
+        }
+      ],
+      "links": [
+        "protocol/agent-llm-wiki"
+      ]
+    }
+  ]
+}

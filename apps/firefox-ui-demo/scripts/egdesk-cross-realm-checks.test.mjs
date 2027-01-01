@@ -30,6 +30,10 @@ const REVIEWED = {
   // Every byte array here comes from this module's own globalThis.crypto,
   // IOUtils and Sqlite.sys.mjs, never from the window.
   'EGDeskBrowserCookieImport.sys.mjs': { Uint8Array: 4 },
+  // The places kept for each topic. The reader makes this Map itself, in the
+  // state object of the ontology window that opened it, and both modules are
+  // loaded into that window: the test below holds them to that.
+  'surface/EGDeskSurfaceOntologyReader.mjs': { Map: 1 },
 };
 
 function moduleFiles(dir) {
@@ -61,6 +65,18 @@ test('shared modules check a caller value of a built-in type only where that was
     }
   }
   assert.deepEqual(unreviewed, []);
+});
+
+test('the ontology reader and the window that keeps its topics share one global, and only the reader makes that Map', () => {
+  const read = file => readFileSync(file, 'utf8');
+  const surface = read(path.join(resources, '../JS/eg-desk-surface.uc.js'));
+  const loads = [surface, ...moduleFiles(resources).map(read)].flatMap(text =>
+    text.match(/importESModule\([^()]*EGDeskSurfaceOntologyReader\.mjs[^()]*\)/g) || []);
+  assert.deepEqual(loads, ["importESModule('chrome://userchrome/content/surface/EGDeskSurfaceOntologyReader.mjs', { global: 'current' })"]);
+  assert.match(surface, /const load = \(file\) => ChromeUtils\.importESModule\(SURFACE_MODULE_BASE \+ file, \{ global: 'current' \}\);\s*surfaceZones\.ontology = load\('EGDeskSurfaceOntology\.mjs'\)/);
+  const makes = name => read(path.join(resources, 'surface', name)).match(/\b(?:state|own|v2)\.topics\s*=(?!=)[^;)]*/g) || [];
+  assert.deepEqual(makes('EGDeskSurfaceOntologyReader.mjs'), ['state.topics = new Map(']);
+  assert.deepEqual(makes('EGDeskSurfaceOntology.mjs'), []);
 });
 
 test('the briefing resume memory no longer depends on the Map constructor of its own global', () => {

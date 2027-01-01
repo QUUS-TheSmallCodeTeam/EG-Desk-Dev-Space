@@ -1,0 +1,10 @@
+[
+  {
+    "query": "같은 사이트를 또 열었을 때 버튼 구조를 기억하게 하면 로그인 값도 같이 저장해야 해?",
+    "page": "concept/browser-website-roadmap"
+  },
+  {
+    "query": "사이트가 개편돼서 저장해 둔 검색 버튼이 엉뚱한 곳을 가리켜. 어떻게 이어가?",
+    "page": "protocol/browser-roadmap-staleness"
+  }
+]

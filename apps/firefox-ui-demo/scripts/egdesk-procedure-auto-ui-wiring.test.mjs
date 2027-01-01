@@ -730,7 +730,7 @@ test('names go in as text, whatever they hold', async t => {
 test('the look: one block of its own, only in the approved look, with the approved colours, and readable in both', () => {
   const BEGIN = '/* EGD-DESIGN-V9-BOARDMULTICOLLAB-END */\n\n/* EGD-DESIGN-V9-PROCEDUREAUTO-BEGIN */\n', END = '\n/* EGD-DESIGN-V9-PROCEDUREAUTO-END */\n', begin = css.indexOf(BEGIN), end = css.indexOf(END);
   assert.ok(begin > 0 && end > begin && css.split('PROCEDUREAUTO').length === 3, 'once, right after the block before it');
-  assert.match(css.slice(end + END.length), /^(?:\n\/\* (EGD-DESIGN-V9-\w+)-BEGIN \*\/\n[\s\S]*?\n\/\* \1-END \*\/\n)*\n\/\* ==== EGD-DESIGN-VIRTUAL-END ==== \*\/\s*$/, 'only named blocks may follow');
+  assert.match(css.slice(end + END.length), /^(?:\n\/\* (EGD-DESIGN-V9-\w+(?:-\w+)*)-BEGIN \*\/\n[\s\S]*?\n\/\* \1-END \*\/\n)*\n\/\* ==== EGD-DESIGN-VIRTUAL-END ==== \*\/\s*$/, 'only named blocks may follow');
   const block = css.slice(begin + BEGIN.length, end), rules = readCssRules(block);
   assert.ok(rules.length > 8);
   for (const { selectors } of rules) for (const selector of selectors) assert.match(selector, /^:root\.egd-design-virtual \.egd-proc-(?:stats|stale-badge|auto-|btn\[aria-disabled="true"\]:not\(:focus-visible\)$|input\[readonly\]$)/);

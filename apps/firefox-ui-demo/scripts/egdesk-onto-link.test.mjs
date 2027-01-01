@@ -412,8 +412,15 @@ test('new window from a receipt: beside the Chat card, never over it or any othe
 test('surface: the placement and the paired reveal are asked for only from a receipt in a Chat card; every other way of opening the window is as before', () => {
   const zone = readFileSync(here('../overlay/resources/surface/EGDeskSurfaceOntology.mjs'), 'utf8')
   assert.match(zone, /function spawnOntologyMapCard\(initialState = \{\}, options = null\) \{/)
-  assert.match(zone, /const placement = options\?\.placement \|\| resolveCanvasCardPlacement\('ontology', \{ avoidHud: false, margin: 12 \}\);/)
-  assert.match(zone, /if \(options\?\.reveal\) revealPlacedCanvasCard\(card, placement, options\.reveal\); else revealPlacedCanvasCard\(card, placement\);/)
+  // the zone's own line, run: a receipt's spot is used as it is given, and only a relation an Agent opened (productFocus) asks for a spot inside the view
+  const [spot] = zone.match(/const placement = options\?\.placement \|\| resolveCanvasCardPlacement\([^;]*\);/)
+  const ask = options => { const asked = []; return [new Function('options', 'resolveCanvasCardPlacement', `${spot} return placement;`)(options, (...args) => { asked.push(args); return 'usual' }), asked] }
+  const usual = { avoidHud: false, margin: 12 }
+  for (const options of [null, {}, { reveal: {} }]) assert.deepEqual(ask(options), ['usual', [['ontology', usual]]])
+  assert.deepEqual(ask({ placement: 'beside', reveal: {} }), ['beside', []])
+  assert.deepEqual(ask({ productFocus: {} }), ['usual', [['ontology', { ...usual, inViewport: true, avoidFirstEntryNotice: true }]]])
+  // that relation's window opens where the person is looking, so the camera is not moved for it; every other window is revealed as before
+  assert.match(zone, /if \(!options\?\.productFocus\) \{\n      if \(options\?\.reveal\) revealPlacedCanvasCard\(card, placement, options\.reveal\); else revealPlacedCanvasCard\(card, placement\);\n    \}/)
   // three callers pass options: the receipt's open (reached only through a receipt link, which exists only with AUTO on),
   // the memory-used facts mark (flag EGDESK_MEMORY_USED_FACTS, default off), and W7 world-loop used-memory receipt (flag EGDESK_ONTOLOGY_WORLD_LOOP, default off),
   // each opening the window by the same rule (beside its Chat card, paired reveal)

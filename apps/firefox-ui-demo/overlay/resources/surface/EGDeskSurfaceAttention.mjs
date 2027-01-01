@@ -17,12 +17,15 @@ const LINES = Object.freeze({
   finished: '작업을 마쳤습니다.',
   failed: '작업이 실패했습니다.',
 });
+// With what is asked at hand, the notice says that, in the words the list of conversations has for it.
+const WAITS = Object.freeze({ approval: '승인 대기', input: '답변 대기' });
 
 export function emptyAttention() {
   return Object.freeze({ items: Object.freeze([]) });
 }
 
-// event: a chat.event v2 ({ event, runId, details }); context: { chatVisible }.
+// event: a chat.event v2 ({ event, runId, details }); context: { chatVisible, asked: what the run asks, in one line, said: the whole line, for what
+// has words of its own where it waits (a step in the list of steps) }.
 // Returns the reason string or null.
 export function attentionReason(event, context = {}) {
   const ctx = context && typeof context === 'object' ? context : {};
@@ -95,7 +98,9 @@ export function noteChatEvent(model, event, context = {}) {
     return model || emptyAttention();
   }
   const agentName = sanitizeAgentLabel(ctx.agentName) || 'Agent';
-  const item = Object.freeze({ runId, reason, agentName, ...(roomId ? { roomId } : {}) });
+  const asked = Object.hasOwn(WAITS, reason) ? sanitizeAgentLabel(ctx.asked) : null;
+  const said = Object.hasOwn(WAITS, reason) ? sanitizeAgentLabel(ctx.said) : null;
+  const item = Object.freeze({ runId, reason, agentName, ...(roomId ? { roomId } : {}), ...(asked ? { asked } : {}), ...(said ? { said } : {}) });
   const rest = current.filter(entry => entry.runId !== runId);
   return Object.freeze({ items: Object.freeze(trimAttentionItems([...rest, item])) });
 }
@@ -118,7 +123,9 @@ export function attentionNotice(model) {
   if (!items.length) return null;
   const latest = items[items.length - 1];
   const count = items.length;
-  const line = typeof latest?.reason === 'string' && Object.hasOwn(LINES, latest.reason) ? LINES[latest.reason] : LINES.finished;
+  const reason = typeof latest?.reason === 'string' && Object.hasOwn(LINES, latest.reason) ? latest.reason : 'finished';
+  const asked = Object.hasOwn(WAITS, reason) ? sanitizeAgentLabel(latest.asked) : null;
+  const line = sanitizeAgentLabel(latest.said) || (asked ? `${WAITS[reason]}: ${asked}` : LINES[reason]);
   const agentName = sanitizeAgentLabel(latest.agentName) || 'Agent';
   const more = count > 1 ? ` 외 ${count - 1}건` : '';
   return Object.freeze({

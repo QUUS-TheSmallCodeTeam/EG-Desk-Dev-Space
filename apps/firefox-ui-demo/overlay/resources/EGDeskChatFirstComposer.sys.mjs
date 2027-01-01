@@ -1,4 +1,4 @@
-// W13 (EGDESK_CHAT_FIRST_COMPOSER, default off): pure chat-first composer state
+// W13 (EGDESK_CHAT_FIRST_COMPOSER, default on since 5fb006072): pure chat-first composer state
 // and non-intrusive speech-intent helper.
 //
 // Principles (P1, P5, P7, P12, P13, P17):

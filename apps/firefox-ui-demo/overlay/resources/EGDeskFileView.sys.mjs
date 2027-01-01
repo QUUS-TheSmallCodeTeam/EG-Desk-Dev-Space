@@ -58,6 +58,8 @@ const FILE_ERROR_MESSAGES = Object.freeze({
   SAVE_FAILED: '원본에 저장하지 못했습니다. 원본은 바뀌지 않았고 작업사본은 유지됩니다.',
   RESOURCE_CHANGED: '원본 파일이 다른 파일로 바뀌었습니다. 원본을 다시 연결해 주세요. 작업사본은 유지됩니다.',
   PROJECT_RECONNECT_REQUIRED: '프로젝트 폴더를 다시 골라 주세요.',
+  DRAFT_CONFLICT: '다른 카드에서 이 파일의 작업사본을 먼저 고쳤습니다.',
+  BUFFER_CONFLICT: '다른 카드에서 이 파일의 작업사본을 먼저 고쳤습니다.',
 })
 
 // One letter per git state, as in VS Code's explorer; the label is what a
@@ -100,6 +102,11 @@ export function createEGDeskGitStateIndex(entries = []) {
   })
 }
 
+function validRelativePath(relativePath) {
+  if (typeof relativePath !== 'string' || !relativePath || relativePath.length > 1024 || relativePath.startsWith('/') || /[\u0000-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069\\]/.test(relativePath)) return false
+  return relativePath.split('/').every(part => part && part !== '.' && part !== '..')
+}
+
 // The helper watcher's `file.changed` payload ({rootId, relativePath, change}),
 // alone or inside a bus envelope. Anything else is ignored.
 export function normalizeFileChangedEvent(event) {
@@ -107,8 +114,7 @@ export function normalizeFileChangedEvent(event) {
   if (!payload || typeof payload !== 'object') return null
   const { rootId, relativePath, change } = payload
   if (typeof rootId !== 'string' || !rootId || rootId.length > 512 || /[\u0000-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/.test(rootId)) return null
-  if (typeof relativePath !== 'string' || !relativePath || relativePath.length > 1024 || relativePath.startsWith('/') || /[\u0000-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069\\]/.test(relativePath)) return null
-  if (relativePath.split('/').some(part => !part || part === '.' || part === '..')) return null
+  if (!validRelativePath(relativePath)) return null
   return Object.freeze({ rootId, relativePath, change: change === 'rename' ? 'rename' : 'change' })
 }
 
@@ -416,7 +422,7 @@ function commonLines(before, after, head, bEnd, aEnd) {
   return pairs.reverse()
 }
 
-export function createEGDeskFileView({ document, service, chooseRoot, chooseProject, getProjectTarget, hasOpenBoard, chooseSaveAs, runCheck, onLongWait, projectChecksOnly = false, onState = () => {}, onFolderShown = () => {}, onFileOpened = () => {}, fileAsked = () => undefined, onAttachDocument = null, fileChangeDelayMs = 250, parts = {}, loadCodeEditor = () => loadEGDeskCodeEditorBundle(document) }) {
+export function createEGDeskFileView({ document, service, chooseRoot, chooseProject, getProjectTarget, lookupConcepts, canLookupConcepts, hasOpenBoard, chooseSaveAs, runCheck, onLongWait, projectChecksOnly = false, onState = () => {}, onFolderShown = () => {}, onFileOpened = () => {}, fileAsked = () => undefined, onAttachDocument = null, fileChangeDelayMs = 250, parts = {}, loadCodeEditor = () => loadEGDeskCodeEditorBundle(document) }) {
   if (!document?.createElement || !service || !['listDirectory', 'search', 'readFile', 'createDraft', 'updateDraft', 'saveDraft', 'saveAs', 'diffDraft'].every(name => typeof service[name] === 'function')) {
     throw new Error('File view requires a document and file-service callbacks')
   }
@@ -468,7 +474,18 @@ export function createEGDeskFileView({ document, service, chooseRoot, chooseProj
   const toolbar = el('div', 'egdesk-file-toolbar')
   layout(toolbar, 'flex-wrap: wrap; gap: 6px; min-width: 0;')
   const connections = el('div', 'egdesk-file-connections')
-  layout(connections, 'display: flex; align-items: center; gap: 6px; flex: 1 1 18rem; min-width: 0; max-width: 100%;')
+  layout(connections, 'display: flex; align-items: center; gap: 6px; flex: 1 1 auto; min-width: 0; max-width: 100%;')
+  const connectionChoices = el('div', 'egdesk-file-connection-choices')
+  connectionChoices.id = `${viewKey}-connection-choices`
+  layout(connectionChoices, 'display: flex; align-items: center; flex-wrap: wrap; gap: 6px; min-width: 0;')
+  let folderOptionsOpen = false
+  // One press goes to the folder picker. Only with a Board open are there two things to open, and the press shows both.
+  const folderOptions = button('다른 폴더 열기', 'egdesk-file-folder-options', () => {
+    refreshProjectTarget()
+    if (projectConnectButton.hidden) return connectFolder()
+    folderOptionsOpen = !folderOptionsOpen
+    refreshFolderControls()
+  })
   const projectActions = el('div', 'egdesk-file-project-actions')
   layout(projectActions, 'display: flex; flex-wrap: wrap; align-items: center; gap: 6px; flex: 0 0 auto;')
   const treePanel = el('section', 'egdesk-file-tree-panel')
@@ -521,11 +538,15 @@ export function createEGDeskFileView({ document, service, chooseRoot, chooseProj
   changesPanel.append(scopeGroup, refreshChangesButton, changesSummary, changeList)
   treePanel.append(treeHeading, tabs, tree, changesPanel)
   const searchForm = el('form', 'egdesk-file-search')
-  layout(searchForm, 'flex: 1 1 20rem; flex-wrap: wrap; min-width: 0; max-width: 100%;')
+  searchForm.setAttribute('role', 'search')
+  searchForm.setAttribute('aria-label', '폴더에서 파일 찾기')
+  // Its field wants 20rem. While the button that connects the original again shares the row, the search that is put away asks for no more
+  // than its own button, so the row stays one row and the words below keep their height.
+  function layoutSearch() { layout(searchForm, `flex: 1 1 ${searchFields.hidden && !reconnectButton.hidden ? 'auto' : '20rem'}; flex-wrap: wrap; min-width: 0; max-width: 100%;`) }
   const modeGroup = el('div', 'egdesk-file-search-modes')
   layout(modeGroup, 'display: flex; gap: 5px; flex: 0 0 auto;')
   modeGroup.setAttribute('role', 'radiogroup')
-  modeGroup.setAttribute('aria-label', '검색 방식')
+  modeGroup.setAttribute('aria-label', '검색 범위')
   const modeRadio = (label, mode, enabled) => {
     const node = button(label, 'egdesk-file-search-mode', () => setSearchMode(mode))
     node.setAttribute('role', 'radio')
@@ -534,8 +555,8 @@ export function createEGDeskFileView({ document, service, chooseRoot, chooseProj
     if (!enabled) node.title = '내용 검색이 연결되지 않았습니다.'
     return node
   }
-  const nameModeButton = modeRadio('이름', 'names', true)
-  const contentModeButton = modeRadio('내용', 'contents', hasContentSearch)
+  const nameModeButton = modeRadio('이름 검색', 'names', true)
+  const contentModeButton = modeRadio('내용 검색', 'contents', hasContentSearch)
   modeGroup.append(nameModeButton, contentModeButton)
   bindRovingKeys(modeGroup, () => [nameModeButton, contentModeButton], node => setSearchMode(node.dataset.mode))
   const searchLabel = el('label', 'egdesk-file-search-label')
@@ -547,6 +568,9 @@ export function createEGDeskFileView({ document, service, chooseRoot, chooseProj
   layout(searchInput, 'flex: 1 1 8rem; width: 0; min-width: 4rem; box-sizing: border-box;')
   searchInput.type = 'search'
   searchInput.maxLength = 256
+  searchInput.setAttribute('aria-controls', `${viewKey}-search-results`)
+  searchInput.setAttribute('aria-keyshortcuts', 'ArrowDown ArrowUp')
+  searchInput.addEventListener('input', clearSearchResults)
   let searchComposing = false
   let searchCompositionEndedAt = 0
   searchInput.addEventListener('compositionstart', () => { searchComposing = true })
@@ -566,6 +590,7 @@ export function createEGDeskFileView({ document, service, chooseRoot, chooseProj
       ev.preventDefault?.()
       ev.stopPropagation?.()
     }
+    if (ev.key === 'ArrowDown' || ev.key === 'ArrowUp') moveInResults(ev)
   })
   searchInput.addEventListener('keyup', ev => {
     if (ev.key === 'Enter' || ev.code === 'Enter' || ev.code === 'NumpadEnter' || ev.keyCode === 13) searchCompositionEndedAt = 0
@@ -574,10 +599,66 @@ export function createEGDeskFileView({ document, service, chooseRoot, chooseProj
   const searchButton = button('검색', 'egdesk-file-search-button', () => {})
   layout(searchButton, 'flex: 0 0 auto; white-space: nowrap;')
   searchButton.type = 'submit'
-  searchForm.append(modeGroup, searchLabel, searchButton)
+  const searchFields = el('div', 'egdesk-file-search-fields')
+  searchFields.id = `${viewKey}-search-fields`
+  layout(searchFields, 'display: flex; flex: 1 1 auto; flex-wrap: wrap; align-items: center; gap: 6px; min-width: 0;')
+  const searchFind = button('이 폴더에서 찾기', 'egdesk-file-search-find', () => setSearchOpen(searchFields.hidden))
+  searchFind.setAttribute('aria-controls', searchFields.id)
+  searchFind.setAttribute('aria-expanded', 'false')
+  function setSearchOpen(open) {
+    const returnFocus = !open && (searchFields.contains(document.activeElement) || searchResults.contains(document.activeElement))
+    if (!open) cancelSearch()
+    searchFields.hidden = !open
+    searchResults.hidden = !open
+    searchFind.setAttribute('aria-expanded', String(open))
+    layoutSearch(); refreshFold(); refreshFound()
+    if (open) searchInput.focus?.()
+    else if (returnFocus) searchFind.focus?.()
+  }
+  searchFields.hidden = true
+  searchFields.append(modeGroup, searchLabel, searchButton)
+  searchForm.append(searchFind, searchFields)
+  searchForm.addEventListener('keydown', event => {
+    if (event.key !== 'Escape' || event.defaultPrevented || event.isComposing || event.keyCode === 229 || event.which === 229 || searchComposing || searchFields.hidden) return
+    event.preventDefault()
+    event.stopPropagation()
+    setSearchOpen(false)
+  })
   const searchResults = el('div', 'egdesk-file-search-results')
+  searchResults.id = `${viewKey}-search-results`
+  searchResults.hidden = true
+  searchResults.setAttribute('role', 'group')
+  searchResults.setAttribute('aria-label', '검색 결과')
+  searchResults.addEventListener('keydown', moveInResults)
+  // Keep the native buttons (Enter and Space). Escape goes back one step at a time.
+  function moveInResults(event) {
+    if (searchFields.hidden || event.defaultPrevented || event.isComposing || event.keyCode === 229 || event.which === 229 ||
+        event.metaKey || event.ctrlKey || event.altKey || event.shiftKey) return
+    if (event.key === 'Escape' || event.key === 'ArrowLeft') {
+      const back = searchResults.querySelector('.egdesk-file-search-back')
+      if (!back && event.key === 'ArrowLeft') return
+      event.preventDefault()
+      event.stopPropagation()
+      if (back) back.click()
+      else { cancelSearch(); searchInput.focus() }
+      return
+    }
+    if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) return
+    const items = [...searchResults.querySelectorAll('.egdesk-file-search-result')].filter(node => !node.disabled)
+    const index = items.indexOf(event.target)
+    if (!items.length || (event.target !== searchInput && index < 0)) return
+    event.preventDefault()
+    event.stopPropagation()
+    if (event.key === 'Home') items[0].focus()
+    else if (event.key === 'End' || index < 0 && event.key === 'ArrowUp') items.at(-1).focus()
+    else if (event.key === 'ArrowUp') (items[index - 1] || searchInput).focus()
+    else items[Math.min(index + 1, items.length - 1)].focus()
+  }
+  // On a narrow card what was found stands in the place of the names, as long as the search is open.
+  function refreshFound() { if (searchFields.hidden) delete root.dataset.search; else root.dataset.search = searchResults.children.length > 1 ? 'found' : 'open' }
   const workspace = el('section', 'egdesk-file-workspace')
   layout(workspace, 'min-width: 0;')
+  const fileHeading = el('div', 'egdesk-file-heading')
   // Empty until a folder or file names it: the Desk reads this as the window's
   // name (minimap, recommended material) and falls back to '파일' while it is empty.
   const title = el('h2', 'egdesk-file-title', '')
@@ -596,7 +677,24 @@ export function createEGDeskFileView({ document, service, chooseRoot, chooseProj
     tech.append(el('summary', 'egdesk-file-tech-toggle', FILE_META_COPY.techSummary), el('span', 'egdesk-file-meta-hash', FILE_META_COPY.sha256Full(sha256)))
     meta.replaceChildren(line, tech)
   }
-  fileDetails.append(meta)
+  const copyPathButton = button('상대 경로 복사', 'egdesk-file-copy-path', copyFilePath)
+  copyPathButton.title = '연결한 폴더를 기준으로 경로를 복사합니다. 텍스트를 선택하면 시작 줄 번호도 붙습니다.'
+  const copyPathStatus = el('span', 'egdesk-file-copy-path-status')
+  copyPathStatus.setAttribute('role', 'status')
+  layout(copyPathStatus, 'margin-inline-start: 6px; overflow-wrap: anywhere;')
+  fileDetails.append(meta, copyPathButton, copyPathStatus)
+  const findConcepts = button('기억 지도에서 찾기', 'egdesk-file-find-concepts', findFileConcepts)
+  findConcepts.hidden = true
+  const conceptStatus = el('div', 'egdesk-file-concept-status')
+  conceptStatus.setAttribute('role', 'status')
+  const conceptRows = el('div', 'egdesk-file-concepts')
+  layout(conceptRows, 'display: grid; grid-template-columns: minmax(0, 1fr); gap: 4px; max-height: 8rem; overflow: auto;')
+  fileDetails.append(findConcepts, conceptStatus, conceptRows)
+  fileDetails.addEventListener('toggle', () => {
+    if (fileDetails.open) refreshConceptAction(copyablePath())
+    else clearFileConcepts()
+  })
+  fileHeading.append(title, fileDetails)
   const editorLabel = el('label', 'egdesk-file-editor-label')
   // The file's name stands right above. The words stay as the editor's name for assistive technology.
   editorLabel.append(el('span', 'egdesk-file-visually-hidden', '텍스트 작업사본'))
@@ -607,7 +705,14 @@ export function createEGDeskFileView({ document, service, chooseRoot, chooseProj
   const codeEditorHost = el('div', 'egdesk-file-code-editor')
   editorLabel.append(editor, codeEditorHost)
   editorLabel.hidden = true
-  const codeEditor = createEGDeskCodeEditor({ textarea: editor, host: codeEditorHost, loadBundle: loadCodeEditor, timers, maxBytes: MAX_TEXT_BYTES })
+  // CodeMirror mirrors the text into the textarea, but keeps its own selection.
+  let EditorView
+  const loadBundle = async () => {
+    const bundle = await loadCodeEditor()
+    EditorView = bundle?.EditorView
+    return bundle
+  }
+  const codeEditor = createEGDeskCodeEditor({ textarea: editor, host: codeEditorHost, loadBundle, timers, maxBytes: MAX_TEXT_BYTES })
   const codeEditorReady = codeEditor.mount()
   const viewer = el('div', 'egdesk-file-viewer')
   viewer.hidden = true
@@ -629,7 +734,7 @@ export function createEGDeskFileView({ document, service, chooseRoot, chooseProj
   const actions = el('div', 'egdesk-file-actions')
   const reviewPanel = el('section', 'egdesk-file-review')
   reviewPanel.hidden = true
-  reviewPanel.setAttribute('aria-label', '변경 비교')
+  reviewPanel.setAttribute('aria-label', '원본과 비교')
   const changeDiffPanel = el('section', 'egdesk-file-change-diff')
   changeDiffPanel.hidden = true
   changeDiffPanel.dataset.diffView = 'git'
@@ -651,11 +756,12 @@ export function createEGDeskFileView({ document, service, chooseRoot, chooseProj
   const error = el('p', 'egdesk-file-error')
   error.setAttribute('role', 'alert')
   error.hidden = true
-  const connectButton = button('폴더 연결', 'egdesk-file-connect', async () => {
+  const connectFolder = async () => {
     if (!chooseRoot) return
     try { const selected = await chooseRoot(); if (selected && !disposed) await openRoot(selected, { project: null }) }
     catch (cause) { showError(cause) }
-  })
+  }
+  const connectButton = button('폴더 연결', 'egdesk-file-connect', connectFolder)
   connectButton.disabled = typeof chooseRoot !== 'function'
   connectButton.title = chooseRoot ? '이 창에서 열어 볼 폴더를 고릅니다.' : '폴더 선택기가 연결되지 않았습니다.'
   const projectConnectButton = button('보드 프로젝트 연결', 'egdesk-file-project-connect', () => act(async () => {
@@ -689,9 +795,13 @@ export function createEGDeskFileView({ document, service, chooseRoot, chooseProj
   }
   projectConnectButton.hidden = true
   const refreshProjectTarget = () => {
+    // A file can stay on the desk while its board leaves the selection.
+    // Clear its old results even if the folder chooser is hidden or busy.
+    refreshConceptAction(copyablePath())
     if (projectConnecting) return
     // With no Board open there is nothing to connect a project to.
     projectConnectButton.hidden = typeof chooseProject !== 'function' || typeof getProjectTarget !== 'function' || hasOpenBoard?.() === false
+    refreshFolderControls()
     if (projectConnectButton.hidden) return
     const target = getProjectTarget?.()
     showProjectTarget(target)
@@ -702,34 +812,41 @@ export function createEGDeskFileView({ document, service, chooseRoot, chooseProj
     reviewPanel.hidden = true
     reviewPanel.replaceChildren()
     reviewButton.setAttribute('aria-pressed', 'false')
-    if (restoreFocus && reviewButton?.isConnected && !reviewButton.hidden && !reviewButton.disabled) {
-      reviewButton.focus?.()
+    refreshFileActions()
+    if (restoreFocus && reviewButton.isConnected) {
+      if (!reviewButton.hidden) reviewButton.focus?.()
+      else if (!editorLabel.hidden) codeEditor.focus()
     }
   }
-  const reviewButton = button('변경 비교', 'egdesk-file-review-button', () => act(async () => {
-    if (!reviewPanel.hidden) { closeReview(); return }
+  const reviewButton = button('원본과 비교', 'egdesk-file-review-button', () => act(async () => {
+    if (!reviewPanel.hidden) { closeReview({ restoreFocus: true }); return }
     await review()
   }))
   reviewButton.setAttribute('aria-pressed', 'false')
+  reviewButton.title = '작업사본을 현재 원본 또는 보관된 기준본과 비교합니다.'
   const sourceSaveNotice = el('p', 'egdesk-file-source-save-notice')
-  layout(sourceSaveNotice, 'flex-basis: 100%; margin: 2px 0 0;')
+  fileDetails.append(sourceSaveNotice)
   const saveButton = button('작업사본 저장', 'egdesk-file-save-button', () => act(save))
+  saveButton.title = '작업사본을 저장합니다. 원본은 유지됩니다.'
   const saveAsButton = button('다른 이름으로 새 파일 저장', 'egdesk-file-save-as-button', () => act(saveAs))
   const checkButton = button('검사', 'egdesk-file-check-button', () => act(check))
+  // The line that says the original is not connected names this button. It stands first in the row at the top, which no size of the card
+  // takes away: under the words it was out of sight on a small card.
   const reconnectButton = button('원본 다시 연결', 'egdesk-file-reconnect-button', () => act(beginReconnect))
   reconnectButton.hidden = true
+  layoutSearch()
   // Text typed before a folder was connected again; pressing opens that copy.
   const leftCopyButton = button('보관 사본 · 원본 재연결 필요', 'egdesk-file-left-copy-button', () => act(() => {
     const left = leftCopy()
     if (left) leftCopyPresses.set(left.id, ++leftCopyPress)
-    return left && openFile(left.fileId, left.id)
+    return left && openFile(typeof service.readDraft === 'function' ? null : left.fileId, left.id)
   }))
   leftCopyButton.hidden = true
   layout(leftCopyButton, 'align-self: flex-start; justify-self: start; margin: 4px 0; max-width: 100%; text-align: left; white-space: normal; overflow-wrap: anywhere;')
   reconnectButton.disabled = !chooseRoot || typeof service.reconnectDraft !== 'function'
   saveAsButton.disabled = typeof chooseSaveAs !== 'function'
   checkButton.disabled = typeof runCheck !== 'function'
-  checkButton.hidden = projectChecksOnly
+  checkButton.hidden = projectChecksOnly || typeof runCheck !== 'function'
   saveAsButton.title = chooseSaveAs ? '기존 파일은 덮어쓰지 않습니다.' : '저장 위치 선택기가 연결되지 않았습니다.'
   checkButton.title = runCheck ? '현재 저장된 작업사본에 검사를 실행합니다.' : '검사 실행기가 연결되지 않았습니다.'
   const projectCheckButton = button('검사', 'egdesk-file-project-check', () => act(() => check()))
@@ -737,14 +854,15 @@ export function createEGDeskFileView({ document, service, chooseRoot, chooseProj
   const scriptSettingsButton = button('검사 명령 설정', 'egdesk-file-script-settings-button', () => act(showScriptSettings))
   scriptSettingsButton.hidden = true
   projectActions.hidden = true
-  for (const control of [connectButton, scriptSettingsButton, projectCheckButton, nameModeButton, contentModeButton, searchButton]) {
+  for (const control of [reconnectButton, connectButton, scriptSettingsButton, projectCheckButton, nameModeButton, contentModeButton, searchButton]) {
     layout(control, 'white-space: nowrap; flex-shrink: 0;')
   }
-  actions.append(reviewButton, saveButton, saveAsButton, checkButton, reconnectButton, sourceSaveNotice)
-  connections.append(connectButton, projectConnectButton)
+  actions.append(reviewButton, saveButton, saveAsButton, checkButton)
+  connectionChoices.append(connectButton, projectConnectButton)
+  connections.append(reconnectButton, folderOptions, connectionChoices)
   projectActions.append(scriptSettingsButton, projectCheckButton)
   toolbar.append(connections, projectActions, searchForm)
-  workspace.append(title, leftCopyButton, fileDetails, scriptPanel, editorLabel, viewer, actions, reviewPanel, changeDiffPanel, checkPanel, changeReviewPanel)
+  workspace.append(fileHeading, leftCopyButton, scriptPanel, editorLabel, viewer, actions, reviewPanel, changeDiffPanel, checkPanel, changeReviewPanel)
   root.append(emptyState, toolbar, treePanel, searchResults, workspace, status, error)
 
   let activeRoot = null
@@ -768,15 +886,20 @@ export function createEGDeskFileView({ document, service, chooseRoot, chooseProj
   let compositionEndedAt = 0
   let timer = null
   let flushPromise = null
+  let notWritten = '' // what the card said when words did not get through; it goes once they are written
+  let waitingSince = 0 // when the first of the words not written yet was typed: they go in a pause, or after a second of typing on
   let savePromise = null
   let localRevision = 0
+  const unackedEditOps = new Set()
   let activeTab = 'files'
   let searchMode = 'names'
   let gitIndex = createEGDeskGitStateIndex([])
+  let inRepo = false
   let statusToken = 0
   let changesToken = 0
   let diffToken = 0
   let searchToken = 0
+  let searchNotice = ''
   let fileChangeTimer = null
   // Retain the stream guard with each pending folder. A newer stream may
   // refresh the same folder while a now-stale stream's event is still queued.
@@ -840,7 +963,7 @@ export function createEGDeskFileView({ document, service, chooseRoot, chooseProj
     for (const [fileId, kept] of draftsByFile) {
       if (kept.id === draft?.id || kept.text === kept.baseText) continue
       copies.delete(kept.id)
-      copies.set(kept.id, entry(kept, fileId))
+      copies.set(kept.id, entry(kept, kept.fileId || fileId))
     }
     return [...copies.values()]
   }
@@ -853,7 +976,7 @@ export function createEGDeskFileView({ document, service, chooseRoot, chooseProj
   const leftCopy = () => nextCopy(leftCopiesNamed(activeFileId ? readReceipt?.name : null)) ||
     nextCopy(otherEditedCopies().reverse().filter(left => left.gone || sourceDisconnected))
   // Copies known to belong to the open project though their handle is gone, and
-  // where the original of the one on screen is now: '변경 비교' reads that.
+  // where the original of the one on screen is now: '원본과 비교' reads that.
   const projectCopies = new Set()
   let originalNow = null
   // The same project under a new root. A copy whose file is not where it was
@@ -864,18 +987,20 @@ export function createEGDeskFileView({ document, service, chooseRoot, chooseProj
     copyChecks++
     try {
       for (const { id } of [...leftCopies.values()]) {
-        let listed = false
+        let listed = false, keptFileId = null
         try {
           const kept = await service.readDraft({ draftId: id })
           if (disposed || activeRoot?.rootId !== rootId) return
           notePath(kept)
+          keptFileId = kept?.fileId || null
           listed = !!kept.sourcePath && (await service.resolvePath({ rootId, path: kept.sourcePath })).kind === 'file'
         } catch { /* offered below: better once too often than never */ }
         if (disposed || activeRoot?.rootId !== rootId) return
         const left = leftCopies.get(id)
         if (!left) continue
         const { gone, ...rest } = left
-        leftCopies.set(id, listed ? rest : { ...rest, gone: true })
+        const updated = keptFileId ? { ...rest, fileId: keptFileId } : rest
+        leftCopies.set(id, listed ? updated : { ...updated, gone: true })
       }
     } finally { copyChecks--; if (!disposed) showLeftCopy() }
   }
@@ -911,6 +1036,10 @@ export function createEGDeskFileView({ document, service, chooseRoot, chooseProj
     leftCopyButton.textContent = [left?.name, '보관 사본 · 원본 재연결 필요'].filter(Boolean).join(' · ')
   }
   let activeTreeRow = null
+  let activePlace = '' // where the open file is in the folder: a link or a search opens it without a row
+  // Where the open file is in this folder. A listing gives the same file another handle than a search, an Agent or a card that comes back.
+  let openPlace = ''
+  const isOpenRow = node => !!activeFileId && (node === activeTreeRow || itemHandles.get(node) === activeFileId || (!!openPlace && pathKey(node.dataset.relativePath) === openPlace))
   const token = () => ++operation
   const present = generation => !disposed && generation === operation
   // Optional original-run fence. It is authority supplied by the caller, not
@@ -926,6 +1055,7 @@ export function createEGDeskFileView({ document, service, chooseRoot, chooseProj
   const announce = (message, { heardOnly = false } = {}) => {
     status.className = `egdesk-file-status${heardOnly ? ' egdesk-file-visually-hidden' : ''}`
     status.textContent = message
+    refreshFileActions()
     onState(snapshot())
   }
   const isTransientNetworkError = cause => {
@@ -971,8 +1101,12 @@ export function createEGDeskFileView({ document, service, chooseRoot, chooseProj
     const hadTransientError = error.dataset?.transientNetwork === 'true' && !error.hidden
     if (hadTransientError) {
       clearError()
-      announce(dirty() ? '저장되지 않은 변경이 있습니다.' : (draft ? '작업사본 저장됨 · 원본 유지' : (activeRoot ? '폴더가 연결되었습니다.' : '')))
+      if (rootMissing) announce(`${activeRoot?.name || '프로젝트'} 폴더를 다시 골라 주세요.`)
+      else if (dirty() || draft) announce(dirty() ? '저장되지 않은 변경이 있습니다.' : '작업사본 저장됨 · 원본 유지')
+      else announce(activeRoot ? '폴더가 연결되었습니다.' : '', { heardOnly: !!activeRoot })
     }
+    // What was typed while the server was away is only on this card. It is written down now, not at the next key: there may be none before the Desk is closed.
+    if (draft && bufferText() !== draft.text) { try { await flush() } catch (cause) { showError(cause) } }
     if (activeRoot) {
       try {
         await refreshGitStatus()
@@ -994,24 +1128,46 @@ export function createEGDeskFileView({ document, service, chooseRoot, chooseProj
     checkPanel.hidden = true
     refreshViewerVisibility()
   }
+  function refreshFolderControls() {
+    const connected = !!activeRoot && !rootMissing
+    const twoWays = connected && !projectConnectButton.hidden
+    folderOptions.hidden = !connected
+    folderOptions.disabled = !twoWays && typeof chooseRoot !== 'function'
+    if (twoWays) {
+      folderOptions.setAttribute('aria-expanded', String(folderOptionsOpen))
+      folderOptions.setAttribute('aria-controls', connectionChoices.id)
+    } else for (const name of ['aria-expanded', 'aria-controls']) folderOptions.removeAttribute?.(name)
+    connectionChoices.hidden = connected && !(twoWays && folderOptionsOpen)
+    connectButton.textContent = rootMissing ? '폴더 다시 연결' : connected ? '폴더 고르기' : '폴더 연결'
+    if (connectionChoices.hidden && connectionChoices.contains(document.activeElement)) folderOptions.focus?.()
+  }
+  // Once a file is open its words want the room the list had: the style may fold the list behind the buttons about it. Not where a file
+  // is still to be chosen from it, and not in a Git folder, where it says what changed. A row that was pressed is done with it, until the
+  // hand comes back.
+  function refreshFold() { treePanel.toggleAttribute?.('data-folds', !!activeFileId && searchFields.hidden && !pendingReconnect && !inRepo) }
+  treePanel.addEventListener('pointerenter', () => treePanel.toggleAttribute?.('data-picked', false))
   const refreshRegions = () => {
     const regions = egdeskFileViewRegions({ connected: !!activeRoot, hasFile: !!activeFileId, editable: !editorLabel.hidden })
     root.dataset.fileState = regions.state
+    root.toggleAttribute?.('data-file-open', regions.details)
+    refreshFold()
     emptyState.hidden = !regions.empty
     searchForm.hidden = !regions.search
+    refreshFolderControls()
     treePanel.hidden = !regions.treePanel
     workspace.hidden = !regions.workspace
     fileDetails.hidden = !regions.details
-    actions.hidden = !regions.actions
+    refreshFileActions()
   }
   const setEditable = enabled => {
     editorLabel.hidden = !enabled
-    refreshRegions()
-    refreshViewerVisibility()
     saveAsButton.disabled = !enabled || !canSaveAs()
     saveAsButton.title = canSaveAs() ? '기존 파일은 덮어쓰지 않습니다.' : '이 환경에서는 새 파일을 안전하게 만들 수 없습니다.'
     sourceSaveNotice.textContent = sourceSaveGuidance()
     reconnectButton.hidden = !enabled || !sourceDisconnected
+    layoutSearch()
+    refreshRegions()
+    refreshViewerVisibility()
   }
   // Text from an older Korean program takes up to half as much room again as a copy: every edit of a file past the limit would be refused, so it is not offered.
   const TOO_LONG_TO_EDIT = '이 파일은 글로 풀면 8MB를 넘어, 여기서는 읽기만 할 수 있습니다.'
@@ -1029,7 +1185,8 @@ export function createEGDeskFileView({ document, service, chooseRoot, chooseProj
     scriptSettingsButton.hidden = !activeProject || typeof service.setProjectScripts !== 'function'
     projectActions.hidden = scriptSettingsButton.hidden && projectCheckButton.hidden
     checkButton.disabled = typeof runCheck !== 'function' || checking
-    checkButton.hidden = projectChecksOnly || !!activeProject
+    checkButton.hidden = projectChecksOnly || !!activeProject || typeof runCheck !== 'function'
+    refreshFileActions()
   }
   // The editor only knows \n. Opening a file must not rewrite its line ends, and an
   // edit keeps the ones the file came with.
@@ -1045,11 +1202,144 @@ export function createEGDeskFileView({ document, service, chooseRoot, chooseProj
     // A copy that lost every line end takes them from the file again.
     return keepLineEnds(value, /[\r\n]/.test(text) ? text : base)
   }
-  const dirty = () => !!draft && (bufferText() !== draft.text || draft.bufferRevision !== draft.savedRevision)
+  const dirty = (text) => !!draft && ((text ?? bufferText()) !== draft.text || draft.bufferRevision !== draft.savedRevision)
+  let conceptRequest = 0, conceptFile = null
+  function clearFileConcepts() {
+    conceptRequest++
+    conceptFile = null
+    findConcepts.disabled = false
+    conceptRows.replaceChildren()
+    conceptStatus.textContent = ''
+  }
+  function refreshConceptAction(place) {
+    findConcepts.hidden = !place || !activeProject?.projectId || activeProject.rootId !== activeRoot?.rootId ||
+      typeof lookupConcepts !== 'function' || canLookupConcepts?.() === false
+    if (conceptFile && (findConcepts.hidden || !conceptFile())) clearFileConcepts()
+  }
+  async function findFileConcepts() {
+    if (findConcepts.disabled || findConcepts.hidden) return
+    const relativePath = copyablePath()
+    refreshConceptAction(relativePath)
+    if (findConcepts.hidden) return
+    clearFileConcepts()
+    const { projectId, rootId } = activeProject
+    const fileId = activeFileId, request = conceptRequest
+    const current = () => request === conceptRequest && !disposed && fileId === activeFileId &&
+      activeRoot?.rootId === rootId && activeProject?.projectId === projectId && copyablePath() === relativePath
+    const { boardId, projectionId, selectionRevision } = getProjectTarget?.() || {}
+    conceptFile = () => {
+      const now = getProjectTarget?.()
+      return current() && boardId === now?.boardId && projectionId === now?.projectionId &&
+        selectionRevision === now?.selectionRevision
+    }
+    findConcepts.disabled = true
+    conceptStatus.textContent = '연결된 개념을 찾고 있습니다…'
+    let rows
+    try { rows = await lookupConcepts({ projectId, rootId, relativePath }, current) } catch {}
+    if (!current()) return
+    findConcepts.disabled = false
+    if (!Array.isArray(rows)) {
+      conceptStatus.textContent = '개념을 찾지 못했습니다. 보드와 프로젝트 연결을 확인한 뒤 다시 시도하세요.'
+      return
+    }
+    conceptStatus.textContent = rows.length ? `연결된 개념 ${rows.length}개` : '이 파일에 연결된 개념이 없습니다.'
+    for (const row of rows) {
+      const entry = button(`${row.title} · ${row.detail}`, 'egdesk-file-concept-open', async () => {
+        if (!current() || findConcepts.disabled) return
+        findConcepts.disabled = true
+        conceptStatus.textContent = '기억 지도를 여는 중…'
+        let opened = false
+        try { opened = await row.open() } catch {}
+        if (!current()) return
+        findConcepts.disabled = false
+        if (!opened) clearFileConcepts()
+        conceptStatus.textContent = opened ? `기억 지도에서 열었습니다 · ${row.title}` : '개념을 열지 못했습니다. 다시 찾아보세요.'
+      })
+      layout(entry, 'text-align: start; white-space: normal; overflow-wrap: anywhere; height: auto; min-width: 0;')
+      conceptRows.append(entry)
+    }
+  }
+  function refreshFileActions() {
+    const place = copyablePath()
+    refreshConceptAction(place)
+    if (place !== lastCopyPath) {
+      lastCopyPath = place
+      copyAttempt++
+      copyPathStatus.textContent = ''
+    }
+    copyPathButton.hidden = !place
+    const editable = !!draft && !!activeFileId && !editorLabel.hidden
+    const text = editable ? bufferText() : null
+    const pending = editable && dirty(text)
+    const returnToEditor = !saveButton.hidden && !pending && editable && document.activeElement === saveButton
+    const differs = editable && (text !== draft.baseText || originalNote === ORIGINAL_DIFFERS)
+    reviewButton.hidden = !editable || (!differs && reviewPanel.hidden)
+    saveButton.hidden = !pending
+    saveAsButton.hidden = !editable || !canSaveAs()
+    sourceSaveNotice.hidden = !editable
+    actions.hidden = !editable || [reviewButton, saveButton, saveAsButton, checkButton].every(button => button.hidden)
+    if (returnToEditor) codeEditor.focus()
+  }
   // The picture this card shows, with its place in the folder: a protected folder is known by it.
   const shownPicture = () => { const shown = !draft && activeFileId ? picture.current() : null; return shown && { ...shown, relativePath: activeTreeRow?.dataset.relativePath || shown.name } }
   // The document this card shows (EGDESK_MULTIMODAL_DOCS, default off: the helper answers none), with its place in the folder.
   const shownDocument = () => { const shown = !draft && activeFileId && docViewer ? docViewer.current() : null; return shown && { ...shown, fileId: activeFileId, relativePath: activeTreeRow?.dataset.relativePath || shown.name } }
+  // Only a text reference to a file in the connected folder. Never use the
+  // computer's path, the title, a resource handle or a document attachment.
+  let lastCopyPath = '', copyAttempt = 0
+  function copyablePath() {
+    if (disposed || !activeRoot?.rootId || !activeFileId || rootMissing || sourceDisconnected || pendingReconnect) return ''
+    if (draft && (draft.rootId !== activeRoot.rootId || draft.sourceConnection === 'reconnect-required')) return ''
+    const place = draft?.relativePath || draft?.sourcePath || activePlace
+    // Keep the colon for a line number only. Drive names and URLs cannot be shared here.
+    return validRelativePath(place) && place === place.trim() && !/[:\u2028\u2029]|^~[^/]*\//.test(place) ? place : ''
+  }
+  function selectedLine() {
+    if (!draft || editorLabel.hidden) return null
+    if (codeEditor.mode === 'codemirror') {
+      const state = EditorView?.findFromDOM?.(codeEditorHost)?.state
+      const range = state?.selection?.main
+      return range && !range.empty ? state.doc.lineAt(range.from).number : null
+    }
+    const start = editor.selectionStart
+    if (!(editor.selectionEnd > start)) return null
+    const value = editor.value
+    let line = 1
+    for (let at = value.indexOf('\n'); at >= 0 && at < start; at = value.indexOf('\n', at + 1)) line++
+    return line
+  }
+  async function copyFilePath() {
+    const place = copyablePath()
+    if (!place) return
+    const attempt = ++copyAttempt
+    copyPathStatus.textContent = ''
+    let copied = ''
+    try {
+      const line = selectedLine()
+      const text = line ? `${place}:${line}` : place
+      const win = document.defaultView
+      const clipboard = win?.navigator?.clipboard
+      if (typeof clipboard?.writeText === 'function') {
+        if (await clipboard.writeText(text) !== false) copied = text
+      } else {
+        // Browser chrome can have the native helper alone. Never retry a rejected write.
+        const helper = (win?.Cc || globalThis.Cc)?.['@mozilla.org/widget/clipboardhelper;1']
+        if (helper) {
+          helper.getService((win?.Ci || globalThis.Ci).nsIClipboardHelper).copyString(text)
+          copied = text
+        }
+      }
+    } catch { /* A clipboard error can contain machine-local information. */ }
+    if (disposed || attempt !== copyAttempt || place !== copyablePath()) return
+    copyPathStatus.textContent = copied ? `${copied} 복사됨 · 대화에 붙여 넣으세요.` : '경로를 복사하지 못했습니다. 다시 시도해 주세요.'
+  }
+  // Where the open file is on this computer: what else on the Desk names that file finds this card by it. Asked for each time, never kept.
+  const openFilePath = () => {
+    const folder = disposed || !activeFileId || (draft?.rootId && draft.rootId !== activeRoot?.rootId) ? '' : activeRoot?.displayPath || ''
+    const place = draft?.relativePath || activePlace
+    if (!folder || !place) return null
+    return folder.startsWith('/') ? `${folder.replace(/\/+$/, '')}/${place}` : `${folder.replace(/[\\/]+$/, '')}\\${place.replace(/\//g, '\\')}`
+  }
   // What a chat message takes of it: which bytes were read here, and which part of them. range: the part a chip was made with (none of it named: the whole document); left out, the part chosen on the card now.
   const documentCaptureRef = options => {
     const shown = disposed ? null : shownDocument()
@@ -1064,7 +1354,7 @@ export function createEGDeskFileView({ document, service, chooseRoot, chooseProj
     if (!options?.follows || viewer.dataset.document !== 'true') picture.say('')
     docViewer.show(read, options)
   }
-  const snapshot = () => ({ ...(draft && projectCopies.has(draft.id) ? { projectCopy: true } : {}), ...(copies => (copies.length ? { copies } : {}))(otherEditedCopies()), rootId: activeRoot?.rootId || null, rootName: activeRoot?.name || null, projectId: activeProject?.projectId || null, fileId: activeFileId, draftId: draft?.id || null, sourceRevision: readReceipt?.diskRevision || null, sourceConnection: sourceDisconnected ? 'reconnect-required' : 'connected', bufferRevision: draft?.bufferRevision ?? null, savedRevision: draft?.savedRevision ?? null, dirty: dirty(), originalDirty: !!draft && typeof draft.baseText === 'string' && bufferText() !== draft.baseText, scrollTop: editorLabel.hidden ? viewer.scrollTop : codeEditor.scrollTop, document: shownDocument() })
+  const snapshot = () => ({ ...(draft && projectCopies.has(draft.id) ? { projectCopy: true } : {}), ...(copies => (copies.length ? { copies } : {}))(otherEditedCopies()), rootId: activeRoot?.rootId || null, rootName: activeRoot?.name || null, projectId: activeProject?.projectId || null, fileId: activeFileId, fileName: activeFileId ? title.textContent || null : null, draftId: draft?.id || null, sourceRevision: readReceipt?.diskRevision || null, sourceConnection: sourceDisconnected ? 'reconnect-required' : 'connected', bufferRevision: draft?.bufferRevision ?? null, savedRevision: draft?.savedRevision ?? null, dirty: dirty(), originalDirty: !!draft && typeof draft.baseText === 'string' && bufferText() !== draft.baseText, scrollTop: editorLabel.hidden ? viewer.scrollTop : codeEditor.scrollTop, document: shownDocument() })
 
   function markCheckStale() {
     projectRevision++
@@ -1121,7 +1411,7 @@ export function createEGDeskFileView({ document, service, chooseRoot, chooseProj
 
   function syncActiveTreeItem() {
     for (const node of tree.querySelectorAll('[role="treeitem"]')) {
-      const selected = Boolean(activeFileId && (itemHandles.get(node) === activeFileId || node === activeTreeRow))
+      const selected = isOpenRow(node)
       if (selected) {
         node.setAttribute('aria-selected', 'true')
         node.setAttribute('aria-current', 'true')
@@ -1144,7 +1434,7 @@ export function createEGDeskFileView({ document, service, chooseRoot, chooseProj
     item.dataset.name = entry.name
     item.dataset.relativePath = joinRelative(parentPath, entry.name)
     if (entry.id) itemHandles.set(item, entry.id)
-    if (activeFileId && entry.id === activeFileId) {
+    if (isOpenRow(item)) {
       item.setAttribute('aria-selected', 'true')
       item.setAttribute('aria-current', 'true')
     }
@@ -1187,7 +1477,7 @@ export function createEGDeskFileView({ document, service, chooseRoot, chooseProj
       item.addEventListener('click', event => {
         event.stopPropagation()
         const id = itemHandles.get(item)
-        act(() => pendingReconnect ? reconnectSource(id) : openFile(id, null, { treeRow: item }))
+        act(async () => { if (await (pendingReconnect ? reconnectSource(id) : openFile(id, null, { treeRow: item }))) treePanel.toggleAttribute?.('data-picked', true) })
       })
     }
     decorateItem(item)
@@ -1252,6 +1542,8 @@ export function createEGDeskFileView({ document, service, chooseRoot, chooseProj
     try { result = await service.listDirectory({ directoryId, cursor, limit: 100 }) }
     catch (cause) { if (!current()) { if (retryOnRebound) retryRebound(); return false } throw cause }
     if (!current()) { if (retryOnRebound) retryRebound(); return false }
+    // A card that comes back keeps no path of its folder; the folder says where it is.
+    if (!parentPath && result.displayPath && activeRoot && !activeRoot.displayPath) activeRoot = { ...activeRoot, displayPath: result.displayPath }
     const key = keyOf(parentPath)
     if (cursor === 0) loadedGroups.set(key, { group, directoryId, parentPath, loaded: 0 })
     const registered = loadedGroups.get(key)
@@ -1376,6 +1668,8 @@ export function createEGDeskFileView({ document, service, chooseRoot, chooseProj
     catch { return null }
     if (!await fileChangeAuthorized(isAuthorized, current)) return null
     gitIndex = createEGDeskGitStateIndex(result?.available && result?.isRepo ? result.entries : [])
+    inRepo = result?.available === true && result.isRepo === true
+    refreshFold()
     showChangesTab(!(result?.available === true && result.isRepo === false))
     for (const item of tree.querySelectorAll('[role="treeitem"]')) decorateItem(item)
     return result
@@ -1401,20 +1695,23 @@ export function createEGDeskFileView({ document, service, chooseRoot, chooseProj
     activeProject = project !== undefined ? project : activeProject?.rootId === rootHandle.rootId ? activeProject : null
     refreshProjectCheck()
     changeReview?.dispose(); changeReview = null; changeReviewPanel.hidden = true
-    activeRoot = rootHandle; rootMissing = false
+    activeRoot = rootHandle; rootMissing = false; folderOptionsOpen = false; inRepo = false; openPlace = ''
+    setSearchOpen(false)
     if (!preserveDraft) leaveCopies()
-    if (!preserveDraft) { closeReview(); activeFileId = null; activeTreeRow = null; draft = null; readReceipt = null; sourceDisconnected = false; pendingReconnect = false; originalNote = ''; originalLook = null }
+    if (!preserveDraft) { closeReview(); activeFileId = null; activeTreeRow = null; draft = null; readReceipt = null; sourceDisconnected = false; pendingReconnect = false; originalNote = ''; originalLook = null; unackedEditOps.clear() }
     refreshRegions()
     loadedGroups.clear(); pendingFolders.clear(); treeDraftsBySource.clear(); draftsByPath.clear(); gonePaths.clear(); closedPaths.clear(); gitIndex = createEGDeskGitStateIndex([])
     if (fileChangeTimer) { timers.clearTimeout(fileChangeTimer); fileChangeTimer = null }
     tree.replaceChildren()
-    searchToken++
-    searchResults.replaceChildren()
+    clearSearchResults()
     changeList.replaceChildren(); changesSummary.textContent = ''; changeDiffPanel.hidden = true; delete workspace.dataset.changeDiffActive
-    if (!preserveDraft) { setTitle(rootHandle.name || '연결된 폴더'); setEditable(false); docViewer?.clear(); picture.say('트리에서 파일을 선택하세요.'); showLeftCopy() }
-    await appendDirectory(rootHandle.directoryId, tree, 0, treeGeneration, '', scope ? { generation, rootId: rootHandle.rootId, scope } : null)
+    if (!preserveDraft) { setTitle(rootHandle.name || '연결된 폴더'); setEditable(false); docViewer?.clear(); picture.say('목록에서 파일 이름을 누르세요.'); showLeftCopy() }
+    const listed = await appendDirectory(rootHandle.directoryId, tree, 0, treeGeneration, '', scope ? { generation, rootId: rootHandle.rootId, scope } : null)
     if (openCurrent(generation, rootHandle.rootId, scope)) {
-      tree.querySelector('[role="treeitem"]')?.setAttribute('tabindex', '0'); announce('폴더가 연결되었습니다.')
+      const first = tree.querySelector('[role="treeitem"]')
+      first?.setAttribute('tabindex', '0')
+      if (listed && !first && !preserveDraft) picture.say('빈 폴더입니다.')
+      announce('폴더가 연결되었습니다.', { heardOnly: true })
       if (leftCopies.size) noteUnlistedCopies().catch(() => {})
       // Background: a slow git status must not hold the tree or a restore.
       // An original-run read opens only files, not an implicit git subprocess.
@@ -1462,7 +1759,7 @@ export function createEGDeskFileView({ document, service, chooseRoot, chooseProj
   function setSearchMode(mode) {
     if (mode === 'contents' && !hasContentSearch) return
     const nextMode = mode === 'contents' ? 'contents' : 'names'
-    if (nextMode !== searchMode) searchToken++
+    if (nextMode !== searchMode) clearSearchResults()
     searchMode = nextMode
     for (const radio of [nameModeButton, contentModeButton]) {
       const checked = radio.dataset.mode === searchMode
@@ -1471,6 +1768,8 @@ export function createEGDeskFileView({ document, service, chooseRoot, chooseProj
     }
     searchLabelText.textContent = searchMode === 'contents' ? '파일 내용 검색' : '파일 이름 검색'
     searchInput.placeholder = searchLabelText.textContent
+    searchInput.title = searchMode === 'names' ? '파일 이름이나 경로로 검색' : searchLabelText.textContent
+    searchInput.setAttribute('aria-description', `${searchInput.title}. 검색 후 위아래 방향키로 고르고 Enter로 여세요.`)
   }
 
   const formatHunkLineSpan = (startLine, lines) => {
@@ -1614,7 +1913,8 @@ export function createEGDeskFileView({ document, service, chooseRoot, chooseProj
   function noteRootMissing(missing) {
     if (!activeRoot || missing === rootMissing) return
     rootMissing = missing
-    announce(missing ? `${activeRoot.name || '프로젝트'} 폴더를 다시 골라 주세요.` : '폴더가 연결되었습니다.')
+    refreshFolderControls()
+    announce(missing ? `${activeRoot.name || '프로젝트'} 폴더를 다시 골라 주세요.` : '폴더가 연결되었습니다.', { heardOnly: !missing })
   }
 
   // A file event can be lost: macOS drops some under load, and the watcher
@@ -1663,7 +1963,8 @@ export function createEGDeskFileView({ document, service, chooseRoot, chooseProj
     else if (status.textContent.includes(before)) announce(draft ? '작업사본을 열었습니다. 원본은 유지됩니다.' : '읽기 전용 파일 정보가 열렸습니다.', { heardOnly: true })
   }
   // Typing changes the status line; what it said about the original stays.
-  const sayEdited = message => announce(originalNote ? `${message} ${originalNote}` : message)
+  const sayEdited = (message, { heardOnly = false } = {}) => announce(originalNote ? `${message} ${originalNote}` : message,
+    { heardOnly: heardOnly && !originalNote && !sourceDisconnected })
 
   // Brings the open file to what the disk holds now. It never touches a copy
   // with anything typed in it, saved or not: that text stays as it is until the
@@ -1736,6 +2037,7 @@ export function createEGDeskFileView({ document, service, chooseRoot, chooseProj
       if (next.relativePath) draftsByPath.set(pathKey(next.relativePath), { id: next.id, fileId: id })
       closeReview()
       if (next.text !== opened.text) { readOnlyWhenTooLong(next.text); codeEditor.setText(next.text, { keepPlace: true }); sayWhenTooLong() }
+      refreshFileActions()
       markCheckStale()
     }
     else showWithoutText(read, { follows: true })
@@ -1809,6 +2111,10 @@ export function createEGDeskFileView({ document, service, chooseRoot, chooseProj
     if (!current()) return false
     const restored = restoredDraftId && typeof service.readDraft === 'function' ? await readOrStale(service.readDraft({ draftId: restoredDraftId })) : null
     if (!current()) return false
+    if (!fileId && restored?.fileId) {
+      fileId = restored.fileId
+      if (leftCopies.has(restored.id)) leftCopies.set(restored.id, { ...leftCopies.get(restored.id), fileId })
+    }
     let read
     let disconnected = false
     try { read = await (typeof onLongWait === 'function' ? onLongWait(service.readFile({ fileId }), treeRow) : service.readFile({ fileId })) } // flag EGDESK_LONG_WAIT_LINE: the card may watch this read
@@ -1945,11 +2251,14 @@ export function createEGDeskFileView({ document, service, chooseRoot, chooseProj
       fileId = draft.fileId
     }
     if (timer) { timers.clearTimeout(timer); timer = null }
+    if (draft?.id !== nextDraft?.id) unackedEditOps.clear()
 
     // No asynchronous work occurs between changing the identity/title and its
     // visible buffer. A failed load or preservation write leaves A intact.
     activeFileId = fileId
     activeTreeRow = treeRow
+    activePlace = treeRow?.dataset.relativePath || relativePath || read.relativePath || ''
+    openPlace = placeKey || (nextDraft?.rootId === rootId ? pathKey(nextDraft.relativePath || nextDraft.sourcePath || '') : '')
     syncActiveTreeItem()
     sourceDisconnected = disconnected
     pendingReconnect = false
@@ -2009,63 +2318,163 @@ export function createEGDeskFileView({ document, service, chooseRoot, chooseProj
     if (!selected) return
     await openRoot(selected, { preserveDraft: true })
     pendingReconnect = true
+    refreshFold()
     announce('다시 연결할 파일을 선택해 주세요.')
   }
+
+  const sameBase = (a, b) => !!a && (b.baseText == null ? a.baseText == null : a.baseText === b.baseText) && (b.sourceHash == null ? a.sourceHash == null : a.sourceHash === b.sourceHash)
+  const sameText = (a, b) => typeof a?.text === 'string' && a.text === b.text && sameBase(a, b)
+  const untouchedDraft = copy => typeof copy?.baseText === 'string' && copy.text === copy.baseText && copy.bufferRevision === copy.savedRevision
 
   async function reconnectSource(fileId) {
     if (!draft || typeof service.reconnectDraft !== 'function') return
     const generation = operation
-    const targetDraftId = draft.id
     await flush()
-    if (!present(generation) || !draft || draft.id !== targetDraftId) return
+    if (!present(generation) || !draft) return
+    const target = draft
+    const targetDraftId = target.id
     const previousFileId = activeFileId
-    const reconnected = await service.reconnectDraft({ draftId: draft.id, expectedHead: draft.head, fileId, operationId: operationId('file-reconnect') })
+    const reconnect = copy => service.reconnectDraft({ draftId: copy.id, expectedHead: copy.head, fileId, operationId: operationId('file-reconnect') })
+    let reconnected
+    let currentTarget = target
+    for (let attempt = 0; attempt < 3; attempt++) {
+      try { reconnected = await reconnect(currentTarget); break }
+      catch (cause) {
+        if (attempt === 2 || cause?.code !== 'DRAFT_CONFLICT' || typeof service.readDraft !== 'function') throw cause
+        const latest = await service.readDraft({ draftId: targetDraftId })
+        if (!present(generation) || draft?.id !== targetDraftId) return
+        if (!sameText(latest, target)) throw cause
+        currentTarget = latest
+      }
+    }
     if (!present(generation) || draft?.id !== targetDraftId) return
-    draftsByFile.delete(previousFileId); draftsByFile.set(fileId, reconnected.draft)
+    if (draftsByFile.get(previousFileId)?.id === targetDraftId) draftsByFile.delete(previousFileId)
+    draftsByFile.set(fileId, reconnected.draft)
     draft = reconnected.draft; activeFileId = fileId; activeTreeRow = null; readReceipt = reconnected.source
     // Its new file's row leads to it from now on.
     notePath(draft)
     if (draft.relativePath) draftsByPath.set(pathKey(draft.relativePath), { id: draft.id, fileId })
+    leftCopies.delete(draft.id); projectCopies.delete(draft.id)
+    if (originalNow?.draftId === draft.id) originalNow = null
+    openPlace = draft.rootId === activeRoot?.rootId ? pathKey(draft.relativePath || draft.sourcePath || '') : ''
     syncActiveTreeItem()
     sourceDisconnected = false; pendingReconnect = false; originalNote = ''; originalLook = null
     setTitle(reconnected.source.name)
     renderFileMeta(reconnected.source.size, reconnected.source.sha256)
     setEditable(true)
+    showLeftCopy()
     announce('원본을 다시 연결했습니다. 작업사본은 유지됩니다.')
   }
 
+  // Keep activeFileId, path/row indexes, leftCopies and connection state aligned
+  // with the server's authoritative draft record after an update, fork, or save.
+  function adoptDraft(updated, previous) {
+    const previousFileId = activeFileId
+    const nextFileId = updated.fileId || previousFileId
+    const forked = updated.id !== previous.id
+    const fileChanged = !!previousFileId && previousFileId !== nextFileId
+    draft = updated
+    if (fileChanged) {
+      if (draftsByFile.get(previousFileId)?.id === previous.id) draftsByFile.delete(previousFileId)
+      activeFileId = nextFileId
+    }
+    draftsByFile.set(activeFileId, updated)
+    notePath(updated)
+    const inActiveRoot = !!activeRoot && updated.rootId === activeRoot.rootId
+    const sameRootOrUnscoped = !activeRoot || updated.rootId == null || updated.rootId === activeRoot.rootId
+    const nowConnected = inActiveRoot && updated.sourceConnection === 'authorized-handle'
+    if (forked) {
+      leftCopies.delete(previous.id)
+      if (projectCopies.delete(previous.id) && !nowConnected) projectCopies.add(updated.id)
+      if (originalNow?.draftId === previous.id) originalNow = nowConnected ? null : { ...originalNow, draftId: updated.id }
+    }
+    if (sourceDisconnected && nowConnected) {
+      sourceDisconnected = false
+      pendingReconnect = false
+      leftCopies.delete(updated.id)
+      projectCopies.delete(updated.id)
+      originalLook = null
+      originalNow = null
+      if (readReceipt) readReceipt = { ...readReceipt, ...(updated.sourceRevision ? { diskRevision: updated.sourceRevision } : {}), ...(updated.sourceHash ? { sha256: updated.sourceHash } : {}) }
+      if (!readReceipt?.sha256 || !updated.sourceHash || readReceipt.sha256 === updated.sourceHash) originalNote = ''
+      setEditable(true)
+    }
+    const updatedPlace = inActiveRoot ? pathKey(updated.relativePath || updated.sourcePath || '') : ''
+    if (updatedPlace && (!openPlace || forked || fileChanged)) openPlace = updatedPlace
+    if (forked || fileChanged) {
+      if (sameRootOrUnscoped) {
+        if (activeTreeRow) draftsByRow.set(activeTreeRow, { id: updated.id, fileId: activeFileId })
+        if (openPlace) draftsByPath.set(openPlace, { id: updated.id, fileId: activeFileId })
+      } else if (forked) {
+        if (activeTreeRow && draftsByRow.get(activeTreeRow)?.id === previous.id) draftsByRow.delete(activeTreeRow)
+        if (openPlace && draftsByPath.get(openPlace)?.id === previous.id) draftsByPath.delete(openPlace)
+      }
+      syncActiveTreeItem()
+      showLeftCopy()
+    }
+  }
+
+  // Written while a syllable is still open as well: the last one of Korean always is, and the next begins in the same moment. Waiting for it to close
+  // left whole sentences only on the card, and quitting the Desk lost them.
   async function flush() {
-    if (!draft || composing) return
+    if (!draft) return
     if (savePromise) await savePromise
-    if (!draft || disposed || composing) return
+    if (!draft || disposed) return
     if (flushPromise) { await flushPromise; if (draft && bufferText() !== draft.text) return flush(); return }
     if (bufferText() === draft.text) return
     const text = bufferText()
     const currentDraft = draft
     const revision = localRevision
-    flushPromise = service.updateDraft({ draftId: currentDraft.id, expectedHead: currentDraft.head, text, operationId: operationId('file-edit') })
+    const sendEdit = (copy, extra = {}) => {
+      const opId = operationId('file-edit')
+      return service.updateDraft({ draftId: copy.id, expectedHead: copy.head, text, operationId: opId, ...extra })
+        .catch(cause => {
+          if (isTransientNetworkError(cause) && copy.id === currentDraft.id && unackedEditOps.size < 32) unackedEditOps.add(opId)
+          throw cause
+        })
+    }
+    flushPromise = sendEdit(currentDraft)
       .catch(async cause => {
-        // The first key can meet the copy just as it takes a changed file (here or in another card): put it back under this text.
-        if (cause?.code !== 'DRAFT_CONFLICT' || currentDraft.text !== currentDraft.baseText || typeof service.readDraft !== 'function') throw cause
+        if (cause?.code !== 'DRAFT_CONFLICT' || typeof service.readDraft !== 'function') throw cause
+        const openedAs = { baseText: currentDraft.baseText, sourceHash: currentDraft.sourceHash, sourceRevision: currentDraft.sourceRevision, fileId: currentDraft.fileId }
         const latest = await service.readDraft({ draftId: currentDraft.id })
-        if (latest.text !== latest.baseText || latest.bufferRevision !== latest.savedRevision) throw cause
-        return service.updateDraft({ draftId: latest.id, expectedHead: latest.head, text, operationId: operationId('file-edit'),
-          openedAs: { baseText: currentDraft.baseText, sourceHash: currentDraft.sourceHash, sourceRevision: currentDraft.sourceRevision, fileId: currentDraft.fileId } })
+        // Our own write already reached the server before a dropped answer, or both sides wrote the exact same text.
+        if (latest?.text === text && sameBase(latest, currentDraft)) return latest
+        // Our earlier dropped write landed and typing continued, or a non-text update (reconnect/save) moved head without editing text.
+        if ((typeof latest?.lastOperationId === 'string' && unackedEditOps.has(latest.lastOperationId) && sameBase(latest, currentDraft))
+          || (sameText(latest, currentDraft) && latest.bufferRevision === currentDraft.bufferRevision)) {
+          return sendEdit(latest)
+        }
+        // The first key can meet the copy just as it takes a changed file (here or in another card): put it back under this text.
+        if (untouchedDraft(currentDraft) && untouchedDraft(latest)) return sendEdit(latest, latest.baseText === currentDraft.baseText ? {} : { openedAs })
+        // A duplicated Board shows the same copy in a second card, and that one was typed in first. Both texts stay: this one goes on in a copy of its own.
+        const own = await service.createDraft({ copyOf: currentDraft.id }).catch(() => { throw cause })
+        return sendEdit(own, own.baseText === currentDraft.baseText ? {} : { openedAs })
       })
+    let into = currentDraft.id
     try {
       const updated = await flushPromise
+      unackedEditOps.clear()
+      if (notWritten && error.textContent === notWritten) clearError()
+      notWritten = ''
       if (draft?.id === currentDraft.id) {
-        draft = updated
-        draftsByFile.set(activeFileId, updated)
-        if (!disposed) sayEdited(revision === localRevision && bufferText() === text ? '작업사본에 변경을 기록했습니다. 저장은 별도입니다.' : '입력 중인 새 변경이 남아 있습니다.')
+        into = updated.id
+        adoptDraft(updated, currentDraft)
+        if (!disposed) sayEdited(revision === localRevision && bufferText() === text ? '작업사본에 변경을 기록했습니다. 저장은 별도입니다.' : '입력 중인 새 변경이 남아 있습니다.', { heardOnly: true })
       }
     } finally { flushPromise = null }
-    if (!disposed && draft?.id === currentDraft.id && bufferText() !== draft.text) return flush()
+    if (!disposed && draft?.id === into && bufferText() !== draft.text) return flush()
   }
 
   const onEditorCompositionStart = () => { composing = true }
   const onEditorCompositionEnd = () => { composing = false; compositionEndedAt = Date.now(); scheduleFlush() }
-  const onEditorInput = () => { localRevision++; markCheckStale(); sayEdited('저장되지 않은 변경이 있습니다.'); if (!composing) scheduleFlush() }
+  const onEditorInput = () => {
+    localRevision++
+    markCheckStale()
+    // The card header already shows that the working copy is unsaved.
+    sayEdited('저장되지 않은 변경이 있습니다.', { heardOnly: true })
+    scheduleFlush()
+  }
   for (const [type, listener] of [['compositionstart', onEditorCompositionStart], ['compositionend', onEditorCompositionEnd], ['input', onEditorInput]]) {
     editor.addEventListener(type, listener)
     codeEditor.on(type, listener)
@@ -2075,17 +2484,33 @@ export function createEGDeskFileView({ document, service, chooseRoot, chooseProj
     await flush()
     throw Object.assign(new Error('Draft text must be at most 8 MiB'), { code: 'FILE_TOO_LARGE' })
   }))
-  function scheduleFlush() { if (timer) timers.clearTimeout(timer); timer = timers.setTimeout(() => { timer = null; if (draft && bufferText() !== draft.text) act(flush) }, 250) }
+  // A write that did not get through is tried again by itself, a little later each time and never further apart than a minute: a busy Mac holds one up
+  // while the server is there all along, and there may be no further key before the Desk is closed. What waiting does not mend is only said.
+  const mendsWithTime = cause => !Object.hasOwn(FILE_ERROR_MESSAGES, cause?.code || '')
+  function sayNotWritten(cause, again = 0) {
+    if (!again || error.hidden || !mendsWithTime(cause)) { showError(cause); notWritten = error.textContent }
+    if (!timer && !disposed && mendsWithTime(cause)) scheduleFlush(again + 1)
+  }
+  function scheduleFlush(again = 0) {
+    if (timer) timers.clearTimeout(timer)
+    else waitingSince = Date.now()
+    timer = timers.setTimeout(async () => {
+      timer = null
+      if (!draft || bufferText() === draft.text) return
+      if (!again) clearError()
+      try { await flush() } catch (cause) { sayNotWritten(cause, again) }
+    }, again ? Math.min(3000 * 2 ** (again - 1), 60000) : Math.max(0, Math.min(250, waitingSince + 1000 - Date.now())))
+  }
 
   // The displayed left side is either a fresh disk read or the stored baseline.
   // A baseline comparison never says anything about the unread disk contents.
   async function review() {
     if (!draft) return
     const generation = operation
+    await flush()
+    if (!present(generation) || !draft) return
     const targetDraftId = draft.id
     const current = () => present(generation) && draft?.id === targetDraftId
-    await flush()
-    if (!current()) return
     let live = null
     let unavailable = '현재 원본을 읽을 수 없습니다.'
     const movedTo = originalNow?.draftId === targetDraftId ? originalNow.fileId : null
@@ -2131,13 +2556,13 @@ export function createEGDeskFileView({ document, service, chooseRoot, chooseProj
     const reviewCloseButton = button('닫기', 'egdesk-file-review-close', () => closeReview({ restoreFocus: true }))
     reviewCloseButton.setAttribute('aria-label', '닫기')
     layout(reviewCloseButton, 'flex: 0 0 auto; white-space: nowrap;')
-    reviewHeader.append(el('h3', 'egdesk-file-review-heading', `변경 비교 · ${comparison}`), reviewCloseButton)
+    reviewHeader.append(el('h3', 'egdesk-file-review-heading', `원본과 비교 · ${comparison}`), reviewCloseButton)
     reviewPanel.replaceChildren(reviewHeader, el('p', 'egdesk-file-review-note', note),
       ...(changes.length ? changes : [el('p', 'egdesk-file-no-changes', `${label}과 작업사본 사이에 내용 차이가 없습니다.`)]))
     reviewPanel.hidden = false
     reviewButton.setAttribute('aria-pressed', 'true')
     try { reviewPanel.scrollIntoView?.({ block: 'nearest' }) } catch {}
-    announce('변경 비교')
+    announce('원본과 비교', { heardOnly: true })
   }
 
   function canSaveAs() { return typeof chooseSaveAs === 'function' && draft?.saveAsAvailable === true }
@@ -2152,16 +2577,22 @@ export function createEGDeskFileView({ document, service, chooseRoot, chooseProj
   }
 
   async function save() {
-    if (!draft) return
+    if (!dirty()) return
     const generation = operation
-    const targetDraftId = draft.id
     await flush()
-    if (!present(generation) || !draft || draft.id !== targetDraftId) return
+    if (!present(generation) || !draft) return
     const target = draft
-    savePromise = service.saveDraft({ draftId: target.id, expectedHead: target.head, bufferRevision: target.bufferRevision, operationId: operationId('file-save') })
+    const commit = copy => service.saveDraft({ draftId: copy.id, expectedHead: copy.head, bufferRevision: copy.bufferRevision, operationId: operationId('file-save') })
+    savePromise = commit(target).catch(async cause => {
+      if ((cause?.code !== 'DRAFT_CONFLICT' && cause?.code !== 'BUFFER_CONFLICT') || typeof service.readDraft !== 'function') throw cause
+      const latest = await service.readDraft({ draftId: target.id })
+      if (!sameText(latest, target)) throw cause
+      if (latest.bufferRevision === latest.savedRevision) return { draft: latest }
+      return commit(latest)
+    })
     try {
       const result = await savePromise
-      if (draft?.id === target.id) { draft = result.draft; draftsByFile.set(activeFileId, draft) }
+      if (draft?.id === target.id && result?.draft) adoptDraft(result.draft, target)
       if (present(generation) && draft?.id === target.id) sayEdited(bufferText() === target.text ? '작업사본 저장됨 · 원본 유지' : '작업사본 저장됨 · 새 변경 있음')
     } finally { savePromise = null }
   }
@@ -2170,19 +2601,29 @@ export function createEGDeskFileView({ document, service, chooseRoot, chooseProj
     if (!draft || !canSaveAs()) return
     if (composing) { announce('입력을 마친 후 저장하세요.'); return }
     const generation = operation
-    const targetDraftId = draft.id
     await flush()
-    if (!present(generation) || draft?.id !== targetDraftId) return
+    if (!present(generation) || !draft) return
+    const targetDraftId = draft.id
     const target = await chooseSaveAs({ defaultName: suggestEGDeskCopyName(readReceipt?.name), createOnly: true })
     if (!present(generation) || draft?.id !== targetDraftId) return
     if (!target) { announce('다른 이름 저장을 취소했습니다.'); return }
     const asked = fileAsked()
     await flush()
-    if (!present(generation) || draft?.id !== targetDraftId) return
+    if (!present(generation) || !draft) return
     if (composing || bufferText() !== draft.text) { announce('입력을 마친 후 다시 저장하세요.'); return }
-    const sentText = draft.text
-    const result = await service.saveAs({ draftId: draft.id, expectedHead: draft.head, directoryId: target.directoryId, fileName: target.fileName, operationId: operationId('file-save-as') })
-    if (!present(generation) || draft?.id !== targetDraftId) return
+    const sentDraft = draft
+    const sentText = sentDraft.text
+    const exportCopy = copy => service.saveAs({ draftId: copy.id, expectedHead: copy.head, directoryId: target.directoryId, fileName: target.fileName, operationId: operationId('file-save-as') })
+    let result
+    try { result = await exportCopy(sentDraft) }
+    catch (cause) {
+      if (cause?.code !== 'DRAFT_CONFLICT' || typeof service.readDraft !== 'function') throw cause
+      const latest = await service.readDraft({ draftId: sentDraft.id })
+      if (!present(generation) || draft?.id !== sentDraft.id) return
+      if (!sameText(latest, sentDraft)) throw cause
+      result = await exportCopy(latest)
+    }
+    if (!present(generation) || draft?.id !== sentDraft.id) return
     const latestText = bufferText()
     const opened = await openFile(result.resourceId, null, { asked })
     if (!opened || disposed || activeFileId !== result.resourceId) return
@@ -2440,12 +2881,12 @@ export function createEGDeskFileView({ document, service, chooseRoot, chooseProj
   async function legacyCheck() {
     if (!draft || !runCheck || checking) return
     const generation = operation
-    const targetDraftId = draft.id
     checking = true; refreshProjectCheck()
     let checked
     try {
       await flush()
-      if (!present(generation) || !draft || draft.id !== targetDraftId) return
+      if (!present(generation) || !draft) return
+      const targetDraftId = draft.id
       if (draft.bufferRevision !== draft.savedRevision) { announce('검사 전에 현재 작업사본을 저장하세요.'); return }
       const targetRevision = draft.savedRevision
       checked = await runCheck({ draftId: draft.id, revision: targetRevision, sha256: draft.savedHash })
@@ -2629,11 +3070,153 @@ export function createEGDeskFileView({ document, service, chooseRoot, chooseProj
     return line
   }
 
-  async function searchContents(rawQuery) {
+  function reportSearch(text, heardOnly = false) {
+    searchNotice = text
+    announce(text, { heardOnly })
+  }
+
+  function cancelSearch() {
+    searchToken++
+    searchResults.removeAttribute?.('aria-busy')
+    if (searchNotice && status.textContent === searchNotice) status.textContent = ''
+    searchNotice = ''
+  }
+
+  function clearSearchResults() {
+    cancelSearch()
+    searchResults.replaceChildren()
+    refreshFound()
+  }
+
+  // Search and opening a folder from its results share one place. An older
+  // request can neither replace a newer list nor report an error over it.
+  async function loadSearchResults(request, render) {
     const generation = operation
     const currentSearch = ++searchToken
-    const found = await service.searchContents({ rootId: activeRoot.rootId, query: rawQuery, limit: 50 })
-    if (!present(generation) || currentSearch !== searchToken) return
+    searchResults.setAttribute('aria-busy', 'true')
+    reportSearch('불러오는 중…')
+    try {
+      const found = await request()
+      if (present(generation) && currentSearch === searchToken) render(found)
+    } catch (cause) {
+      if (present(generation) && currentSearch === searchToken) throw cause
+    } finally {
+      if (currentSearch === searchToken) searchResults.removeAttribute?.('aria-busy')
+    }
+  }
+
+  // Only the open buttons participate in arrow navigation. Tab reaches the
+  // adjacent copy button without opening a file or changing the current draft.
+  function withSearchCopy(result, { relativePath: place, rootId = activeRoot?.rootId }, line = null) {
+    if (!validRelativePath(place) || place !== place.trim() || /[:\u2028\u2029]|^~[^/]*\//.test(place)) return result
+    if (line !== null && (!Number.isSafeInteger(line) || line < 1)) return result
+    const text = line === null ? place : `${place}:${line}`
+    const label = line === null ? '상대 경로' : '상대 경로와 줄 번호'
+    const available = () => !disposed && rootId && activeRoot?.rootId === rootId && !rootMissing && !pendingReconnect && !sourceDisconnected
+    if (!available()) return result
+    const copy = button('복사', 'egdesk-file-search-copy', async () => {
+      const current = () => available() && !searchResults.hidden && searchResults.contains(copy)
+      if (!current() || searchComposing) return
+      // A newer copy in File information also supersedes this message.
+      const attempt = ++copyAttempt, token = searchToken, notice = status.textContent
+      let copied = false
+      try {
+        const win = document.defaultView
+        const clipboard = win?.navigator?.clipboard
+        if (typeof clipboard?.writeText === 'function') copied = await clipboard.writeText(text) !== false
+        else {
+          const helper = (win?.Cc || globalThis.Cc)?.['@mozilla.org/widget/clipboardhelper;1']
+          if (helper) {
+            helper.getService((win?.Ci || globalThis.Ci).nsIClipboardHelper).copyString(text)
+            copied = true
+          }
+        }
+      } catch { /* Clipboard errors may include local paths. */ }
+      if (!current() || token !== searchToken || attempt !== copyAttempt || notice !== status.textContent) return
+      reportSearch(copied ? `${label} 복사됨 · 대화에 붙여 넣으세요.` : '경로를 복사하지 못했습니다. 다시 시도해 주세요.')
+    })
+    copy.title = `${label} 복사 · ${text}`
+    copy.setAttribute('aria-label', copy.title)
+    copy.addEventListener('keydown', event => {
+      if (searchComposing || event.isComposing || event.keyCode === 229 || event.which === 229) {
+        if (event.key === 'Enter' || event.key === ' ' || event.code === 'NumpadEnter') {
+          event.preventDefault()
+          event.stopPropagation()
+        }
+        return
+      }
+      if (event.defaultPrevented || event.metaKey || event.ctrlKey || event.altKey || event.shiftKey) return
+      if (['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) {
+        moveInResults({ key: event.key, target: result, preventDefault: () => event.preventDefault(), stopPropagation: () => event.stopPropagation() })
+      }
+    })
+    const row = el('div', 'egdesk-file-search-row')
+    layout(row, 'display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 4px; margin-bottom: 2px;')
+    layout(result, 'min-width: 0; margin-bottom: 0; white-space: normal;')
+    layout(copy, 'align-self: start; min-height: 24px; padding: 2px 6px; white-space: nowrap;')
+    row.append(result, copy)
+    return row
+  }
+
+  function nameResult(match, nested = false) {
+    const { id, relativePath, kind, name } = match
+    const folder = kind === 'directory'
+    const blocked = !id || (!folder && kind !== 'file')
+    const label = blocked ? '열 수 없음' : folder ? '폴더' : '파일'
+    const result = button(`${nested ? name : relativePath} (${label})`, 'egdesk-file-search-result', () => act(async () => {
+      if (blocked || !searchResults.contains(result)) return
+      if (folder) return searchFolderPage(id, relativePath, result)
+      if (pendingReconnect) await reconnectSource(id)
+      else await openFile(id, null, { relativePath })
+    }))
+    result.disabled = blocked
+    if (nested) result.title = relativePath
+    return blocked || folder ? result : withSearchCopy(result, match)
+  }
+
+  // Use the directory handle the search returned, even if its parents have
+  // never been expanded in the tree. Back restores the same page and row.
+  function searchFolderPage(directoryId, path, trigger, cursor = 0) {
+    if (disposed || !searchResults.contains(trigger)) return
+    return loadSearchResults(() => service.listDirectory({ directoryId, cursor, limit: 100 }), page => {
+      const focused = document.activeElement === trigger
+      if (cursor === 0) {
+        const previous = [...searchResults.children], top = searchResults.scrollTop
+        const label = searchResults.querySelector('.egdesk-file-search-back') ? '상위 폴더로' : '검색 결과로'
+        const back = button(label, 'egdesk-file-search-result egdesk-file-search-back', () => {
+          if (disposed || !searchResults.contains(back)) return
+          cancelSearch()
+          clearError()
+          searchResults.replaceChildren(...previous)
+          searchResults.scrollTop = top
+          trigger.focus({ preventScroll: true })
+          reportSearch(previous[0].textContent, true)
+        })
+        back.setAttribute('data-testid', 'file-search-back')
+        const heading = el('h3', 'egdesk-file-search-heading', path)
+        layout(heading, 'overflow-wrap: anywhere;')
+        searchResults.replaceChildren(heading, back)
+        searchResults.scrollTop = 0
+      } else trigger.remove()
+      const rows = page.entries.map(entry => nameResult({ ...entry, relativePath: joinRelative(path, entry.name) }, true))
+      const next = page.nextCursor
+      if (rows.length && Number.isInteger(next) && next > cursor) {
+        const more = button('더 보기', 'egdesk-file-search-result egdesk-file-search-more', () => act(() => searchFolderPage(directoryId, path, more, next)))
+        more.setAttribute('data-testid', 'file-search-more')
+        rows.push(more)
+      }
+      searchResults.append(...rows)
+      if (focused) {
+        const first = rows.find(row => !row.disabled) || searchResults.querySelector('.egdesk-file-search-back')
+        const target = first.querySelector('.egdesk-file-search-result') || first
+        target.focus()
+      }
+      if (!cursor && !rows.length) reportSearch('빈 폴더입니다.')
+      else reportSearch(`${path} 폴더`, true)
+    })
+  }
+
+  function showContentResults(found) {
     searchResults.replaceChildren(el('h3', 'egdesk-file-search-heading', `내용 검색 결과 ${found.matches.length}개${found.truncated ? ' · 일부만 표시' : ''}`))
     for (const match of found.matches) {
       const result = button('', 'egdesk-file-search-result egdesk-file-content-result', () => act(async () => {
@@ -2649,28 +3232,31 @@ export function createEGDeskFileView({ document, service, chooseRoot, chooseProj
       sepEl.setAttribute('aria-hidden', 'true')
       result.append(locationEl, sepEl, matchedLine(match))
       result.setAttribute('aria-label', `${documentPlace || `${match.relativePath} ${match.lineNumber}행`}: ${match.lineContent}`)
-      searchResults.append(result)
+      searchResults.append(match.fileId && match.lineNumber != null ? withSearchCopy(result, match, match.lineNumber) : result)
     }
-    announce(found.truncated ? '검색 상한에 도달했습니다. 검색어를 좁혀 주세요.' : '파일 내용 검색이 완료되었습니다.')
+    refreshFound()
+    announceResults(found)
+  }
+
+  function announceResults(found) {
+    searchResults.scrollTop = 0
+    reportSearch(found.truncated ? '검색 상한에 도달했습니다. 검색어를 좁혀 주세요.'
+      : found.matches.length ? '↑↓ 선택 · Enter 열기 · Esc 돌아가기' : '검색 결과가 없습니다.')
   }
 
   searchForm.addEventListener('submit', event => { event.preventDefault(); if (searchComposing || (searchCompositionEndedAt > 0 && Date.now() - searchCompositionEndedAt < 60)) return; act(async () => {
     if (!activeRoot) { announce('먼저 폴더를 연결하세요.'); return }
     const query = searchInput.value.trim()
-    if (!query) { searchToken++; searchResults.replaceChildren(); announce('검색을 지웠습니다.'); return }
-    announce('불러오는 중…') // a big folder takes seconds, and the last results stay on screen meanwhile
+    if (!query) { clearSearchResults(); reportSearch('검색을 지웠습니다.'); return }
+    const rootId = activeRoot.rootId
     // Whitespace is significant in a content query, so it is sent untrimmed.
-    if (searchMode === 'contents') { await searchContents(searchInput.value); return }
-    const generation = operation
-    const currentSearch = ++searchToken
-    const found = await service.search({ rootId: activeRoot.rootId, query, limit: 50 })
-    if (!present(generation) || currentSearch !== searchToken) return
-    searchResults.replaceChildren(el('h3', 'egdesk-file-search-heading', `검색 결과 ${found.matches.length}개${found.truncated ? ' · 일부만 표시' : ''}`))
-    for (const match of found.matches) searchResults.append(button(`${match.relativePath} (${match.kind === 'directory' ? '폴더' : '파일'})`, 'egdesk-file-search-result', () => act(async () => {
-      if (match.kind === 'file') await (pendingReconnect ? reconnectSource(match.id) : openFile(match.id, null, { relativePath: match.relativePath }))
-      else announce('폴더 결과는 트리에서 열 수 있습니다.')
-    })))
-    announce(found.truncated ? '검색 상한에 도달했습니다. 검색어를 좁혀 주세요.' : '파일 이름 검색이 완료되었습니다.')
+    if (searchMode === 'contents') return loadSearchResults(() => service.searchContents({ rootId, query: searchInput.value, limit: 50 }), showContentResults)
+    await loadSearchResults(() => service.search({ rootId, query, limit: 50 }), found => {
+      searchResults.replaceChildren(el('h3', 'egdesk-file-search-heading', `검색 결과 ${found.matches.length}개${found.truncated ? ' · 일부만 표시' : ''}`))
+      for (const match of found.matches) searchResults.append(nameResult(match))
+      refreshFound()
+      announceResults(found)
+    })
   }) })
 
   setSearchMode('names')
@@ -2700,24 +3286,27 @@ export function createEGDeskFileView({ document, service, chooseRoot, chooseProj
   function destroySync() {
     if (disposed) return true
     if (timer) { timers.clearTimeout(timer); timer = null }
+    unackedEditOps.clear()
     if (fileChangeTimer) { timers.clearTimeout(fileChangeTimer); fileChangeTimer = null }
     pendingFolders.clear()
     changeReview?.dispose(); changeReview = null
     disposed = true; token(); treeGeneration++; searchToken++; docViewer?.clear(); codeEditor.destroy(); root.remove(); return true
   }
-  async function close() {
+  // Nothing typed is left only on this card. It goes on being used: cards that close together are asked this before any of them goes.
+  async function writeDown() {
     if (disposed) return true
     if (composing) { announce('입력을 마친 후 닫아 주세요.'); return false }
     if (timer) { timers.clearTimeout(timer); timer = null }
     try { await flush() }
-    catch (cause) { showError(cause); return false }
-    return destroySync()
+    catch (cause) { sayNotWritten(cause); return false }
+    return true
   }
+  const close = async () => await writeDown() && destroySync()
   return { element: root, openRoot, openFile, reconnectSource, captureRef, refreshProjectTarget, restoreDraft: async ({ fileId, draftId }) => {
     const saved = fileId ? null : await service.readDraft({ draftId })
     return openFile(fileId || saved.fileId, draftId, { focus: false, asked: null })
   }, snapshot, connectedRoot: () => (!disposed && !rootMissing && activeRoot?.rootId && typeof activeRoot?.displayPath === 'string' && (/^\//.test(activeRoot.displayPath) || /^[A-Za-z]:[\\/]/.test(activeRoot.displayPath))
-    ? { rootId: activeRoot.rootId, displayPath: activeRoot.displayPath } : null), shownPicture, shownDocument, documentCaptureRef, flush, close, dispose: close, destroySync,
+    ? { rootId: activeRoot.rootId, displayPath: activeRoot.displayPath } : null), openFilePath, shownPicture, shownDocument, documentCaptureRef, flush, writeDown, close, dispose: close, destroySync,
   onFileChanged, recheckFolders, recheckOpenFile, restoreCopies, noteRootMissing, flushFileChanges, revealLine, refreshGitStatus, refreshChanges, onBridgeRecovered, showTab: selectTab,
   saveOriginal, openProject, resumeProject, hasInput, setProjectScripts, openAt, hasEditedCopy, editedCopyIsCurrent, showChangeReview, check,
   codeEditorReady, setReadOnly: value => codeEditor.setReadOnly(value), get editorMode() { return codeEditor.mode } }

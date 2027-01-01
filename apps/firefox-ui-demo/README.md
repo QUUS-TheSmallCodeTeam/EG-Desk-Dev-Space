@@ -1,12 +1,19 @@
 # EG-Desk Firefox Shell (`apps/firefox-ui-demo`)
 
-> **Platform Architecture (2026-12-12, `3fad9fb4`)**: EG-Desk runs natively on **Firefox Shell** via `autoconfig` + `userChrome.js` runtime injection, preserving full Gecko browser capabilities (popup, IME, DevTools, WebRTC, file dialogs, extensions, profiles) inside a unified 2D Spatial Canvas, Dual Chat Side Space, Obsidian-style Visual Ontology Graph + Live Agent Wiki, Semantic Metaphor Zoom, Privacy-First Keycast HUD, and single-tool `egdesk` external agent MCP bridge (17 actions: 7 `desk_*` + 2 `card` + 8 legacy `brief`).
+> **Platform Architecture**: EG-Desk runs natively on **Firefox Shell** via `autoconfig` + `userChrome.js` runtime injection, preserving full Gecko browser capabilities (popup, IME, DevTools, WebRTC, file dialogs, extensions, profiles) inside a unified 2D Spatial Canvas, Dual Chat Side Space, Obsidian-style Visual Ontology Graph + Live Agent Wiki, Semantic Metaphor Zoom, Privacy-First Keycast HUD, and single-tool `egdesk` external agent MCP bridge (17 actions: 7 `desk_*` + 2 `card` + 8 legacy `brief`).
 >
 > **Full Documentation Index**: See [`docs/README.md`](./docs/README.md) for the structured map of active specs, agent guides, runtime contracts, and historical archives.
 
 ---
 
-## 1. Shipped Architecture Pillars (`2026-12-12`)
+## 1. Shipped Architecture Pillars
+
+### Ontology Reader Across Time (`2026-12-28`)
+- **Two planes, one viewpoint**: Each observation time has a virtual plane above a physical plane. Both turn from one shared viewpoint. Other times stand beside it as tilted sheets.
+- **One level at a time**: Entering an object opens only its immediate children. `↖ 전체 보기` in the path row returns to the whole scene. When a level is too crowded for the card width, a control such as `+3 1/2` turns to the next group.
+- **Several devices side by side**: A workspace record with two or more physical devices (`role: 'host'`) gives each device its own column across both planes. Connectors run down beside a column when its parts take several lines, and evidence and pins carry the device name. Matching, comparison handles and stacking `활성` on `승인` stay off there, and dragging the time slider shows only the name of that time. See the [development wiki reader](./docs/ONTOLOGY_SQLITE_STORAGE.md#development-wiki-reader) for the conditions.
+- **Evidence kept apart**: A measured absence (`no`), an unresolved result (`unknown`) and a missing record stay distinct. When sources disagree about the same subject, the evidence data names both sides.
+- **Try it offline**: See the [development wiki reader](./docs/ONTOLOGY_SQLITE_STORAGE.md#development-wiki-reader) for export commands and the [capability evidence](./docs/ONTOLOGY_SQLITE_STORAGE.md#capability-evidence) contract.
 
 ### Physical-World Spatial Canvas UX
 - **1-Gesture Drag-to-Snap (`1동작=1액션`)**: Single physical drag gestures with zero mid-drag modifier combos (`Option`/`ESC`). Dragging a card to the top edge previews and snaps to 1.0x Focus Mode; dragging to the Side-Dock edge pins to Side Space; dragging into the outer 44px margin smoothly edge-pans the viewport.
@@ -16,7 +23,7 @@
 - **50/50 Focus Split, File Workspace & KakaoTalk-Style Side Space Stack**: Seamless 1.0x Focus Mode (green traffic light), 50/50 Focus Split with centered Focus Capsule, square desktop iconification (yellow traffic light) with delimiter-safe `<wbr>` Korean title wrapping, File Card live CodeMirror editing with WCAG AAA dirty-state contrast (`작업사본 · 미저장`), and always-1.0x Side Space supporting both tabbed (`tabs`) and vertical multi-pane (`stack`) modes with deduplicated stack headers.
 
 ### Flagship Obsidian-Style Visual Ontology Graph
-- **Visual-First Default Surface**: Opens directly into an interactive full-height SVG constellation (`EGDeskOntologyMapV2.sys.mjs` + `overlay/resources/surface/EGDeskSurfaceOntology.mjs`) with a single segmented switcher: **`그래프 | 목록 | 실물 · 시간축 | 기억`** (integrating live Agent Wiki memory under One Job, One Home with Read-Time Live ACL Re-Verification and Ownership-Based Forget).
+- **Visual-First Default Surface**: Opens directly into an interactive full-height SVG constellation (`EGDeskOntologyMapV2.sys.mjs` + `overlay/resources/surface/EGDeskSurfaceOntology.mjs`) with a single segmented switcher: **`그래프 | 목록 | 기기·사용량 | 기억`** (integrating live Agent Wiki memory under One Job, One Home with Read-Time Live ACL Re-Verification and Ownership-Based Forget).
 - **Live Physical & Quota Constellation**: Enriches the graph via `GET /ontology/graph?includeResources=1` with live macOS `vm_stat` machine telemetry nodes and expiring subscription quota nodes, instant side-by-side sync when quotas change in Settings, and `[현황 브리프]` inspection.
 - **Entity Frames & Bidirectional Sync**: Promote any subject onto the 2D Canvas via **`캔버스에 묶기`** (`EGDeskEntityFrames.sys.mjs`), bind live Browser/File/Terminal/Memo/Chat cards by drop, zoom smoothly across Macro/Meso/Micro Semantic Zoom with `[펼쳐두기]` Pin-Open and obstacle-aware inter-row gutter SVG Flow Edges, jump from an Entity Frame's `기억` button back to the highlighted active node in Visual Graph, or double-click any Visual Graph subject node to glide directly to its Canvas Concept Frame.
 - **1-Click Merge + Undo & WCAG AA Contrast**: Floating node detail cards offer `[캔버스에 묶기]`, 1-click duplicate `[합치기]` with `되돌리기` undo, and `[목록에서 자세히]`, styled to WCAG AA contrast across Light and Dark themes.
@@ -71,6 +78,8 @@ apps/firefox-ui-demo/
 
 ## 3. Operations & Engineering Contracts
 
+> The full-suite counts and the `3fad9fb4` baseline quoted under "Hygiene & Deterministic Testing Gates" record the `2026-12-12` run. They do not certify later commits. Run the suites named there on the commit you are checking.
+
 ### Pinned Project Node Runtime (`v24.22.1`)
 EG-Desk bridge and test runs use **Node `v24.22.1`** pinned in `.node-version`. Run the bootstrap script once to fetch the official archive, verify SHA-256, and unpack into `apps/firefox-ui-demo/.tmp/node-runtime/` without modifying your global Node installation (requires existing Node 24+ and `tar`):
 
@@ -120,6 +129,20 @@ After installation:
 1. Launch Firefox.
 2. Open `about:support` and click **Clear startup cache...**, then restart Firefox.
 3. Verify full browser capabilities remain intact (context menus, file upload dialogs, Korean/English IME, password manager, extensions, DevTools, WebRTC, `about:config`).
+
+### 책상에서 자료 찾고 카드 비교하기
+
+- **대화에 첨부한 자료 찾기**: 대화 상단에 **찾기**가 보이면 **찾기 → 첨부**를 선택하세요. 이 대화 상대와 주고받은 메시지 중 이미 불러온 것만 검색합니다. 검색칸을 비우면 첨부가 있는 메시지가 최신순으로 나옵니다. 자료 이름이나 함께 보낸 말로 찾은 뒤 결과를 누르면 원문으로 이동합니다. 파일 내용과 경로는 검색하지 않습니다.
+- **말한 사람과 날짜로 대화 찾기**: **찾기**에서 **내가 쓴 말**이나 **AI 답변**을 고르세요. 둘 다 찾으려면 **전체**를 누르세요. **날짜**에서 하루를 고르거나 **첨부**를 켜서 결과를 더 좁힐 수 있습니다. 검색어가 없거나 **첨부**가 켜져 있으면 이미 불러온 메시지에서만 찾습니다. **첨부**를 끄고 검색어를 입력하면 저장된 대화에서도 같은 조건으로 찾습니다. **날짜 해제**를 눌러도 다른 조건은 그대로 유지됩니다.
+- **다운로드 전체 목록 보기**: 브라우저 카드에서 **더보기 → 다운로드… (모든 카드)**를 선택하면 모든 카드가 공유하는 Firefox 다운로드 목록이 열립니다.
+- **파일 끌어 놓기**: 책상 빈 곳에는 파일 카드에 연결한 폴더나 보드의 프로젝트 폴더에 있는 일반 파일을 하나씩 놓아 열 수 있습니다. 열린 대화 카드나 오른쪽 대화창에 놓으면 전송 없이 첨부만 됩니다. 웹페이지나 메모 위에 놓은 파일은 뒤에 있는 대화에 첨부되지 않습니다.
+- **파일에서 관련 개념 열기**: 기억 지도를 사용할 수 있는 보드에서 연결된 프로젝트 파일을 열고 **파일 정보 → 기억 지도에서 찾기**를 누르세요. 연결된 개념을 고르면 기억 지도에서 해당 개념을 엽니다. **제안**과 **확정됨**은 연결의 확인 상태를, **오래됨**은 코드가 바뀌어 다시 확인할 필요가 있음을 뜻합니다.
+- **파일 위치 복사하기**: 파일 카드에서 **파일 정보 → 상대 경로 복사**를 누르면 연결한 폴더를 기준으로 경로가 복사됩니다. 편집기에서 텍스트를 먼저 선택하면 `자료/견적.txt:12`처럼 선택한 첫 줄의 번호도 붙습니다. 검색 결과에서는 파일 옆 **복사**를 누르세요. 파일을 열지 않고 **이름 검색**에서는 상대 경로를, **내용 검색**에서는 상대 경로와 검색어가 나온 줄 번호를 복사할 수 있습니다. 폴더와 **열 수 없음** 항목에는 **복사**가 없습니다.
+- **최근 닫은 카드 다시 열기**: 화면 하단의 **다시 열기**에서 카드 이름을 고르세요. 네 장 이상이거나 이름이 겹치면 이름, 카드 종류, 메모·답변 내용으로 검색할 수 있습니다. `↑` `↓`로 고르거나 검색칸에서 `Enter`를 눌러 첫 결과를 여세요.
+- **여러 장 다시 열기**: 따로 닫은 카드를 함께 열려면 **다시 열기 → 여러 장 선택**을 누르세요. 원하는 카드를 고른 뒤 **2장 다시 열기**처럼 선택한 장수가 표시된 버튼을 누르세요. 검색어를 바꿔 결과에서 빠진 카드는 선택이 풀립니다. 마지막에 두 장을 함께 닫았다면 **함께 닫은 카드 2개 다시 열기**로 바로 열 수 있습니다. 이 버튼은 검색 중이거나 여러 장을 고르는 동안에는 보이지 않습니다.
+- **카드와 메모 오가기**: 견적서 카드에 ‘납기’ 메모를 붙이거나 연결했다면 카드 제목 표시줄을 오른쪽 클릭하고 **메모로 이동 · 납기**를 고르세요. 돌아갈 때는 메모에 표시된 카드 이름을 누르세요. 연결된 카드가 여러 장이면 메모 제목 표시줄을 오른쪽 클릭해 **카드로 이동 · 견적서**를 고르세요.
+- **두 장 나란히 보기**: 책상에 펼친 카드 한 장을 선택하고 `Shift`를 누른 채 다른 카드의 제목 표시줄을 클릭하세요. 두 장만 선택한 상태에서 왼쪽에 둘 카드의 제목 표시줄을 오른쪽 클릭해 **두 장 나란히 보기**를 고르세요. 가운데 분할선을 끌거나 분할선에 초점을 두고 `←` `→`를 눌러 왼쪽 카드의 너비를 25~75% 범위에서 조절하세요. 분할선에서 `Enter`를 누르거나 분할선을 더블클릭하면 두 카드의 너비가 같아집니다. `Esc`를 한 번 누르면 분할이 풀리고, 한 번 더 누르면 책상으로 돌아갑니다.
+- **키보드로 파일 찾기**: 폴더를 연결한 파일 카드에서 **이 폴더에서 찾기**를 열고 **이름 검색** 또는 **내용 검색**을 고르세요. 검색어를 입력하고 `Enter`를 누르세요. `↑` `↓`로 결과를 골라 `Enter`로 엽니다. 파일을 열지 않고 경로를 복사하려면 결과에서 `Tab`을 눌러 **복사**로 이동한 뒤 `Enter`를 누르세요. 목록에서 `Home`과 `End`는 각각 처음과 끝으로 이동합니다. 이름 검색 결과에서 폴더를 열었다면 `←` 또는 `Esc`로 한 단계씩 돌아갑니다. 원래 결과 목록에서 `Esc`를 누르면 검색칸으로 돌아가고, 다시 누르면 검색창이 닫힙니다.
 
 ### Uninstall
 ```bash

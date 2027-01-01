@@ -414,7 +414,7 @@ test('quick actions: matches Korean & English keywords cleanly and leaves empty 
     RailSearchView.RAIL_SEARCH_QUICK_ACTIONS.map(item => [item.id, item.title]),
     [
       ['resource-utilization-brief', '자원 현황 브리프 열기'],
-      ['ontology-resource-timeline', '기억 · 실물 시간축 보기'],
+      ['ontology-resource-timeline', '기기·사용량과 최근 기억 보기'],
     ],
   );
 
@@ -426,11 +426,11 @@ test('quick actions: matches Korean & English keywords cleanly and leaves empty 
     );
   }
 
-  for (const kw of ['실물', '시간축', '온톨로지', '기억', '초기화', 'timeline', 'TIMELINE', '실물 시간축']) {
+  for (const kw of ['기기', '사용량', '실물', '시간축', '온톨로지', '기억', '초기화', 'timeline', 'TIMELINE', '실물 시간축']) {
     const matched = RailSearchView.matchQuickActions(kw);
     assert.ok(
-      matched.some(item => item.id === 'ontology-resource-timeline' && item.title === '기억 · 실물 시간축 보기'),
-      `keyword "${kw}" must match 기억 · 실물 시간축 보기`,
+      matched.some(item => item.id === 'ontology-resource-timeline' && item.title === '기기·사용량과 최근 기억 보기'),
+      `keyword "${kw}" must match 기기·사용량과 최근 기억 보기`,
     );
   }
 
@@ -456,7 +456,7 @@ test('quick actions: matches Korean & English keywords cleanly and leaves empty 
   assert.equal(RailSearchView.composeResults({ scope: 'boards', local: actionRows }).length, 0);
 });
 
-test('quick actions wiring: invokes openResourceUtilizationBrief and opens Ontology Human Map on 실물 · 시간축 without disturbing 카드 search', () => {
+test('quick actions wiring: invokes openResourceUtilizationBrief and opens Ontology Human Map on 기기·사용량 without disturbing 카드 search', () => {
   const calls = [];
   const state = {
     hudOpen: false,
@@ -506,7 +506,7 @@ test('quick actions wiring: invokes openResourceUtilizationBrief and opens Ontol
   calls.length = 0;
   const timelineResults = api.buildRailSearchResults('timeline');
   const timelineRow = timelineResults.find(r => r.key === 'action:ontology-resource-timeline');
-  assert.ok(timelineRow, 'timeline query surfaces 기억 · 실물 시간축 보기');
+  assert.ok(timelineRow, 'timeline query surfaces 기기·사용량과 최근 기억 보기');
   assert.equal(timelineRow.execute(), true);
   assert.deepEqual(calls, [['openResourceUtilizationOntologyMap', { resourceTimeline: true }]]);
 

@@ -1,0 +1,118 @@
+{
+  "version": 5,
+  "about": "고급 도구가 열리는 조건과 직접 열기",
+  "pages": [
+    {
+      "id": "protocol/disclosure-workspace-tools",
+      "kind": "protocol",
+      "area": "design",
+      "rankTier": 4,
+      "docStatus": "Locked",
+      "title": "터미널과 미니맵이 처음 나타나는 때",
+      "readWhen": "새 책상에서 터미널, IDE, 그리기, 미니맵이 안 보이거나 아래 도구 줄이나 다른 카드와 도구 메뉴에 무엇을 둘지 정할 때",
+      "aliases": [
+        "workspaceTools",
+        "deskEntered",
+        "cardCreatedCount",
+        "작업 확장 도구"
+      ],
+      "summary": "책상 진입 후 두 번째 카드 또는 첫 대화에서 작업 확장 도구를 열고 직접 접근도 받는다.",
+      "fileGlobs": [
+        "apps/firefox-ui-demo/overlay/resources/EGDeskDockLayout.sys.mjs",
+        "apps/firefox-ui-demo/overlay/resources/EGDeskProgressiveDisclosure.sys.mjs"
+      ],
+      "pairedTests": [
+        "apps/firefox-ui-demo/scripts/egdesk-dock-layout.test.mjs",
+        "apps/firefox-ui-demo/scripts/egdesk-progressive-disclosure.test.mjs"
+      ],
+      "body": [
+        "- 처음 하단 독에는 대화, 새 메모, 브라우저, 선택, 책상 이동, 다른 카드와 도구 여섯 버튼을 둔다. 앞의 셋은 이름이 그림 옆에 보인다. 파일과 설정은 다른 카드와 도구 메뉴로 열 수 있다. 여러 카드를 닫거나 옆에 놓인 카드에 닫기 단추가 필요하면 도구 모음 오른쪽에 나타난다.",
+        "- `workspaceTools`는 `deskEntered >= 1`이고 `cardCreatedCount >= 2` 또는 `chatTurnCount >= 1`일 때 열린다. 터미널, 개발(IDE), 그리기·표식, 미니맵이 이 그룹이다. 터미널은 독에 두지 않고 그룹이 열리면 다른 카드와 도구 메뉴에 이름과 함께 나온다. 독에 자리를 비워 두면 빈칸이 남고, 나중에 끼우면 옆 단추가 밀린다.",
+        "- 검색이나 단축키로 이 도구를 직접 열면 그때 그룹을 연다. 열리는 순간 카드 좌표·크기·카메라는 그대로 둔다. 연결 실패와 승인 질문은 어느 단계에서든 보여야 한다."
+      ],
+      "sources": [
+        {
+          "path": "apps/firefox-ui-demo/docs/design/EGDESK_PROGRESSIVE_DISCLOSURE.md",
+          "headings": [
+            "2-1. 처음부터 기본 노출되는 핵심 도구 (Stage 0)",
+            "2-2. 사용하면서 단계적으로 드러나는 고급 기능 (4개 그룹)"
+          ],
+          "sha256": "3a423797e3b6bbd1cd0435a4f9db73bb515c70e91a12c9815ef8f2430434fb0e"
+        }
+      ],
+      "links": [
+        "protocol/progressive-disclosure"
+      ]
+    },
+    {
+      "id": "protocol/disclosure-engine-and-memory",
+      "kind": "protocol",
+      "area": "design",
+      "rankTier": 4,
+      "docStatus": "Locked",
+      "title": "엔진 선택과 온톨로지가 보이기 시작하는 때",
+      "readWhen": "첫 대화에서 모델 선택 칩이 없거나 기억을 기록한 뒤 온톨로지 메뉴가 나타났을 때, 고급 진단이 너무 일찍 보일 때",
+      "aliases": [
+        "engineControl",
+        "ontologyMap",
+        "diagnosticsDebug",
+        "온톨로지 공개 조건"
+      ],
+      "summary": "대화와 기억에 생긴 신호로 엔진 선택, 온톨로지, 진단을 각각 연다.",
+      "body": [
+        "- 엔진 선택은 대화 3턴 이상, 준비된 엔진 2개 이상, 또는 엔진 설정을 직접 열었을 때 드러난다. 이미 열려 있는 엔진 칩과 연결 오류는 이 조건과 무관하게 둔다.",
+        "- 온톨로지는 첫 기억 이벤트, 대화 5턴 이상, 또는 영수증·대화 요청을 통해 카드에 직접 진입했을 때 다른 카드와 도구 메뉴에 뜬다. 기억 보기와 디버그 전환은 각각 별개 조건이다.",
+        "- 자원 계기판, 복구·진단 진입은 책상 진입 2회 이상, 대화 8턴 이상, 카드 생성 4회 이상을 모두 만족하거나 설정 2회 이상 또는 디버그 직접 열기로 풀린다. 복구 등 주의가 필요한 사실은 가리지 않는다. 보이는 크롬을 흐리게 하는 동작과 공개 여부는 독립이다."
+      ],
+      "sources": [
+        {
+          "path": "apps/firefox-ui-demo/docs/design/EGDESK_PROGRESSIVE_DISCLOSURE.md",
+          "headings": [
+            "2-2. 사용하면서 단계적으로 드러나는 고급 기능 (4개 그룹)",
+            "4. 기존 플래그와의 공존 원칙"
+          ],
+          "sha256": "a6bf1bd703523f8c2f6c2807c4b03bad2b289ea1b2ee9a0c8fa97e75d03e1470"
+        }
+      ],
+      "links": [
+        "protocol/progressive-disclosure"
+      ]
+    },
+    {
+      "id": "protocol/disclosure-show-all",
+      "kind": "protocol",
+      "area": "design",
+      "rankTier": 4,
+      "docStatus": "Locked",
+      "title": "전문가 모드 없이 고급 도구를 모두 여는 한 줄",
+      "readWhen": "숙련자가 고급 도구를 처음부터 다 보고 싶을 때, 상단에 전문가 모드 스위치를 둘지 고민할 때, 점진적 공개를 끄거나 도구가 사라진 문제를 고칠 때",
+      "aliases": [
+        "고급 도구 모두 보기",
+        "progressive-disclosure-toggle",
+        "expandedAll",
+        "egdesk.progressiveDisclosure.v1"
+      ],
+      "summary": "기존 다른 카드와 도구 메뉴에서 네 그룹을 한 번에 열고, 직접 사용한 도구도 계속 보이게 한다.",
+      "body": [
+        "- 다른 카드와 도구 메뉴 끝에 `menuitemcheckbox` 한 줄을 둔다. `고급 도구 모두 보기`는 네 그룹을 즉시 열고 `expandedAll: true`를 유지한다. `기본 도구만 간결히 보기`는 사용 이력에 따른 공개로 돌아간다. 별도 상단 스위치를 두지 않는다.",
+        "- 숨은 도구를 단축키나 검색으로 직접 쓰면 해당 그룹을 계속 연다. 기존 책상의 카드와 대화 신호를 읽어 이미 쓰던 도구를 첫 단계로 되돌리지 않는다. 기본값뿐이면 `egdesk.progressiveDisclosure.v1` 프리프를 비운다.",
+        "- `EGDESK_PROGRESSIVE_DISCLOSURE`는 기본 켜짐이다. `off`·`0`·`false`에서는 capability, 루트 클래스와 속성, 메뉴 행, 프리프 쓰기가 모두 빠진다. 독립 CSS 마커는 동결 구간에 있으므로 위치를 파악하는 데 쓰고 새 스타일을 그 안에 늘리지 않는다."
+      ],
+      "sources": [
+        {
+          "path": "apps/firefox-ui-demo/docs/design/EGDESK_PROGRESSIVE_DISCLOSURE.md",
+          "headings": [
+            "2-3. 막히지 않는 최소한의 탈출구 (Escape Hatch)",
+            "3. 상태 모델과 영속화",
+            "5. 플래그 해제(opt-out) 불변식 및 검증 기준"
+          ],
+          "sha256": "0f0c5a7b5b0242a747d1313932816a8ee15c92b660179ee30aff672e57ce6add"
+        }
+      ],
+      "links": [
+        "protocol/progressive-disclosure",
+        "rule/surface-css"
+      ]
+    }
+  ]
+}

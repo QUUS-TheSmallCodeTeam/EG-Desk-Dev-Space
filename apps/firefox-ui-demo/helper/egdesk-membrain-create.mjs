@@ -1,5 +1,5 @@
 import { normalizeSubjectKey } from './egdesk-ontology-lint.mjs'
-import { isProhibitedRecord } from './egdesk-ontology-agent-scope.mjs'
+import { isProhibitedRecord, scopeAgentOf } from './egdesk-ontology-agent-scope.mjs'
 import { choiceQuestion, compactText, decisionThresholds, readChoice, tableOptions, uniqueOptions, RECENT_MAX, RECENT_CHARS, cleanRecent, RECENT_HEADING, RECENT_ONLY_THIS, decisionInput } from './egdesk-decision-questions.mjs'
 import { isOntologySelfDescription } from './egdesk-context-setup.mjs'
 import { branchDescription, branchView, insideOptions, INSIDE_QUESTION_DROPPED } from './egdesk-membrain-branch.mjs'
@@ -360,11 +360,12 @@ export function createConfirmText({ mode, subjectLabel, hasPresent, plannedTime,
 }
 
 /** Concepts the engine may reuse: real targets only (never the ontology's own description pages, snapshots or subjects' own pages). */
-export function conceptPool(graph, { limit = 160 } = {}) {
+export function conceptPool(graph, { limit = 160, agentProfileId = null } = {}) {
   const blocked = collectProhibitedIds(graph)
+  const owner = typeof agentProfileId === 'string' && agentProfileId ? agentProfileId : null
   return (Array.isArray(graph?.nodes) ? graph.nodes : []).filter(node => node && typeof node.id === 'string' && !blocked.has(node.id) && !isProhibitedRecord(node) && node.snapshotId == null && node.timeSlice == null
     && !isOntologySelfDescription(node)
-    && node.scope == null && node.type !== 'fact' && node.type !== 'agent_note').slice(0, limit).map(node => ({ id: node.id, label: compactText(node.label || node.id, MAX_NAME), type: node.type }))
+    && (node.scope == null || (owner !== null && scopeAgentOf(node) === owner)) && node.type !== 'fact' && node.type !== 'agent_note').slice(0, limit).map(node => ({ id: node.id, label: compactText(node.label || node.id, MAX_NAME), type: node.type }))
 }
 
 export function createPrompt({ message, mode, existing = null, pool = [], base = null, withTime = false, removed = [] }) {

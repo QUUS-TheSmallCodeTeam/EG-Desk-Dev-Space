@@ -142,6 +142,7 @@ function gadgetHarness({ SurfaceState } = {}) {
   const responses = [];
   const timers = [];
   const made = [];
+  const clock = { at: 0 };
   const el = (tag, props = {}, ...children) => {
     const node = fakeNode(tag);
     for (const [key, value] of Object.entries(props)) {
@@ -166,8 +167,8 @@ function gadgetHarness({ SurfaceState } = {}) {
   const fetch = async () => ({ ok: true, json: async () => responses.shift() });
   const ChromeUtils = { importESModule: () => readoutModule };
   const build = new Function('el', 'document', 'window', 'fetch', 'performance', 'ChromeUtils', 'AbortController', 'bridgeUrl', 'SurfaceState',
-    `${block}\nreturn buildResourceGadget;`)(el, document, window, fetch, { now: () => 0 }, ChromeUtils, AbortController, url => url, SurfaceState);
-  return { build, responses, timers, made };
+    `${block}\nreturn buildResourceGadget;`)(el, document, window, fetch, { now: () => clock.at }, ChromeUtils, AbortController, url => url, SurfaceState);
+  return { build, responses, timers, made, clock };
 }
 import * as SurfaceState from '../overlay/resources/EGDeskSurfaceState.sys.mjs';
 import * as readoutModule from '../overlay/resources/EGDeskResourceReadout.sys.mjs';
@@ -259,26 +260,44 @@ test('the popup shows the pressed ring alone; the heading opens the rest, and cl
 });
 
 test('an alert marks only the ring it is about, and the mark leaves with the alert', async () => {
-  const { build, responses, timers } = gadgetHarness({ SurfaceState });
+  const { build, responses, timers, clock } = gadgetHarness({ SurfaceState });
   const first = snapshotAt();
   responses.push(first);
   const gadget = build();
   await settle();
-  const marks = () => gadget.children.filter(child => child.tag === 'button').map(button => button.attributes.get('data-egd-resource-alert'));
+  const told = name => gadget.children.filter(child => child.tag === 'button').map(button => button.attributes.get(name));
+  const marks = () => told('data-egd-resource-alert'), words = () => told('data-egd-resource-word');
   assert.deepEqual(marks(), ['false', 'false', 'false', 'false']);
-  const next = async overrides => { responses.push(snapshotAt(overrides)); await timers.pop()(); await settle(); };
-  await next({ cpu: { ...first.cpu, percent: 97 } });
+  const next = async (overrides, seconds = 5) => { clock.at += seconds * 1000; responses.push(snapshotAt(overrides)); await timers.pop()(); await settle(); };
+  const full = { cpu: { ...first.cpu, percent: 97 } };
+  await next(full); await next(full);
+  assert.deepEqual(marks(), ['false', 'false', 'false', 'false'], 'a processor that is full for a moment says nothing');
+  await next(full);
   assert.deepEqual(marks(), ['true', 'false', 'false', 'false']);
+  assert.deepEqual(words(), ['컴퓨터 바쁨', '', '', '']);
+  assert.equal(told('aria-label')[0], '컴퓨터 바쁨, CPU 97%, 상세 보기', 'the word that is seen is the word that is read out');
   await next({ diskIo: { status: 'error' }, network: { status: 'error' } });
   assert.deepEqual(marks(), ['false', 'false', 'true', 'true'], 'a drive that cannot be read speaks through the drive ring');
+  assert.deepEqual(words(), ['', '', '디스크 확인', '네트워크 확인']);
+  await next({ disk: { ...first.disk, percent: 97 } });
+  assert.deepEqual([marks(), words()], [['false', 'false', 'true', 'false'], ['', '', '저장 공간 부족', '']]);
   await next({});
-  assert.deepEqual(marks(), ['false', 'false', 'false', 'false']);
+  assert.deepEqual([marks(), words()], [['false', 'false', 'false', 'false'], ['', '', '', '']]);
   const shown = `.egd-resource-gadget:has(> .egd-resource-button:is([data-egd-resource-alert="true"], [aria-expanded="true"]))`;
   assert.ok(surfaceCss.includes(`${shown} { border-color: transparent; background: transparent; }`), 'no frame stands around the places of rings that are away');
   assert.ok(surfaceCss.includes(`${shown} > .egd-resource-button:not([data-egd-resource-alert="true"], [aria-expanded="true"], :focus-visible) { visibility: hidden; }`),
     'the others keep their place, so the ring under the pointer never moves; with no ring to point at, every ring shows as before');
   const arrows = surfaceSource.slice(surfaceSource.indexOf('  function arrowRowItems(root) {'), surfaceSource.indexOf('  function syncRovingGroup('));
   assert.match(arrows, /matches\('\.egd-dock-btn, \.egd-resource-button'\) \|\| window\.getComputedStyle\(item\)\.visibility === 'visible'/, 'arrow keys pass over a ring that is not shown');
+});
+
+test('a load lasts once every measurement for ten seconds said so', () => {
+  const run = steps => { const note = readoutModule.createLoadWatch(); return steps.map(([seconds, percent]) => note(percent, seconds * 1000)); };
+  assert.deepEqual(run([[0, 95], [5, 95], [10, 95], [15, 40], [20, 95], [30, 95]]), [false, false, true, false, false, true]);
+  assert.deepEqual(run([[0, 95], [5, 95], [600, 95], [605, 95], [610, 95]]), [false, false, false, false, true], 'nobody measured in between');
+  assert.deepEqual(run([[0, 90], [10, 89.9], [20, null]]), [false, false, false]);
+  assert.equal(readoutModule.alertWord('memory', ['memory:pressure-critical']), '메모리 부족'); assert.equal(readoutModule.alertWord('cpu', ['cpu:error']), 'CPU 확인');
+  assert.equal(readoutModule.alertWord('cpu', ['disk:threshold']), ''); assert.equal(readoutModule.alertWord('cpu', null), '');
 });
 
 test('the bar and the popup are drawn without rebuilding the popup on every sample', () => {

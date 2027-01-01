@@ -785,7 +785,18 @@ test('4. V3: Restored terminal/missing card (.egd-board-missing) exposes Layer 2
   const layerInitIdx = surfaceJs.indexOf('state.cardChromeLayer = chromeLayerModule.createCardChromeLayerController({');
   assert.ok(layerInitIdx > 0);
   const layerInitBlock = surfaceJs.slice(layerInitIdx, layerInitIdx + 1200);
-  assert.match(layerInitBlock, /closeCard:\s*\(card\)\s*=>\s*\(typeof closeCanvasCard === 'function' \? closeCanvasCard\(card\) : null\)/);
+  const closeCardSource = layerInitBlock.match(/closeCard: (\(card\) => [\s\S]*?),\n\s*startPanDrag:/)?.[1];
+  assert.ok(closeCardSource, 'closeCard is wired');
+  const surfaceClose = (card) => {
+    const calls = [];
+    const asked = card._backgroundClose && { requestBrowserClose: () => { calls.push('ask'); return false; } };
+    new Function('closeCanvasCard', `return ${closeCardSource};`)((c) => calls.push(`close:${c.id}`))({ ...card, ...(asked ? { _backgroundClose: asked } : {}) });
+    return calls;
+  };
+  assert.deepEqual(surfaceClose({ id: 'card-p7-terminal' }), ['close:card-p7-terminal'], '되살린 카드는 바로 닫힌다');
+  // 살아 있는 브라우저 카드는 진행 중인 일이 있는지 스스로 확인하고 닫는다. 여기서 먼저 닫아 버리면 묻지 못한다.
+  assert.deepEqual(surfaceClose({ id: 'card-browser', _backgroundClose: true }), ['ask']);
+  assert.doesNotThrow(() => new Function(`return ${closeCardSource};`)()({ id: 'early' }), 'closeCanvasCard가 아직 없어도 멈추지 않는다');
 
   ctrl.destroy();
 

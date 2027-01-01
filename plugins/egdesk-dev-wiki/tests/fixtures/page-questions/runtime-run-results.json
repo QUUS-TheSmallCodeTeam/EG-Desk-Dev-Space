@@ -1,0 +1,6 @@
+[
+  {
+    "query": "터미널에서 돌린 테스트가 깨졌는데 결과 패널에서 실패한 파일 줄을 어떻게 열어?",
+    "page": "protocol/terminal-run-result-panel"
+  }
+]

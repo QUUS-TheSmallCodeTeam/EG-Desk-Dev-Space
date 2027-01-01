@@ -2,11 +2,12 @@ import { compileDream } from './egdesk-membrain-dream-schema.mjs';
 import { createHash, randomBytes } from 'node:crypto';
 import { constants, closeSync, lstatSync, mkdirSync, openSync, realpathSync } from 'node:fs';
 import path from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { DatabaseSync } from 'node:sqlite';
 import { hasSymlinkAncestorSync, isOwnedAndPrivate, isPrivateSqliteFile } from './egdesk-private-files.mjs';
 import { assertPatchedSqliteRuntime, enableSqliteWalMode } from './egdesk-sqlite-runtime.mjs';
 import { planSeedImport } from './egdesk-ontology-seed-plan.mjs';
-import { capabilityView, capabilityWorkspace, planCapabilityChange, planCapabilitySnapshot } from './egdesk-ontology-capabilities.mjs';
+import { capabilitySnapshotKey, capabilityView, capabilityWorkspace, planCapabilityChange, planCapabilitySnapshot } from './egdesk-ontology-capabilities.mjs';
 import { findNearDuplicateSubjects, normalizeSubjectKey } from './egdesk-ontology-lint.mjs';
 import { CORRECTED_VALUE_CODE, correctedValue, untoldFacts } from './egdesk-corrected-value.mjs';
 import { UPKEEP_SOURCE, dateTakenBackIds, isExpiredNode, isPutAwayNode, validExpiresAt } from './egdesk-memory-expiry.mjs';
@@ -77,6 +78,25 @@ function collectStoreBlockedIds(graph, ruleIds = rule => [rule?.factId ?? rule?.
     }
   }
   return blocked;
+}
+// A code-map turn has no agent-memory grant. Only standalone product documents
+// qualify, including when the document itself has nested provenance.
+function publicCodeDocument(row, workspace, blocked) {
+  const node = JSON.parse(row.payload_json);
+  if (node?.id !== row.concept_id || node.type !== row.type || node.path !== row.source_path ||
+      !/^[a-z][a-z0-9._-]{0,119}$/i.test(node.id) || blocked.has(node.id) ||
+      !/^ontology\/concepts\/[\p{L}\p{N}._/-]+\.md$/u.test(node.path) || node.path.split('/').includes('..') ||
+      !['product_concept', 'canonical_concept', 'primitive', 'world'].includes(node.type)) return false;
+  for (let item = node; item != null; item = item.provenance) {
+    if (typeof item !== 'object' || Array.isArray(item) || isProhibitedStoreNode(item) ||
+        item.scope != null || item.agentProfileId || item.ownerAgentId || item.redacted || item.hidden ||
+        item.private || item.secret || item.capability || item.deleted || item.tombstone ||
+        [item.status, item.kind, item.visibility, item.memoryPolicy, item.snapshotStatus].some(value =>
+          ['private', 'secret', 'deleted', 'hidden'].includes(normProhibitStoreKey(value)) || STORE_PROHIBITED_STATES.has(normProhibitStoreKey(value))) ||
+        (item.wikiWorkspace != null && item.wikiWorkspace !== workspace) ||
+        ['subjectId', 'about', 'aboutConceptId', 'partId', 'targetId', 'snapshotId', 'snapshotDocId'].some(k => item[k] != null)) return false;
+  }
+  return true;
 }
 const factTargetOf = node => (typeof node?.about === 'string' && node.about) || (typeof node?.subjectId === 'string' && node.subjectId) || null;
 // Same Agent, same thing, exact same characters already standing: forgetting or undoing does not bring the older row back beside it.
@@ -286,6 +306,340 @@ export function validateOntologyGraph(graph) {
 }
 
 const PAYLOAD = 'position INTEGER NOT NULL UNIQUE CHECK(position >= 0), payload_json TEXT NOT NULL CHECK(json_valid(payload_json) AND json_type(payload_json) = \'object\')';
+export const CODE_LINK_RELATIONS = Object.freeze([
+  'implemented_in',
+  'documented_in',
+  'tested_by',
+  'configured_in',
+  'affects',
+  'verified_by',
+  'refers_to',
+]);
+export const CODE_LINK_STATUSES = Object.freeze(['active', 'stale']);
+export const CODE_LINK_CONFIRMATIONS = Object.freeze(['proposed', 'confirmed']);
+const CODE_LINK_RELATION_SET = new Set(CODE_LINK_RELATIONS);
+const CODE_LINK_STATUS_SET = new Set(CODE_LINK_STATUSES);
+const CODE_LINK_CONFIRMATION_SET = new Set(CODE_LINK_CONFIRMATIONS);
+const CODE_LINK_RESERVED_IDS = new Set(['stale', 'export']);
+const CODE_LINK_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
+const CODE_LINK_REPO_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
+const CODE_LINK_FINGERPRINT_RE = /^[A-Za-z0-9][A-Za-z0-9._:/-]{0,255}$/;
+const CODE_LINK_SOURCE_RE = /^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$/;
+const CODE_LINK_COMMIT_RE = /^[0-9a-f]{7,64}$/i;
+const CODE_LINK_CTRL_RE = /[\u0000-\u001f\u007f]/;
+const CODE_LINK_TEXT_CTRL_RE = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/;
+const CODE_LINK_ENCODED_TRAVERSAL_RE = /%(?:2e|2f|5c)/i;
+const CODE_LINK_URI_SCHEME_RE = /^[A-Za-z][A-Za-z0-9+.-]*:/;
+const CODE_LINK_DRIVE_RE = /^[A-Za-z]:/;
+const CODE_LINK_LINE_RANGE_RE = /^L([1-9]\d*)(?:-L?([1-9]\d*))?$/;
+const CODE_LINK_SYMBOL_SEG_RE = /^[\p{L}_$][\p{L}\p{N}_$]*$/u;
+const CODE_LINK_SMUGGLE_BEARER_RE = /\b(Bearer|Basic)[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F-\u009F\u061C\u200B-\u200F\u202A-\u202E\u2066-\u2069\uFEFF\uD800-\uDFFF]+/giu;
+const CODE_LINK_SMUGGLE_RE = /[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F-\u009F\u061C\u200B-\u200F\u202A-\u202E\u2066-\u2069\uFEFF\uD800-\uDFFF]/gu;
+const CODE_LINK_SECRET_PATTERNS = Object.freeze([
+  /-----BEGIN [A-Z0-9 ]*PRIVATE KEY[A-Z ]*-----/,
+  /(?<![A-Za-z0-9])(?:sk-(?:proj-|ant-)?[A-Za-z0-9_-]{16,}|(?:sk|pk|rk)_(?:live|test)_[A-Za-z0-9_-]{10,})(?![A-Za-z0-9_-])/,
+  /\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,})(?![A-Za-z0-9_])/,
+  /\b(?:glpat-[A-Za-z0-9_-]{20,}|npm_[A-Za-z0-9]{20,}|xox[baprs]-[A-Za-z0-9-]{10,})(?![A-Za-z0-9_-])/,
+  /(?<![A-Za-z0-9])(?:AIza[0-9A-Za-z_-]{20,}|ya29\.[A-Za-z0-9._-]{16,})(?![A-Za-z0-9._-])/,
+  /(?<![A-Za-z0-9_./-])1\/\/0[A-Za-z0-9_-]{20,}(?![A-Za-z0-9_-])/,
+  /\b(?:AKIA|ASIA)[0-9A-Z]{16}(?![0-9A-Z])/,
+  /\beyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{4,}(?![A-Za-z0-9_=-])/,
+  /\b(?:Bearer|Basic)\s+[A-Za-z0-9._~+/-]{8,}=*(?=\s|$|["'`,;)\]}])/i,
+  /\b[a-z][a-z0-9+.-]{1,20}:\/\/[^\s/"'<>?#:@]{1,128}:[^\s/"'<>?#@]{1,256}@/i,
+  /(?:^|[\s;"'({[,])(?:set-)?cookie[ \t]*:[ \t]*\S+/i,
+  /\b(?:aws_secret_access_key|api[_-]?key|apikey|access[_-]?token|refresh[_-]?token|auth[_-]?token|secret[_-]?key|private[_-]?key|client[_-]?secret|webhook[_-]?secret|jwt[_-]?secret|session[_-]?secret|password|passwd|passphrase)[ \t]*[:=][ \t]*\S{4,}/i,
+  /(?<![0-9](?:[kKmM]|만|천|백|억)?)(?:비밀번호|패스워드|비번|암호|인증번호|토큰|인증키|인증 키|API키|API 키|api키|api 키|(?:공인|공동|금융)인증서\s*암호)[ \t]{0,4}[:=][ \t]{0,4}\S{4,}/,
+]);
+
+export function containsCodeLinkSecret(value) {
+  if (typeof value !== 'string' || !value) return false;
+  const cleaned = value
+    .replace(CODE_LINK_SMUGGLE_BEARER_RE, '$1 ')
+    .replace(CODE_LINK_SMUGGLE_RE, '')
+    .normalize('NFC');
+  return CODE_LINK_SECRET_PATTERNS.some(re => re.test(cleaned));
+}
+
+function assertNoCodeLinkSecret(value) {
+  if (typeof value === 'string' && containsCodeLinkSecret(value)) {
+    fail('SECRET_POLICY_VIOLATION', 'Technical secrets cannot be stored in ontology code links', 400);
+  }
+}
+
+function validateCodeLinkIdValue(raw, { required = true } = {}) {
+  if (raw === undefined || raw === null) {
+    if (required) fail('INVALID_CODE_LINK', 'Code link id is required', 400);
+    return null;
+  }
+  if (typeof raw !== 'string') fail('INVALID_CODE_LINK', 'Code link id must be a string', 400);
+  assertNoCodeLinkSecret(raw);
+  if (!CODE_LINK_ID_RE.test(raw) || raw.includes('..') || CODE_LINK_RESERVED_IDS.has(raw)) {
+    fail('INVALID_CODE_LINK', 'Invalid code link id', 400);
+  }
+  return raw;
+}
+
+function validateCodeLinkConceptId(raw, { required = true } = {}) {
+  if (raw === undefined || raw === null) {
+    if (required) fail('INVALID_CODE_LINK', 'conceptId is required', 400);
+    return null;
+  }
+  if (typeof raw !== 'string') fail('INVALID_CODE_LINK', 'conceptId must be a string', 400);
+  assertNoCodeLinkSecret(raw);
+  if (!raw || raw !== raw.trim() || raw.length > 256 || CODE_LINK_CTRL_RE.test(raw)) {
+    fail('INVALID_CODE_LINK', 'Invalid conceptId', 400);
+  }
+  return raw;
+}
+
+function validateCodeLinkRepoIdValue(raw, { required = true } = {}) {
+  if (raw === undefined || raw === null) {
+    if (required) fail('INVALID_CODE_LINK', 'repoId is required', 400);
+    return null;
+  }
+  if (typeof raw !== 'string') fail('INVALID_CODE_LINK', 'repoId must be a string', 400);
+  assertNoCodeLinkSecret(raw);
+  if (!CODE_LINK_REPO_ID_RE.test(raw) || raw.includes('..')) {
+    fail('INVALID_CODE_LINK', 'Invalid repoId', 400);
+  }
+  return raw;
+}
+
+function validateCodeLinkFilePathValue(raw, { required = true } = {}) {
+  if (raw === undefined || raw === null) {
+    if (required) fail('INVALID_CODE_LINK_PATH', 'filePath is required', 400);
+    return null;
+  }
+  if (typeof raw !== 'string') fail('INVALID_CODE_LINK_PATH', 'filePath must be a string', 400);
+  assertNoCodeLinkSecret(raw);
+  if (!raw || raw !== raw.trim() || raw.length > 1024 || CODE_LINK_CTRL_RE.test(raw)
+      || raw.includes('\\') || raw.includes('#') || raw.includes('?')
+      || raw.startsWith('/') || raw.startsWith('~')
+      || CODE_LINK_DRIVE_RE.test(raw) || CODE_LINK_URI_SCHEME_RE.test(raw)
+      || CODE_LINK_ENCODED_TRAVERSAL_RE.test(raw)) {
+    fail('INVALID_CODE_LINK_PATH', 'filePath must be a canonical repository-relative POSIX path', 400);
+  }
+  const normalized = relativeRootPath(raw);
+  if (!normalized) fail('INVALID_CODE_LINK_PATH', 'filePath must stay inside the repository root', 400);
+  return normalized;
+}
+
+function validateCodeLinkSymbolNameValue(raw) {
+  if (raw === undefined || raw === null || raw === '') return null;
+  if (typeof raw !== 'string') fail('INVALID_CODE_LINK', 'symbolName must be a string or null', 400);
+  assertNoCodeLinkSecret(raw);
+  if (raw !== raw.trim() || raw.length > 256 || CODE_LINK_CTRL_RE.test(raw)
+      || /\s/.test(raw) || raw.includes('/') || raw.includes('\\') || raw.includes('#') || raw.includes('..')) {
+    fail('INVALID_CODE_LINK', 'Invalid symbolName', 400);
+  }
+  const lineMatch = CODE_LINK_LINE_RANGE_RE.exec(raw);
+  if (lineMatch) {
+    const start = Number(lineMatch[1]);
+    const end = lineMatch[2] ? Number(lineMatch[2]) : start;
+    if (!Number.isSafeInteger(start) || !Number.isSafeInteger(end) || end < start) {
+      fail('INVALID_CODE_LINK', 'Invalid symbol line range', 400);
+    }
+    return raw;
+  }
+  const segments = raw.split(/(?:\.|::)/);
+  if (!segments.length || segments.some(seg => !CODE_LINK_SYMBOL_SEG_RE.test(seg))) {
+    fail('INVALID_CODE_LINK', 'symbolName must be a valid identifier, Class.method, or line range', 400);
+  }
+  return raw;
+}
+
+function validateCodeLinkNodeIdValue(raw) {
+  if (typeof raw !== 'string') fail('INVALID_CODE_LINK_PATH', 'nodeId must be a string', 400);
+  assertNoCodeLinkSecret(raw);
+  if (!raw || raw !== raw.trim() || raw.length > 1280 || CODE_LINK_CTRL_RE.test(raw)
+      || /\s/.test(raw) || raw.includes('\\') || raw.includes('?')
+      || raw.startsWith('/') || raw.startsWith('~')
+      || CODE_LINK_DRIVE_RE.test(raw) || CODE_LINK_ENCODED_TRAVERSAL_RE.test(raw)) {
+    fail('INVALID_CODE_LINK_PATH', 'Invalid nodeId', 400);
+  }
+  const hashIndex = raw.indexOf('#');
+  if (hashIndex !== -1 && raw.indexOf('#', hashIndex + 1) !== -1) {
+    fail('INVALID_CODE_LINK_PATH', 'nodeId may contain at most one # fragment', 400);
+  }
+  const base = hashIndex === -1 ? raw : raw.slice(0, hashIndex);
+  const frag = hashIndex === -1 ? null : raw.slice(hashIndex + 1);
+  if (!base || base.startsWith('/') || base.endsWith('/')) {
+    fail('INVALID_CODE_LINK_PATH', 'Invalid nodeId base', 400);
+  }
+  if (/^(?:file|http|https|javascript|data|chrome|resource):/i.test(base)) {
+    fail('INVALID_CODE_LINK_PATH', 'nodeId must not use a URI scheme', 400);
+  }
+  const parts = base.split('/');
+  if (parts.some(part => part === '' || part === '.' || part === '..') || base.includes('..')) {
+    fail('INVALID_CODE_LINK_PATH', 'nodeId must not escape the repository root', 400);
+  }
+  if (frag !== null) {
+    if (!frag) fail('INVALID_CODE_LINK_PATH', 'nodeId symbol fragment must not be empty', 400);
+    validateCodeLinkSymbolNameValue(frag);
+  }
+  return { nodeId: raw, base, frag };
+}
+
+function validateCodeLinkFingerprintValue(raw, { allowNull = true } = {}) {
+  if (raw === undefined || raw === null) {
+    if (!allowNull) fail('INVALID_CODE_LINK', 'fingerprint must be a string', 400);
+    return null;
+  }
+  if (typeof raw !== 'string') fail('INVALID_CODE_LINK', 'fingerprint must be a string or null', 400);
+  assertNoCodeLinkSecret(raw);
+  if (!CODE_LINK_FINGERPRINT_RE.test(raw) || raw.includes('..')) {
+    fail('INVALID_CODE_LINK', 'Invalid fingerprint', 400);
+  }
+  return raw;
+}
+
+function validateCodeLinkTextValue(raw, name, maxChars) {
+  if (raw === undefined || raw === null) return null;
+  if (typeof raw !== 'string') fail('INVALID_CODE_LINK', `${name} must be a string or null`, 400);
+  if (CODE_LINK_TEXT_CTRL_RE.test(raw)) fail('INVALID_CODE_LINK', `${name} contains forbidden control characters`, 400);
+  assertNoCodeLinkSecret(raw);
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  if (trimmed.length > maxChars) fail('INVALID_CODE_LINK', `${name} exceeds ${maxChars} characters`, 400);
+  return trimmed;
+}
+
+function validateCodeLinkTimestamp(raw, fallback) {
+  if (raw === undefined || raw === null) return fallback;
+  if (typeof raw === 'number' && Number.isFinite(raw)) return new Date(raw).toISOString();
+  if (typeof raw === 'string' && !Number.isNaN(Date.parse(raw))) return new Date(raw).toISOString();
+  fail('INVALID_CODE_LINK', 'Invalid timestamp', 400);
+}
+
+function assertNoSymlinkEscape(repoRoot, filePath) {
+  if (repoRoot === undefined || repoRoot === null) return;
+  if (typeof repoRoot !== 'string' || !repoRoot || !path.isAbsolute(repoRoot) || repoRoot.includes('\0')) {
+    fail('INVALID_CODE_LINK_PATH', 'repoRoot must be an absolute directory path', 400);
+  }
+  let rootInfo;
+  try { rootInfo = lstatSync(repoRoot); } catch { fail('INVALID_CODE_LINK_PATH', 'repoRoot does not exist', 400); }
+  if (!rootInfo.isDirectory() || rootInfo.isSymbolicLink() || hasSymlinkAncestorSync(repoRoot)) {
+    fail('INVALID_CODE_LINK_PATH', 'repoRoot must not be or traverse a symbolic link', 400);
+  }
+  const canonicalRoot = realpathSync.native(repoRoot);
+  let cursor = canonicalRoot;
+  for (const segment of filePath.split('/')) {
+    cursor = path.join(cursor, segment);
+    let stat = null;
+    try { stat = lstatSync(cursor); } catch (error) { if (error?.code !== 'ENOENT') fail('INVALID_CODE_LINK_PATH', 'filePath could not be verified under repoRoot', 400); }
+    if (!stat) break;
+    if (stat.isSymbolicLink()) fail('INVALID_CODE_LINK_PATH', 'filePath must not traverse or target a symbolic link', 400);
+  }
+  const resolved = path.resolve(canonicalRoot, filePath);
+  if (resolved !== canonicalRoot && !resolved.startsWith(`${canonicalRoot}${path.sep}`)) {
+    fail('INVALID_CODE_LINK_PATH', 'filePath escapes repoRoot', 400);
+  }
+}
+
+function collectGraphAgentScopes(graph) {
+  const scopes = new Set([null]);
+  for (const node of Array.isArray(graph?.nodes) ? graph.nodes : []) {
+    if (typeof node?.scope?.agentProfileId === 'string' && node.scope.agentProfileId) scopes.add(node.scope.agentProfileId);
+  }
+  for (const row of Array.isArray(graph?.membrainLog) ? graph.membrainLog : []) {
+    if (typeof row?.provenance?.agentProfileId === 'string' && row.provenance.agentProfileId) scopes.add(row.provenance.agentProfileId);
+    for (const item of [...(row?.added ?? []), ...(row?.removed ?? [])]) {
+      const id = item?.record?.scope?.agentProfileId;
+      if (typeof id === 'string' && id) scopes.add(id);
+    }
+  }
+  return scopes;
+}
+
+function checkCodeLinkProhibitions(graph, conceptId, values) {
+  const expanded = [];
+  for (const value of values) {
+    if (typeof value !== 'string') continue;
+    const trimmed = value.trim();
+    if (!trimmed) continue;
+    expanded.push(trimmed);
+    if (trimmed.includes('\n')) {
+      for (const line of trimmed.split('\n')) {
+        const piece = line.trim();
+        if (piece && piece !== trimmed) expanded.push(piece);
+      }
+    }
+  }
+  if (!expanded.length) return;
+  const scopes = collectGraphAgentScopes(graph);
+  const targets = [conceptId, null];
+  for (const scope of scopes) {
+    for (const target of targets) {
+      forbidFactWrite(graph, scope, target, expanded, new Set());
+    }
+  }
+}
+
+function deterministicCodeLinkId(conceptId, repoId, nodeId) {
+  return `cl-${sha256(JSON.stringify([conceptId, repoId, nodeId])).slice(0, 24)}`;
+}
+
+function rowToCodeLink(row) {
+  return {
+    id: row.id,
+    conceptId: row.concept_id,
+    repoId: row.repo_id,
+    nodeId: row.node_id,
+    filePath: row.file_path,
+    symbolName: row.symbol_name ?? null,
+    fingerprint: row.fingerprint ?? null,
+    relation: row.relation,
+    note: row.note ?? null,
+    source: row.source,
+    status: row.status,
+    confirmation: row.confirmation,
+    basis: row.basis ?? null,
+    commitSha: row.commit_sha ?? null,
+    declaredBy: row.declared_by ?? null,
+    staleReason: row.stale_reason ?? null,
+    staleAt: row.stale_at ?? null,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+  };
+}
+
+function canonicalCodeLinkJsonLine(link) {
+  const ordered = {};
+  for (const key of Object.keys(link).sort()) {
+    if (link[key] !== undefined) ordered[key] = link[key];
+  }
+  return JSON.stringify(ordered);
+}
+
+const CODE_LINKS_SCHEMA = `
+CREATE TABLE IF NOT EXISTS ontology_code_links (
+  id TEXT PRIMARY KEY NOT NULL,
+  concept_id TEXT NOT NULL REFERENCES ontology_concepts(id) ON DELETE CASCADE,
+  repo_id TEXT NOT NULL,
+  node_id TEXT NOT NULL,
+  file_path TEXT NOT NULL,
+  symbol_name TEXT,
+  fingerprint TEXT,
+  relation TEXT NOT NULL CHECK (relation IN ('implemented_in','documented_in','tested_by','configured_in','affects','verified_by','refers_to')),
+  note TEXT,
+  source TEXT NOT NULL DEFAULT 'manual',
+  status TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active','stale')),
+  confirmation TEXT NOT NULL DEFAULT 'proposed' CHECK (confirmation IN ('proposed','confirmed')),
+  basis TEXT,
+  commit_sha TEXT,
+  declared_by TEXT,
+  stale_reason TEXT,
+  stale_at TEXT,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  UNIQUE(concept_id, repo_id, node_id)
+);
+CREATE INDEX IF NOT EXISTS ontology_code_links_concept ON ontology_code_links(concept_id, status, repo_id, node_id);
+CREATE INDEX IF NOT EXISTS ontology_code_links_repo_file ON ontology_code_links(repo_id, file_path, node_id);
+CREATE INDEX IF NOT EXISTS ontology_code_links_repo_node ON ontology_code_links(repo_id, node_id);
+CREATE INDEX IF NOT EXISTS ontology_code_links_status ON ontology_code_links(status, repo_id, concept_id);
+`;
+
 const SCHEMA = `
 CREATE TABLE ontology_meta (id INTEGER PRIMARY KEY CHECK(id=1), envelope_json TEXT NOT NULL CHECK(json_valid(envelope_json)));
 CREATE TABLE ontology_imports (id INTEGER PRIMARY KEY CHECK(id=1), graph_hash TEXT NOT NULL, raw_graph BLOB NOT NULL, raw_graph_hash TEXT NOT NULL, source_label TEXT, imported_at TEXT NOT NULL);
@@ -302,9 +656,11 @@ CREATE INDEX ontology_occurrences_children ON ontology_occurrences(snapshot_id,p
 CREATE INDEX ontology_occurrences_concept ON ontology_occurrences(concept_id,snapshot_id);
 CREATE INDEX ontology_refs_out ON ontology_reference_edges(source_ref,relation,target_ref);
 CREATE INDEX ontology_refs_in ON ontology_reference_edges(target_ref,relation,source_ref);
+${CODE_LINKS_SCHEMA}
 `;
 
-function safePath(dbPath) {
+function safePath(dbPath, readOnly) {
+  if (readOnly && dbPath === ':memory:') fail('INVALID_STORE_SCOPE', 'An existing database is required');
   if (dbPath === ':memory:') return { filename: dbPath, created: true };
   if (typeof dbPath !== 'string' || !dbPath || !path.isAbsolute(dbPath) || dbPath.includes('\0') || /[\\/]$/.test(dbPath)) fail('INVALID_STORE_SCOPE', 'An absolute dbPath is required');
   const cleanDbPath = path.resolve(dbPath);
@@ -315,6 +671,7 @@ function safePath(dbPath) {
   let existingParent = null;
   try { existingParent = lstatSync(parent); } catch (error) { if (error?.code !== 'ENOENT') fail('INVALID_STORE_SCOPE', 'Ontology directory must be private and not a symlink'); }
   if (existingParent && (!existingParent.isDirectory() || existingParent.isSymbolicLink())) fail('INVALID_STORE_SCOPE', 'Ontology directory must be private and not a symlink');
+  if (!existingParent && readOnly) fail('INVALID_STORE_SCOPE', 'Ontology directory does not exist');
   if (!existingParent) mkdirSync(parent, { recursive: true, mode: 0o700 });
   const info = lstatSync(parent);
   const canonical = realpathSync.native(parent);
@@ -330,7 +687,11 @@ function safePath(dbPath) {
   for (const suffix of ['-wal', '-shm', '-journal']) {
     if (!isPrivateSqliteFile(`${filename}${suffix}`, { ephemeral: true })) fail('INVALID_STORE_SCOPE', 'Ontology files must be private, unlinked regular files');
   }
-  check(filename);
+  const existing = check(filename);
+  if (readOnly) {
+    if (!existing?.size) fail('INVALID_STORE_SCOPE', 'An existing database is required');
+    return { filename, created: false };
+  }
   let created = false;
   try {
     closeSync(openSync(filename, constants.O_CREAT | constants.O_EXCL | constants.O_RDWR | (constants.O_NOFOLLOW || 0), 0o600));
@@ -509,16 +870,20 @@ export class OntologyStore {
   #correctedValues;
   // correctedValues (flag EGDESK_MEMBRAIN_CORRECTED_VALUES, default off; only with EGDESK_MEMBRAIN_CONFLICT): () => true while a value the person corrected is watched for when a fact is written, and told only as
   // what the current one was before (the readers see it on the graph: correctedValues.on). Off: what is written, forgotten and read is what it was without it.
-  constructor({ dbPath, fastOpen = false, correctedValues = null } = {}) { // EGDESK_PERF_FAST_BRIDGE_BOOT (default off)
+  constructor({ dbPath, fastOpen = false, correctedValues = null, readOnly = false } = {}) { // EGDESK_PERF_FAST_BRIDGE_BOOT (default off)
     this.#correctedValues = typeof correctedValues === 'function' ? correctedValues : null;
     // Must precede opening or creating any persistent file; never bypassed in tests.
     this.#runtime = assertPatchedSqliteRuntime();
-    const location = safePath(dbPath);
+    if (typeof readOnly !== 'boolean') fail('INVALID_STORE_SCOPE', 'readOnly must be a boolean');
+    const location = safePath(dbPath, readOnly);
     this.dbPath = location.filename;
     try {
-      this.#db = new DatabaseSync(this.dbPath);
-      this.#db.exec('PRAGMA foreign_keys=ON; PRAGMA busy_timeout=5000; PRAGMA secure_delete=ON;'); // what is removed is overwritten, as in the chat store and the Agent wiki
-      this.#db.exec('BEGIN IMMEDIATE');
+      // A preview must neither upgrade an older profile nor ignore pending WAL pages.
+      const immutable = readOnly && !lstatSync(this.dbPath + '-wal', { throwIfNoEntry: false })?.size;
+      const file = immutable ? new URL(pathToFileURL(this.dbPath).href + '?immutable=1') : this.dbPath;
+      this.#db = new DatabaseSync(file, { readOnly });
+      this.#db.exec('PRAGMA foreign_keys=ON; PRAGMA busy_timeout=5000;');
+      this.#db.exec(readOnly ? 'PRAGMA query_only=ON; BEGIN' : 'PRAGMA secure_delete=ON; BEGIN IMMEDIATE');
       const version = this.#db.prepare('PRAGMA user_version').get().user_version;
       const application = this.#db.prepare('PRAGMA application_id').get().application_id;
       const objects = this.#db.prepare("SELECT name FROM sqlite_master WHERE name NOT LIKE 'sqlite_%'").all();
@@ -531,8 +896,16 @@ export class OntologyStore {
       this.#db.exec('COMMIT');
       const result = fastOpen === true ? this.quickIntegrity() : this.integrity(); // EGDESK_PERF_FAST_BRIDGE_BOOT (default off)
       if (!result.ok) fail('ONTOLOGY_STORE_CORRUPT', `Ontology store was not reset: ${result.issues.join('; ')}`, 500);
+      if (readOnly) return;
       if (this.dbPath !== ':memory:' && enableSqliteWalMode(this.#db) !== 'wal') fail('STORE_OPEN_FAILED', 'WAL could not be enabled', 500);
       this.#db.exec('PRAGMA synchronous=FULL;');
+      // Existing user_version=1 stores created before R1 receive ontology_code_links safely
+      // after passing integrity checks, while keeping PRAGMA user_version pinned at 1.
+      if (!this.#hasCodeLinksTable()) {
+        this.#db.exec('BEGIN IMMEDIATE');
+        this.#db.exec(CODE_LINKS_SCHEMA);
+        this.#db.exec('COMMIT');
+      }
     } catch (cause) {
       try { this.#db?.exec('ROLLBACK'); } catch { /* no transaction, preserve original error */ }
       try { this.#db?.close(); } catch { /* preserve original error */ }
@@ -557,14 +930,40 @@ export class OntologyStore {
   }
   #archiveRow() { return this.#db.prepare('SELECT * FROM ontology_imports WHERE id=1').get(); }
   #counts() { return Object.fromEntries(Object.entries(COLLECTIONS).map(([name, [table]]) => [name, this.#db.prepare(`SELECT COUNT(*) AS n FROM ${table}`).get().n])); }
+  #codeLinksTableEntry() { return this.#db.prepare("SELECT type FROM sqlite_master WHERE name='ontology_code_links'").get(); }
+  #hasCodeLinksTable() { return this.#codeLinksTableEntry()?.type === 'table'; }
+  #ensureCodeLinksTable() {
+    const entry = this.#codeLinksTableEntry();
+    if (entry && entry.type !== 'table') fail('ONTOLOGY_STORE_CORRUPT', 'ontology_code_links is not a regular table', 500);
+    if (!entry) this.#db.exec(CODE_LINKS_SCHEMA);
+  }
 
   readGraph() {
+    return this.#readGraph();
+  }
+
+  // Read the normalized columns in the same SQLite snapshot as the JSON.
+  // A changed SQL-only source or declarer cannot grant a product-map link.
+  readGraphForMap() {
+    const checked = { nodes: new Set(), edges: new Set() };
+    return { graph: this.#readGraph(checked), checked };
+  }
+
+  #readGraph(checked = null) {
     this.#open();
     return this.#read(() => { try {
       const row = this.#db.prepare('SELECT envelope_json FROM ontology_meta WHERE id=1').get();
       if (!row) return null;
       const graph = JSON.parse(row.envelope_json);
-      for (const [name, [table]] of Object.entries(COLLECTIONS)) graph[name] = this.#db.prepare(`SELECT payload_json FROM ${table} ORDER BY position`).all().map(item => JSON.parse(item.payload_json));
+      for (const [name, [table, columns]] of Object.entries(COLLECTIONS)) {
+        const fields = checked?.[name] ? Object.entries(columns) : [];
+        const select = [...fields.map(([column]) => column), 'payload_json'].join(',');
+        graph[name] = this.#db.prepare(`SELECT ${select} FROM ${table} ORDER BY position`).all().map(row => {
+          const item = JSON.parse(row.payload_json);
+          if (fields.length && fields.every(([column, key]) => row[column] === (item[key] ?? null))) checked[name].add(item.id);
+          return item;
+        });
+      }
       // The mark the readers go by; written back with the next change, so a chain found broken stays so when the log row that says it is gone.
       if (this.#watching()) graph.correctedValues = { on: true, ...untoldFacts(graph) }; else if (graph.correctedValues) graph.correctedValues.on = false;
       return graph;
@@ -639,7 +1038,10 @@ export class OntologyStore {
       const graph = this.readGraph();
       const sourceRows = this.#db.prepare('SELECT * FROM ontology_source_documents ORDER BY position').all();
       if (Boolean(archive) !== Boolean(graph)) issues.push('Import marker and current graph disagree');
-      if (!graph && (sourceRows.length || Object.values(this.#counts()).some(Boolean))) issues.push('Uninitialized store contains data; reseeding refused');
+      const codeLinksEntry = this.#codeLinksTableEntry();
+      if (codeLinksEntry && codeLinksEntry.type !== 'table') issues.push('ontology_code_links is not a regular table');
+      const codeLinkCount = codeLinksEntry?.type === 'table' ? this.#db.prepare('SELECT COUNT(*) AS n FROM ontology_code_links').get().n : 0;
+      if (!graph && (sourceRows.length || codeLinkCount || Object.values(this.#counts()).some(Boolean))) issues.push('Uninitialized store contains data; reseeding refused');
       if (graph) {
         validateOntologyGraph(graph);
         for (const [name, [table, columns]] of Object.entries(COLLECTIONS)) {
@@ -677,7 +1079,8 @@ export class OntologyStore {
         if (hasArchive !== hasMeta) issues.push('Import marker and current graph disagree');
         if (!hasMeta) {
           const sourceCount = this.#db.prepare('SELECT COUNT(*) AS n FROM ontology_source_documents').get().n;
-          if (sourceCount || Object.values(this.#counts()).some(Boolean)) issues.push('Uninitialized store contains data; reseeding refused');
+          const codeLinkCount = this.#hasCodeLinksTable() ? this.#db.prepare('SELECT COUNT(*) AS n FROM ontology_code_links').get().n : 0;
+          if (sourceCount || codeLinkCount || Object.values(this.#counts()).some(Boolean)) issues.push('Uninitialized store contains data; reseeding refused');
         }
       } catch (cause) { issues.push(cause.message); }
       return { ok: issues.length === 0, issues };
@@ -1401,6 +1804,14 @@ export class OntologyStore {
       if (mode === 'present' && previous) for (const edge of graph.referenceEdges) if (edge.declaredBy === previous.id && map.has(edge.sourceRef) && map.has(edge.targetRef)) addEdge(map.get(edge.sourceRef), edge.relation, map.get(edge.targetRef));
       for (const link of links) addEdge(link.fromKey === null ? rootRef : byKey.get(link.fromKey), link.relation, byKey.get(link.toKey));
       if (follows) addEdge(oldRoot.refId, 'continues_as', rootRef);
+      // What the new present carried over is the same part as before, so each says so; and what an open plan says about such a part goes on from here.
+      // A part left out keeps only its line from the old record, and nothing is said about a part added now.
+      const openPlans = mode === 'present' && previous ? graph.snapshots.filter(plan => plan.subjectId === subjectId && plan.timeSlice === 'future' && plan.status === 'planned' && plan.continuesFrom === previous.snapshotId) : [];
+      if (mode === 'present' && previous) {
+        for (const [from, to] of map) addEdge(from, 'continues_as', to);
+        const planned = new Set(openPlans.flatMap(plan => plan.occurrences.map(item => item.refId)));
+        for (const edge of graph.referenceEdges) if (planned.has(edge.targetRef) && map.has(edge.sourceRef)) addEdge(map.get(edge.sourceRef), edge.relation, edge.targetRef);
+      }
       const edgeRows = referenceEdges.map((edge, index) => ({ id: docId + ':reference:' + index + ':' + edge.sourceRef + ':' + edge.relation + ':' + edge.targetRef, ...edge, declaredBy: docId }));
       const docBody = retitle(body, '', label, true);
       // Main (real window 04:10): a subject that already had a snapshot of this slice (the old present now past keeps its file name) gets the snapshot id in the
@@ -1423,7 +1834,7 @@ export class OntologyStore {
         patches.push({ collection: 'nodes', key: previous.id, fields: { timeSlice: 'past', snapshotStatus: 'superseded', ...(pastLabel !== doc.label ? { label: pastLabel } : {}), ...(typeof doc.body === 'string' ? { body: retitle(doc.body, previous.label, pastLabel) } : {}) } });
         for (const occurrence of graph.occurrences) if (occurrence.snapshotId === previous.snapshotId) patches.push({ collection: 'occurrences', key: occurrence.refId, fields: { timeSlice: 'past', status: 'superseded' } });
         // Round l (L114): the subject's open plans continued from the old present, which is past now; they continue from the new present instead
-        for (const plan of graph.snapshots) if (plan.subjectId === subjectId && plan.timeSlice === 'future' && plan.status === 'planned' && plan.continuesFrom === previous.snapshotId) {
+        for (const plan of openPlans) {
           patches.push({ collection: 'snapshots', key: plan.snapshotId, fields: { continuesFrom: snapshotId } });
           patches.push({ collection: 'nodes', key: plan.id, fields: { continuesFrom: snapshotId } });
         }
@@ -1480,6 +1891,38 @@ export class OntologyStore {
       this.#writeChanges(graph, plan.changes, 'after', entry);
       return { changeId: entry.changeId, kind: 'seed_import', changed: plan.changes.length + plan.added.length + plan.removed.length, counts: plan.counts };
     }, { expectedGraphHash, deferForeignKeys: true, hashMismatchMessage: 'The ontology changed after the preview was made' });
+  }
+
+  // A present a machine measured (egdesk-ontology-dev-space.mjs, no app caller). plan(graph, before) runs inside the transaction, so of several processes that measured
+  // the same moment one writes and the others see it written. It answers null (nothing to write) or { graph, subjectId, snapshotId, provenance, fold }. fold: the changeId of
+  // the measurer's own last present, which this one takes the place of: it is taken back and its row leaves the log here, and plan is asked again with the graph from before.
+  // The log keeps the last keepRows rows of the same provenance.by, so measuring never pushes out what a person can take back.
+  applyMeasuredPresent({ by, plan, keepRows = 5 } = {}) {
+    this.#open();
+    textId(by, 'by');
+    return this.#withVerifiedGraphTx((stored, { rollback }) => {
+      let graph = stored, next = plan(graph, null), folded = null;
+      if (next?.fold) {
+        try { this.revertChange(next.fold, { provenance: { by } }); folded = next.fold; } catch (cause) { if (cause?.code !== 'ONTOLOGY_CHANGED_SINCE') throw cause; } // something was built on it since: it stays, and this one follows it
+        graph = this.readGraph();
+        next = plan(graph, stored);
+      }
+      if (!next && !folded) { rollback(); return { changed: 0 }; }
+      const mine = graph.membrainLog?.filter(row => row?.provenance?.by === by && row.changeId !== folded) ?? [];
+      const dropped = new Set([folded, ...mine.slice(0, Math.max(0, mine.length + (next ? 1 : 0) - keepRows)).map(row => row.changeId)]);
+      if (graph.membrainLog) graph.membrainLog = graph.membrainLog.filter(row => !dropped.has(row?.changeId));
+      if (!next) { this.#writeChanges(graph, [], 'before', {}); return { changed: 1, folded }; }
+      const { changes, added, removed, unsupported, dangers } = planSeedImport(graph, next.graph);
+      if (unsupported.length || dangers.length) fail('ONTOLOGY_CHANGE_REFUSED', `The measured present was not written: ${[...unsupported, ...dangers].slice(0, 3).join('; ')}`, 409);
+      const entry = {
+        changeId: `chg-${sha256(`${by}\0${next.snapshotId}\0${Date.now()}\0${Math.random()}`).slice(0, 16)}`,
+        at: new Date().toISOString(), kind: 'create_present', subjectId: next.subjectId, snapshotId: next.snapshotId,
+        provenance: { ...JSON.parse(jsonText(next.provenance)), auto: true, confirmedByPerson: false, by },
+        changes, added, ...(removed.length ? { removed } : {}),
+      };
+      this.#writeChanges(graph, changes, 'after', entry);
+      return { changeId: entry.changeId, changed: changes.length + added.length + removed.length, folded };
+    }, { deferForeignKeys: true });
   }
 
   // Round y (O-14, P1-04): removes a remembered fact node (and its edges, plus an orphan concept created solely with that fact) in one transaction
@@ -2658,7 +3101,8 @@ export class OntologyStore {
   revertChange(changeId, { provenance } = {}) {
     this.#open();
     textId(changeId, 'changeId');
-    this.#db.exec('BEGIN IMMEDIATE');
+    const nested = this.#db.isTransaction; // applyMeasuredPresent takes its own change back and writes the next one as one
+    this.#db.exec(nested ? 'SAVEPOINT revert_change' : 'BEGIN IMMEDIATE');
     try {
       const graph = this.readGraph();
       const entry = graph?.membrainLog?.find(item => item.changeId === changeId);
@@ -2815,10 +3259,10 @@ export class OntologyStore {
       }
       const revertChanges = danglingChanges.length ? [...mappedChanges, ...danglingChanges] : mappedChanges;
       this.#writeChanges(graph, revertChanges, 'before', { ...entry, added: undoAdded }, extraRemove);
-      this.#db.exec('COMMIT');
+      this.#db.exec(nested ? 'RELEASE revert_change' : 'COMMIT');
       return { changeId, reverted: true, changed: revertChanges.length + undoAdded.length + (entry.removed?.length ?? 0) + extraRemove.length };
     } catch (cause) {
-      try { this.#db.exec('ROLLBACK'); } catch { /* preserve original error */ }
+      try { this.#db.exec(nested ? 'ROLLBACK TO revert_change; RELEASE revert_change' : 'ROLLBACK'); } catch { /* preserve original error */ }
       throw cause;
     }
   }
@@ -2871,13 +3315,20 @@ export class OntologyStore {
         || (s?.timeSlice === 'present' && s.status === 'observed');
       const restored = new Set(changes.filter(c => c.collection === 'snapshots' && uniqueSlice(c.before)).map(c => c.key));
       if (restored.size) {
-        const key = s => s.timeSlice + ':' + s.subjectId;
-        const affected = new Set(graph.nodes.filter(n => (n.capability || n.capabilitySubject) && restored.has(n.snapshotId)).map(key));
+        const docs = new Map(graph.nodes.map(n => [n.id, n]));
+        const affected = new Set();
+        for (const snap of graph.snapshots) {
+          if (!restored.has(snap.snapshotId)) continue;
+          const doc = docs.get(snap.id);
+          if (doc?.capability || doc?.capabilitySubject) affected.add(capabilitySnapshotKey(snap, doc));
+        }
         const open = new Set();
         for (const snap of graph.snapshots) {
-          if (!uniqueSlice(snap) || !affected.has(key(snap))) continue;
-          if (open.has(key(snap))) fail('ONTOLOGY_CHANGED_SINCE', 'A newer capability snapshot is still active', 409);
-          open.add(key(snap));
+          if (!uniqueSlice(snap)) continue;
+          const key = capabilitySnapshotKey(snap, docs.get(snap.id));
+          if (!affected.has(key)) continue;
+          if (open.has(key)) fail('ONTOLOGY_CHANGED_SINCE', 'A newer capability snapshot is still active', 409);
+          open.add(key);
         }
       }
     }
@@ -3346,6 +3797,358 @@ export class OntologyStore {
     }
   }
   // EGDESK_PERF_BOARD_SCALE-END
+  // ---- R1: Ontology-to-code links (AGENT_LLM_WIKI_DESIGN §14.1-14.6; PRAGMA user_version stays 1) ----
+  upsertCodeLink(input, options = {}) {
+    this.#open();
+    if (!plain(input)) fail('INVALID_CODE_LINK', 'Code link input must be an object', 400);
+    if (!plain(options)) fail('INVALID_CODE_LINK', 'Code link options must be an object', 400);
+    const explicitId = validateCodeLinkIdValue(input.id, { required: false });
+    const conceptId = validateCodeLinkConceptId(input.conceptId, { required: true });
+    const repoId = validateCodeLinkRepoIdValue(input.repoId, { required: true });
+    const rawNodeId = input.nodeId !== undefined ? input.nodeId : input.anchor;
+    let symbolName = validateCodeLinkSymbolNameValue(input.symbolName);
+    let filePath = validateCodeLinkFilePathValue(input.filePath, { required: rawNodeId === undefined || rawNodeId === null });
+    let nodeId;
+    if (rawNodeId !== undefined && rawNodeId !== null) {
+      const parsed = validateCodeLinkNodeIdValue(rawNodeId);
+      nodeId = parsed.nodeId;
+      if (filePath === null) filePath = validateCodeLinkFilePathValue(parsed.base, { required: true });
+      else if (parsed.base.includes('/') && !parsed.base.includes(':') && parsed.base !== filePath) {
+        fail('INVALID_CODE_LINK_PATH', 'nodeId path does not match filePath', 400);
+      }
+      if (symbolName === null && parsed.frag !== null) symbolName = parsed.frag;
+      else if (symbolName !== null && parsed.frag !== null && parsed.frag !== symbolName) {
+        fail('INVALID_CODE_LINK', 'nodeId symbol fragment does not match symbolName', 400);
+      }
+    } else {
+      nodeId = symbolName ? `${filePath}#${symbolName}` : filePath;
+      validateCodeLinkNodeIdValue(nodeId);
+    }
+    assertNoSymlinkEscape(options.repoRoot, filePath);
+    const rawFingerprint = input.fingerprint !== undefined ? input.fingerprint : input.anchorFingerprint;
+    const fingerprint = validateCodeLinkFingerprintValue(rawFingerprint, { allowNull: true });
+    const relation = input.relation === undefined || input.relation === null ? 'implemented_in' : input.relation;
+    if (typeof relation !== 'string' || !CODE_LINK_RELATION_SET.has(relation)) {
+      fail('INVALID_CODE_LINK', 'Unsupported code link relation', 400);
+    }
+    const note = validateCodeLinkTextValue(input.note, 'note', 4000);
+    const rawSource = input.source === undefined || input.source === null ? 'manual' : input.source;
+    if (typeof rawSource !== 'string') fail('INVALID_CODE_LINK', 'source must be a string', 400);
+    assertNoCodeLinkSecret(rawSource);
+    if (!CODE_LINK_SOURCE_RE.test(rawSource)) fail('INVALID_CODE_LINK', 'Invalid source', 400);
+    const source = rawSource;
+    const status = input.status === undefined || input.status === null ? 'active' : input.status;
+    if (typeof status !== 'string' || !CODE_LINK_STATUS_SET.has(status)) {
+      fail('INVALID_CODE_LINK', 'status must be active or stale', 400);
+    }
+    const confirmation = input.confirmation === undefined || input.confirmation === null ? 'proposed' : input.confirmation;
+    if (typeof confirmation !== 'string' || !CODE_LINK_CONFIRMATION_SET.has(confirmation)) {
+      fail('INVALID_CODE_LINK', 'confirmation must be proposed or confirmed', 400);
+    }
+    const basis = validateCodeLinkTextValue(input.basis, 'basis', 1000);
+    if (confirmation === 'confirmed' && !basis) {
+      fail('CODE_LINK_BASIS_REQUIRED', 'Confirmed code links require a non-empty basis', 400);
+    }
+    const rawCommit = input.commitSha !== undefined ? input.commitSha : input.commit;
+    let commitSha = null;
+    if (rawCommit !== undefined && rawCommit !== null && rawCommit !== '') {
+      if (typeof rawCommit !== 'string') fail('INVALID_CODE_LINK', 'commitSha must be a string or null', 400);
+      assertNoCodeLinkSecret(rawCommit);
+      if (!CODE_LINK_COMMIT_RE.test(rawCommit)) fail('INVALID_CODE_LINK', 'commitSha must be a git hex digest', 400);
+      commitSha = rawCommit.toLowerCase();
+    }
+    const declaredBy = validateCodeLinkTextValue(input.declaredBy, 'declaredBy', 128);
+    if (declaredBy !== null && CODE_LINK_CTRL_RE.test(declaredBy)) fail('INVALID_CODE_LINK', 'Invalid declaredBy', 400);
+    const nowIso = validateCodeLinkTimestamp(options.now, new Date().toISOString());
+    const staleReason = status === 'stale' ? (validateCodeLinkTextValue(input.staleReason, 'staleReason', 160) ?? 'marked_stale') : null;
+    const staleAt = status === 'stale' ? nowIso : null;
+
+    this.#db.exec('BEGIN IMMEDIATE');
+    try {
+      const graph = this.readGraph();
+      if (!graph || !this.#archiveRow()) fail('ONTOLOGY_NOT_INITIALIZED', 'Ontology has no canonical database yet', 409);
+      this.#ensureCodeLinksTable();
+      const conceptRow = this.#db.prepare('SELECT id, payload_json FROM ontology_concepts WHERE id=?').get(conceptId);
+      if (!conceptRow) fail('ONTOLOGY_CONCEPT_NOT_FOUND', 'Ontology concept not found', 404);
+      const conceptNode = JSON.parse(conceptRow.payload_json);
+      const blockedIds = collectStoreBlockedIds(graph);
+      if (isProhibitedStoreNode(conceptNode) || blockedIds.has(conceptId)) {
+        fail('MEMORY_PROHIBITED', 'prohibited', 409);
+      }
+      checkCodeLinkProhibitions(graph, conceptId, [note, basis, symbolName, filePath, nodeId, declaredBy]);
+
+      const existing = this.#db.prepare(
+        'SELECT * FROM ontology_code_links WHERE concept_id=? AND repo_id=? AND node_id=?'
+      ).get(conceptId, repoId, nodeId);
+
+      if (existing) {
+        if (explicitId !== null && explicitId !== existing.id) {
+          fail('CODE_LINK_CONFLICT', 'Code link id does not match existing link for this concept, repo, and node', 409);
+        }
+        // Automated proposals only fill gaps. A concurrent confirmation or a
+        // previously recorded fingerprint wins even if the preview was empty.
+        if (options.createOnly === true) {
+          this.#db.exec('COMMIT');
+          return { link: rowToCodeLink(existing), created: false, updated: false };
+        }
+        const nextStaleAt = status === 'stale' ? (existing.stale_at ?? staleAt) : null;
+        this.#db.prepare(`
+          UPDATE ontology_code_links
+          SET file_path=?, symbol_name=?, fingerprint=?, relation=?, note=?, source=?, status=?,
+              confirmation=?, basis=?, commit_sha=?, declared_by=?, stale_reason=?, stale_at=?, updated_at=?
+          WHERE id=?
+        `).run(
+          filePath, symbolName, fingerprint, relation, note, source, status,
+          confirmation, basis, commitSha, declaredBy, staleReason, nextStaleAt, nowIso,
+          existing.id,
+        );
+        const updatedRow = this.#db.prepare('SELECT * FROM ontology_code_links WHERE id=?').get(existing.id);
+        this.#db.exec('COMMIT');
+        return { link: rowToCodeLink(updatedRow), created: false, updated: true };
+      }
+
+      const id = explicitId ?? deterministicCodeLinkId(conceptId, repoId, nodeId);
+      if (this.#db.prepare('SELECT 1 FROM ontology_code_links WHERE id=?').get(id)) {
+        fail('CODE_LINK_CONFLICT', 'Code link id already exists', 409);
+      }
+      this.#db.prepare(`
+        INSERT INTO ontology_code_links (
+          id, concept_id, repo_id, node_id, file_path, symbol_name, fingerprint, relation,
+          note, source, status, confirmation, basis, commit_sha, declared_by,
+          stale_reason, stale_at, created_at, updated_at
+        ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+      `).run(
+        id, conceptId, repoId, nodeId, filePath, symbolName, fingerprint, relation,
+        note, source, status, confirmation, basis, commitSha, declaredBy,
+        staleReason, staleAt, nowIso, nowIso,
+      );
+      const insertedRow = this.#db.prepare('SELECT * FROM ontology_code_links WHERE id=?').get(id);
+      this.#db.exec('COMMIT');
+      return { link: rowToCodeLink(insertedRow), created: true, updated: false };
+    } catch (cause) {
+      try { this.#db.exec('ROLLBACK'); } catch { /* preserve original error */ }
+      throw cause;
+    }
+  }
+
+  addCodeLink(input, options = {}) {
+    return this.upsertCodeLink(input, options);
+  }
+
+  getCodeLink(id) {
+    this.#open();
+    const validId = validateCodeLinkIdValue(id, { required: true });
+    return this.#read(() => {
+      if (!this.#hasCodeLinksTable()) return null;
+      const row = this.#db.prepare('SELECT * FROM ontology_code_links WHERE id=?').get(validId);
+      return row ? rowToCodeLink(row) : null;
+    });
+  }
+
+  // Read one consistent snapshot, using the repository/file index. Do not
+  // materialize the graph or transfer free-form link notes and evidence.
+  turnCodeConcepts({ repoRoot, repoId, filePaths }) {
+    this.#open();
+    if (typeof repoRoot !== 'string' || !path.isAbsolute(repoRoot) ||
+        typeof repoId !== 'string' || !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(repoId) ||
+        !Array.isArray(filePaths) || !filePaths.length || filePaths.length > 8) return [];
+    const workspace = sha256(repoRoot);
+    const files = filePaths.map(file => validateCodeLinkFilePathValue(file, { required: true }));
+    return this.#read(() => {
+      if (!this.#hasCodeLinksTable()) return [];
+      const rows = this.#db.prepare(`SELECT l.concept_id,l.relation,l.file_path,l.node_id,l.fingerprint,l.confirmation,c.type,c.source_path,c.payload_json
+        FROM ontology_code_links l JOIN ontology_concepts c ON c.id=l.concept_id
+        WHERE l.repo_id=? AND l.status='active' AND l.file_path IN (${files.map(() => '?').join(',')})
+        ORDER BY l.confirmation, l.file_path, l.concept_id, l.id LIMIT 24`).all(repoId, ...files);
+      if (!rows.length) return [];
+      const envelope = JSON.parse(this.#db.prepare('SELECT envelope_json FROM ontology_meta WHERE id=1').get().envelope_json);
+      if (envelope.wikiWorkspaces != null && (!Array.isArray(envelope.wikiWorkspaces) || !envelope.wikiWorkspaces.includes(workspace))) return [];
+      const ids = item => [item?.id, item?.factId, item?.nodeId, item?.conceptId, item?.subjectId, item?.targetId];
+      const blocked = collectStoreBlockedIds(envelope, ids);
+      for (const log of envelope.membrainLog ?? []) {
+        if (!isProhibitedStoreNode(log)) continue;
+        for (const id of ids(log)) blocked.add(id);
+        for (const item of [...(log.added ?? []), ...(log.removed ?? []), ...(log.changes ?? [])]) {
+          blocked.add(item.key);
+          for (const obj of [item.record, item.before, item.after]) for (const id of ids(obj)) blocked.add(id);
+        }
+      }
+      const seen = new Set(), result = [];
+      for (const row of rows) {
+        if (seen.has(row.concept_id) || !CODE_LINK_RELATION_SET.has(row.relation) ||
+            !CODE_LINK_CONFIRMATION_SET.has(row.confirmation) || !publicCodeDocument(row, workspace, blocked)) continue;
+        seen.add(row.concept_id);
+        result.push({ conceptId: row.concept_id, filePath: row.file_path, relation: row.relation, confirmation: row.confirmation,
+          nodeId: row.node_id, fingerprint: row.fingerprint });
+        if (result.length === 3) break;
+      }
+      return result;
+    });
+  }
+
+  listCodeLinks({ conceptId, repoId, filePath, includeStale = false } = {}) {
+    this.#open();
+    if (typeof includeStale !== 'boolean') fail('INVALID_CODE_LINK_QUERY', 'includeStale must be a boolean', 400);
+    const validConceptId = validateCodeLinkConceptId(conceptId, { required: false });
+    const validRepoId = validateCodeLinkRepoIdValue(repoId, { required: false });
+    const validFilePath = validateCodeLinkFilePathValue(filePath, { required: false });
+    return this.#read(() => {
+      if (!this.#hasCodeLinksTable()) return [];
+      const clauses = [];
+      const params = [];
+      if (validConceptId !== null) { clauses.push('concept_id=?'); params.push(validConceptId); }
+      if (validRepoId !== null) { clauses.push('repo_id=?'); params.push(validRepoId); }
+      if (validFilePath !== null) { clauses.push('file_path=?'); params.push(validFilePath); }
+      if (!includeStale) clauses.push("status='active'");
+      const where = clauses.length ? `WHERE ${clauses.join(' AND ')}` : '';
+      const rows = this.#db.prepare(
+        `SELECT * FROM ontology_code_links ${where} ORDER BY concept_id COLLATE BINARY ASC, repo_id COLLATE BINARY ASC, node_id COLLATE BINARY ASC, id COLLATE BINARY ASC`
+      ).all(...params);
+      return rows.map(rowToCodeLink);
+    });
+  }
+
+  deleteCodeLink(id) {
+    this.#open();
+    const validId = validateCodeLinkIdValue(id, { required: true });
+    this.#db.exec('BEGIN IMMEDIATE');
+    try {
+      if (!this.#hasCodeLinksTable()) {
+        this.#db.exec('ROLLBACK');
+        return { deleted: false, id: validId };
+      }
+      const existing = this.#db.prepare('SELECT * FROM ontology_code_links WHERE id=?').get(validId);
+      if (!existing) {
+        this.#db.exec('ROLLBACK');
+        return { deleted: false, id: validId };
+      }
+      this.#db.prepare('DELETE FROM ontology_code_links WHERE id=?').run(validId);
+      this.#db.exec('COMMIT');
+      return { deleted: true, id: validId, link: rowToCodeLink(existing) };
+    } catch (cause) {
+      try { this.#db.exec('ROLLBACK'); } catch { /* preserve original error */ }
+      throw cause;
+    }
+  }
+
+  markCodeLinksStale({ repoId, filePath, nodeIds, fingerprints, reason } = {}, options = {}) {
+    this.#open();
+    if (!plain(options)) fail('INVALID_CODE_LINK', 'Code link options must be an object', 400);
+    const validRepoId = validateCodeLinkRepoIdValue(repoId, { required: true });
+    const validFilePath = validateCodeLinkFilePathValue(filePath, { required: false });
+    const customReason = validateCodeLinkTextValue(reason, 'reason', 160);
+    let validNodeIdSet = null;
+    if (nodeIds !== undefined && nodeIds !== null) {
+      if (!Array.isArray(nodeIds) || nodeIds.length > 1000) {
+        fail('INVALID_CODE_LINK', 'nodeIds must be an array of at most 1000 node ids', 400);
+      }
+      validNodeIdSet = new Set();
+      for (const item of nodeIds) validNodeIdSet.add(validateCodeLinkNodeIdValue(item).nodeId);
+    }
+    let fpMap = null;
+    if (fingerprints !== undefined && fingerprints !== null) {
+      if (!plain(fingerprints)) fail('INVALID_CODE_LINK', 'fingerprints must be a plain object', 400);
+      const entries = Object.entries(fingerprints);
+      if (entries.length > 1000) fail('INVALID_CODE_LINK', 'fingerprints may contain at most 1000 entries', 400);
+      fpMap = new Map();
+      for (const [rawKey, rawVal] of entries) {
+        const key = validateCodeLinkNodeIdValue(rawKey).nodeId;
+        const val = rawVal === null ? null : validateCodeLinkFingerprintValue(rawVal, { allowNull: false });
+        fpMap.set(key, val);
+      }
+    }
+    const hasSelector = validFilePath !== null || (validNodeIdSet !== null && validNodeIdSet.size > 0) || (fpMap !== null && fpMap.size > 0);
+    if (!hasSelector) {
+      fail('INVALID_CODE_LINK', 'At least one of filePath, nodeIds, or fingerprints is required', 400);
+    }
+    const nowIso = validateCodeLinkTimestamp(options.now, new Date().toISOString());
+
+    this.#db.exec('BEGIN IMMEDIATE');
+    try {
+      if (!this.#hasCodeLinksTable()) {
+        this.#db.exec('ROLLBACK');
+        return { repoId: validRepoId, evaluatedCount: 0, markedStaleCount: 0, recoveredCount: 0, staleIds: [], recoveredIds: [], links: [] };
+      }
+      const clauses = ['repo_id=?'];
+      const params = [validRepoId];
+      if (validFilePath !== null) { clauses.push('file_path=?'); params.push(validFilePath); }
+      const candidates = this.#db.prepare(
+        `SELECT * FROM ontology_code_links WHERE ${clauses.join(' AND ')} ORDER BY concept_id COLLATE BINARY ASC, repo_id COLLATE BINARY ASC, node_id COLLATE BINARY ASC, id COLLATE BINARY ASC`
+      ).all(...params);
+
+      const staleIds = [];
+      const recoveredIds = [];
+      const evaluatedIds = [];
+      const markStaleStmt = this.#db.prepare("UPDATE ontology_code_links SET status='stale', stale_reason=?, stale_at=?, updated_at=? WHERE id=?");
+      const recoverStmt = this.#db.prepare("UPDATE ontology_code_links SET status='active', stale_reason=NULL, stale_at=NULL, updated_at=? WHERE id=?");
+
+      for (const row of candidates) {
+        if (validNodeIdSet !== null && !validNodeIdSet.has(row.node_id)) continue;
+
+        if (fpMap === null) {
+          evaluatedIds.push(row.id);
+          if (row.status !== 'stale') {
+            markStaleStmt.run(customReason ?? 'file_changed', nowIso, nowIso, row.id);
+            staleIds.push(row.id);
+          }
+          continue;
+        }
+
+        const hasDirect = fpMap.has(row.node_id);
+        const hasFile = row.symbol_name === null && fpMap.has(row.file_path);
+        const hasDeletedFile = row.symbol_name !== null && fpMap.has(row.file_path) && fpMap.get(row.file_path) === null;
+        if (!hasDirect && !hasFile && !hasDeletedFile) {
+          if (validNodeIdSet !== null) {
+            evaluatedIds.push(row.id);
+            if (row.status !== 'stale') {
+              markStaleStmt.run(customReason ?? 'node_missing', nowIso, nowIso, row.id);
+              staleIds.push(row.id);
+            }
+          }
+          continue;
+        }
+
+        evaluatedIds.push(row.id);
+        const currentFp = hasDirect ? fpMap.get(row.node_id) : (hasFile ? fpMap.get(row.file_path) : null);
+        if (currentFp === null || row.fingerprint === null || row.fingerprint !== currentFp) {
+          if (row.status !== 'stale') {
+            const staleWhy = customReason ?? (currentFp === null ? 'node_missing' : 'fingerprint_changed');
+            markStaleStmt.run(staleWhy, nowIso, nowIso, row.id);
+            staleIds.push(row.id);
+          }
+        } else if (row.status === 'stale' && (customReason !== 'codemap_reconcile' ||
+          ['codemap_reconcile', 'fingerprint_changed', 'node_missing', 'file_changed'].includes(row.stale_reason))) {
+          recoverStmt.run(nowIso, row.id);
+          recoveredIds.push(row.id);
+        }
+      }
+
+      const selectById = this.#db.prepare('SELECT * FROM ontology_code_links WHERE id=?');
+      const links = evaluatedIds.map(id => rowToCodeLink(selectById.get(id)));
+      this.#db.exec('COMMIT');
+      return {
+        repoId: validRepoId,
+        evaluatedCount: evaluatedIds.length,
+        markedStaleCount: staleIds.length,
+        recoveredCount: recoveredIds.length,
+        staleIds,
+        recoveredIds,
+        links,
+      };
+    } catch (cause) {
+      try { this.#db.exec('ROLLBACK'); } catch { /* preserve original error */ }
+      throw cause;
+    }
+  }
+
+  exportCodeLinksJsonl({ repoId, conceptId, includeStale = true } = {}) {
+    this.#open();
+    if (typeof includeStale !== 'boolean') fail('INVALID_CODE_LINK_QUERY', 'includeStale must be a boolean', 400);
+    const links = this.listCodeLinks({ repoId, conceptId, includeStale });
+    if (!links.length) return '';
+    return `${links.map(canonicalCodeLinkJsonLine).join('\n')}\n`;
+  }
+
   close() { if (!this.#closed) { this.#db.close(); this.#closed = true; } }
 }
 

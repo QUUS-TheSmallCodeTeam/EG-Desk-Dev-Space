@@ -2,6 +2,7 @@
 // - readBridge: 준비 상태와 카드 수만 읽는다. 카드 제목, 주소, 메모, 대화, Agent의 개인 기억은 묻지도 옮기지도 않는다.
 // - askDecision: 결정 모델에 물을 자료를 앱에 맡기고 확률만 받는다. 열쇠는 앱에만 있고 여기에는 오지 않는다.
 import http from 'node:http'
+import { decisionWire } from './decision-privacy.mjs'
 
 const TIMEOUT_MS = 1500
 const MAX_BYTES = 4 * 1024 * 1024
@@ -65,9 +66,21 @@ const refused = (code, dispatched = true, extra = {}) => ({ ok: false, code, dis
 const CODE = /^[a-z_]{1,40}$/
 const isProbability = value => typeof value === 'number' && value >= 0 && value <= 1
 const isTable = value => value !== null && typeof value === 'object' && !Array.isArray(value) && Object.values(value).every(isProbability)
+const isPlace = item => Number.isInteger(item?.sentence) && item.sentence >= 1 && item.sentence <= 200 && isProbability(item.probability)
+const isReview = ({ allowedStop, left, unchecked, findings } = {}) => isProbability(allowedStop) && (left === undefined || isProbability(left)) &&
+  (unchecked === undefined || isPlace(unchecked)) &&
+  Array.isArray(findings) && findings.length <= 18 &&
+  findings.every(item => item && ['rule', 'deferred', 'handoff', 'repeated_question', 'draft', 'delayed', 'unexplained_name'].includes(item.kind) &&
+    isPlace(item) &&
+    (item.kind !== 'rule' || (Number.isInteger(item.rule) && item.rule >= 0 && item.rule < 10)))
+const isIndex = (value, most) => Number.isInteger(value) && value >= 0 && value < most
+const isAsked = cards => Array.isArray(cards) && cards.length > 0 && cards.length <= 4 && cards.every(card => isProbability(card?.permission) &&
+  (card.said === undefined || (isIndex(card.said, 32) && isProbability(card.probability) && isProbability(card.settled))) &&
+  (card.waiting === undefined || (isIndex(card.waiting, 6) && isProbability(card.same))))
 const isAnswer = value => Number.isSafeInteger(value.usage?.inputTokens) && typeof value.model === 'string' && (value.stage === 'turn'
   ? isProbability(value.turn?.fix) && isProbability(value.turn.miss1) && ['miss2', 'miss3', 'blame'].every(key => value.turn[key] === null || isProbability(value.turn[key])) && ['kind', 'strength'].every(key => value.turn[key] === null || isTable(value.turn[key]))
-  : Array.isArray(value.picks) && value.picks.length > 0 && value.picks.every(pick => isProbability(pick?.none) && isTable(pick.pages)))
+  : value.stage === 'review' ? isReview(value.review ?? undefined) : value.stage === 'asked' ? isAsked(value.cards)
+    : Array.isArray(value.picks) && value.picks.length > 0 && value.picks.every(pick => isProbability(pick?.none) && isTable(pick.pages)))
 
 /**
  * 앱의 중계에 물음 하나를 보낸다. 던지지 않고 늘 { ok: true, ... } 또는 { ok: false, code, dispatched }를 준다.
@@ -76,7 +89,9 @@ const isAnswer = value => Number.isSafeInteger(value.usage?.inputTokens) && type
 export function askDecision(env, body, { timeoutMs, signal }) {
   const origin = bridgeOrigin(env)
   if (!origin) return Promise.resolve(refused('not_loopback', false))
-  const wire = Buffer.from(JSON.stringify(body))
+  const wire = decisionWire(body)
+  if (!wire) return Promise.resolve(refused('secret_blocked', false))
+  if (wire.length > 1024 * 1024) return Promise.resolve(refused('input_too_large', false))
   return new Promise(resolve => {
     const timer = setTimeout(() => done(refused('timeout')), timeoutMs + 250)
     const stop = () => done(refused('aborted'))

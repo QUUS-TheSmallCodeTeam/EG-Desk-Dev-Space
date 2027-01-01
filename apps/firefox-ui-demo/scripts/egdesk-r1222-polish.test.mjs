@@ -240,6 +240,24 @@ test('choosing a file in the tree moves no line: the edge of the chosen line tak
   assert.ok(block.includes('.egd-file-card .egdesk-file-tree-item[aria-selected="true"] { margin: -1px; }'));
 });
 
+test('the name of a line takes the place of its cross only on a screen where the cross is out of sight', () => {
+  const css = readFileSync(new URL('../overlay/CSS/eg-desk-surface.uc.css', import.meta.url), 'utf8');
+  const overTheCross = text => text.split('\n').filter(line => line.includes('[data-connector-cut]') && line.includes('/ -1;'));
+  const outOfSight = [...css.matchAll(/@media not \(\(prefers-contrast: more\) or \(forced-colors: active\) or \(hover: none\)\) \{\n((?:  .*\n)*)\}/g)].flatMap(([, rules]) => overTheCross(rules));
+  assert.equal(outOfSight.length, 2);
+  assert.deepEqual(outOfSight, overTheCross(css), 'anywhere else the two would lie in two rows');
+});
+
+test('the tag of a line keeps its round edge: the keyboard ring on its name is round, and in forced colors the cross lays no paper over it', () => {
+  const css = readFileSync(new URL('../overlay/CSS/eg-desk-surface.uc.css', import.meta.url), 'utf8');
+  assert.match(css, /\.egd-desk-connector-label-btn \{\n  grid-column: 2;[^}]*\n  border-radius: var\(--egdv-radius-pill\);/);
+  const plain = '.egd-desk-connector-pill .egd-conn-remove-btn { forced-color-adjust: none; color: ButtonText; background-color: transparent; }';
+  const forced = [...css.matchAll(/@media \(forced-colors: active\) \{\n((?:  .*\n)*)\}/g)].find(([, rules]) => rules.includes(plain));
+  assert.ok(forced, 'the cross brings its own system ink, so nothing is laid behind it');
+  assert.ok(forced[1].includes('.egd-conn-remove-btn:hover { color: var(--egd-on-primary); background-color: var(--egd-primary); }'), 'and still answers the pointer');
+  assert.ok(forced.index > css.lastIndexOf('\n:root.egd-design-virtual .egd-conn-remove-btn:hover {'), 'the colors of the ordinary screen come before it');
+});
+
 test('the plain buttons of Settings answer the pointer: the paper the look gives them does not outrank it', () => {
   const css = readFileSync(new URL('../overlay/CSS/eg-desk-surface.uc.css', import.meta.url), 'utf8');
   const block = css.slice(css.lastIndexOf('EGD-DESIGN-V9-R1222-POLISH-BEGIN'));
@@ -253,4 +271,20 @@ test('the approval buttons in a brief answer the pointer like the ones on the ap
     const value = block.match(new RegExp(`\\.egd-widget-approval-${name}:${state}:not\\(:disabled\\) \\{ background: ([^;]+);`))[1];
     assert.ok(block.includes(`.egd-vbrief-approval-${name}-btn:${state}:not(:disabled) { background: ${value}; }`), `${name} ${state}`);
   }
+});
+
+test('the new Board shows its initial scope and count before the checklist', () => {
+  const chooser = surface.match(/  function showBoardScopeChooser\(\) \{[^]*?\n  \}\n/)?.[0];
+  assert.match(chooser, /책상에서 선택한 카드가 처음에 체크됩니다/);
+  assert.match(chooser, /담을 카드를 체크하세요/);
+  assert.match(chooser, /count, all,/);
+});
+
+test('connector remove button hover uses danger-ink token for dark mode contrast', () => {
+  const css = readFileSync(new URL('../overlay/CSS/eg-desk-surface.uc.css', import.meta.url), 'utf8');
+  const match = css.match(/:root\.egd-design-virtual \.egd-conn-remove-btn:hover \{([^}]*)\}/);
+  assert.ok(match, 'virtual connector remove button hover rule exists');
+  assert.match(match[1], /\bcolor:\s*var\(--egd-danger-ink\);/, 'hover ink uses dark-aware --egd-danger-ink');
+  assert.doesNotMatch(match[1], /\bcolor:\s*var\(--egd-danger\);/, 'hover ink avoids raw --egd-danger');
+  assert.match(match[1], /\bbackground:\s*var\(--egd-danger-bg\);/, 'hover background keeps --egd-danger-bg');
 });

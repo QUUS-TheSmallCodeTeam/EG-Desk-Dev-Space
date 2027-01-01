@@ -24,6 +24,10 @@ git clone --depth 1 https://github.com/google-gemini/gemini-cli.git gemini-cli
 # Clone T3 Code
 git clone --depth 1 https://github.com/pingdotgg/t3code.git t3code
 
+# Anthill (project820) for reference only. See LICENSE.md for PolyForm Strict 1.0.0.
+mkdir -p agent-orchestration
+git clone --depth 1 https://github.com/project820/anthill.git agent-orchestration/anthill
+
 # Clone Deta Surf
 git clone --depth 1 https://github.com/deta/surf.git surf
 
@@ -60,6 +64,8 @@ references/
 ├── gemini-cli/              # Google Gemini CLI ❌ (clone separately)
 │   └── gemini-cli/
 ├── t3code/                  # T3 Code (shallow clone)
+├── agent-orchestration/
+│   └── anthill/             # project820/anthill (Korean guide in docs/i18n/ko.md)
 ├── surf/                    # Deta Surf browser ❌ (clone separately)
 │   └── surf/
 └── infinite-canvas/         # Infinite Canvas library ❌ (clone separately)

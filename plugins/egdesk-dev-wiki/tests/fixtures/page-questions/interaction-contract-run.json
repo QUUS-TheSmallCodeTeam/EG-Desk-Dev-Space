@@ -1,0 +1,54 @@
+[
+  {
+    "query": "검토는 끝났고 제출만 승인을 기다리면 전체 Run을 partial 상태로 두면 돼?",
+    "page": "protocol/task-dependency-await"
+  },
+  {
+    "query": "자료 버전이 바뀌었다고 돌고 있던 일 전체를 중단하고 새 Run을 열어야 해?",
+    "page": "protocol/run-resume-retry-fork"
+  },
+  {
+    "query": "전송하면서 연결이 끊겼는데 앱 재접속 후 같은 제출을 다시 누르면 되나?",
+    "page": "protocol/runtime-unknown-recovery"
+  },
+  {
+    "query": "기본 Codex를 시작하려면 이름 있는 Agent를 먼저 자동 생성해도 돼?",
+    "page": "protocol/run-effective-binding"
+  },
+  {
+    "query": "로그인 창이 닫혔는데 이 대화에 제대로 고른 구독이 붙었는지 확인됐어?",
+    "page": "protocol/engine-login-verification"
+  },
+  {
+    "query": "30분 넘었다는 watchdog 신호를 일정 작업 종료로 써도 돼?",
+    "page": "rule/run-explicit-limits"
+  },
+  {
+    "query": "승인받은 문안은 같고 보내는 메일 계정만 바꿨어. 계속 보내도 돼?",
+    "page": "protocol/action-approval-scope"
+  },
+  {
+    "query": "CPU가 오래 99%였을 때 이미 돌아가는 작업을 끊거나 처음 한 개까지 막아도 돼?",
+    "page": "protocol/local-host-pressure"
+  },
+  {
+    "query": "Desk에 로그인했는데 Claude나 Codex를 다른 구독으로 연결할 수 있어?",
+    "page": "protocol/engine-login-verification"
+  },
+  {
+    "query": "모델 바꾸고 실패한 작업만 돌리면 기존에 성공한 작업도 새로 실행돼?",
+    "page": "protocol/run-resume-retry-fork"
+  },
+  {
+    "query": "프로필에 도구가 있어도 이번 Run에서 실제 권한을 어디서 확인해?",
+    "page": "protocol/run-effective-binding"
+  },
+  {
+    "query": "선행 작업 하나 실패했어. 독립 분기도 다 기다리게 해야 해?",
+    "page": "protocol/task-dependency-await"
+  },
+  {
+    "query": "이지데스크에 클로드 구독을 붙였는데 지금 어느 계정으로 도는 거야?",
+    "page": "protocol/engine-login-verification"
+  }
+]

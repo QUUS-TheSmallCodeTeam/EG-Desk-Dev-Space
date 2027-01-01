@@ -27,7 +27,7 @@ const SURFACE = `${declaration('el')}
   let cardZ = 1, placementMenu = null, placementDialog = null, lastAtomicUndoRun = null;
   const syncViewportAgendaRail = () => {};
   // What a Chat card does when the cursor comes into it, and what a new window does as it comes up.
-  const likeChatCard = card => { ${cut('    const activateCard = () => {', '    const focusCard = activateCard;')} ${line("    card.addEventListener('focusin', () => activateCard());")} };
+  const likeChatCard = card => { ${cut('    const activateCard = (options) => {', '    const focusCard = activateCard;')} ${line("    card.addEventListener('focusin', () => activateCard());")} };
   const likeNewWindow = (root, options) => { ${cut('    if (options.activate !== false && options.keepWriting', '    // D-V2: a View opened inside')} };
   const readLiveRect = () => null, runHistoryStep = (result, verb) => (result.status === 'empty' ? false : reopenHistoryStep(result, verb));
   ${cut('    const viewBarHasFocus = () => {', '    const applyHistoryStep = (result, verb) => {')}

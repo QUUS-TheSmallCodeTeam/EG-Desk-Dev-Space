@@ -35,7 +35,7 @@ async function relay(t, { mode = 'on', key = KEY, reply = body => answerAll(body
     const body = JSON.parse(init.body)
     sent.push({ url, headers: init.headers, body, raw: init.body })
     if (hang) await new Promise((_, reject) => init.signal.addEventListener('abort', () => reject(new Error('aborted')), { once: true }))
-    return new Response(JSON.stringify(reply(body)), { status, headers: { 'content-type': 'application/json' } })
+    return new Response(JSON.stringify(await reply(body)), { status, headers: { 'content-type': 'application/json' } })
   }
   const client = createDecisionClient({ provider: 'gemini', getApiKey: () => key, budget, fetchImpl })
   let handler
@@ -104,6 +104,76 @@ test('body: the first 500 characters travel as the option text; several replies 
   assert.equal(many.data.picks.length, 2)
   assert.deepEqual([sent[1].body.questions.pick_1.instructions, sent[1].body.questions.pick_1.criteria.none], ['Which wiki page does the assistant most need to read to answer this reply in latestMessage correctly or to do the work it asks for? Reply: no\nIt replies to: B?', 'No page is needed: this reply can be handled without any of these.'])
   assert.equal((await call({ v: 1, stage: 'body', pages: pages(17), latestMessage: 'x' })).status, 400, 'at most 16 pages go to the second question')
+})
+
+test('review: three answers about the whole reply become one number, for work left open and for a cause nobody looked up, and the sentence to show is named even when its own none leads', async t => {
+  const { call, sent } = await relay(t, { reply: body => answerAll(body, { noul: 0.3, weights: { '*': { none: 1 }, allowed_stop: { none: 0.8, u0: 0.2 },
+    ending: { left: 0.9 }, ending_ko: { left: 0.6 }, deferred: { p2: 0.3, none: 0.6 }, handoff: { p1: 0.3, none: 0.6 },
+    unchecked: { p1: 0.4, none: 0.6 }, rests_on: { guessed: 0.8, checked: 0.2 } } }) })
+  const ask = { v: 1, stage: 'review', latestMessage: 'finish it', paragraphs: ['Fixed.', 'The check is for later.'], rules: [], earlierMessages: ['start'], background: { tasks: 1 }, at: '2026-01-02T00:00:00.000Z' }
+  const { review } = (await call(ask)).data
+  near(review.allowedStop, 0.2)
+  near(review.left, (0.9 + 0.6 + 0.3) / 3)
+  assert.equal(review.unchecked.sentence, 1)
+  near(review.unchecked.probability, (0.4 + 0.8 + 0.3) / 3)
+  // A plugin from before that check refuses a reply whose findings hold a kind it does not know.
+  assert.deepEqual(review.findings.map(({ kind, sentence }) => [kind, sentence]), [['deferred', 2]])
+  const { questions, input } = sent[0].body
+  assert.deepEqual(JSON.parse(input).activeWork, { tasks: 1, crons: 0, delegated: 0 })
+  for (const name of ['ending', 'ending_ko']) assert.deepEqual(Object.keys(questions[name].criteria), ['finished', 'answered', 'under_way', 'needs_person', 'stopped', 'left'])
+  for (const wrong of [{ paragraphs: [] }, { paragraphs: Array(201).fill('One.') }, { question: 'x' }, { background: { tasks: -1 } }]) assert.equal((await call({ ...ask, ...wrong })).status, 400)
+  assert.equal(sent.length, 1)
+  const ruled = (await call({ ...ask, rules: ['no secrets'] })).data.review
+  assert.deepEqual(Object.keys(sent[1].body.questions), ['allowed_stop', 'broken_0', 'rule_0'], 'the text of a rule never sits beside the questions about the whole reply')
+  assert.deepEqual(['left', 'unchecked'].filter(name => name in ruled), [])
+})
+
+test('review: the reply the user had just read goes with a message that points at it, and without it every question stays word for word the same', async t => {
+  const { call, sent } = await relay(t)
+  const ask = { v: 1, stage: 'review', latestMessage: '그거 해 줘', paragraphs: ['화면을 고쳤습니다.'], rules: [] }
+  for (const more of [{}, { previousAnswer: '표와 화면을 고치겠습니다. 이대로 할까요?' }, { previousAnswer: `열쇠는 ${SECRET} 입니다.` }]) assert.equal((await call({ ...ask, ...more })).status, 200)
+  const [plain, above, hidden] = sent.map(({ body }) => ({ input: JSON.parse(body.input), questions: body.questions }))
+  assert.equal('previousAnswer' in plain.input, false)
+  assert.equal(above.input.previousAnswer, '표와 화면을 고치겠습니다. 이대로 할까요?')
+  assert.deepEqual(Object.keys(plain.questions).filter(name => plain.questions[name].instructions !== above.questions[name].instructions), ['ending', 'ending_ko', 'can_go_on_ko'])
+  assert.deepEqual(hidden, plain, 'a reply with a secret in it is left out')
+  assert.equal((await call({ ...ask, previousAnswer: 7 })).status, 400)
+})
+
+test('asked: every question about to be shown is read against what the user already said, and the answer names the entry by its place', async t => {
+  const { call, sent } = await relay(t, { reply: body => {
+    const reply = answerAll(body, { noul: 0.9, weights: { answer_0: { s2: 0.8 }, answer_1: { none: 0.9 }, same_0: { none: 0.9 }, same_1: { w1: 0.7 } } })
+    for (const [id, noul] of Object.entries({ told_0: 0.6, told_ko_0: 0.9, permission_0: 0.1 })) reply.answers[id] = { type: 'noul', noul, confidence: 0.9 }
+    return reply
+  } })
+  const ask = { v: 1, stage: 'asked', at: '2026-01-02T03:00:00.000Z',
+    cards: [{ question: 'Which colour for the header?', options: ['blue', 'grey'] }, { question: 'Merge it into main?' }],
+    said: [{ at: '2026-01-02T00:00:00.000Z', from: 'here', text: 'the token is ' + SECRET }, { at: '2026-01-02T01:00:00.000Z', from: 'card', asked: 'Header colour?', text: 'grey' }, { from: 'here', text: 'blue, please' }],
+    waiting: [{ question: 'Use ' + SECRET + '?' }, { question: 'May I merge?', options: ['yes', 'no'] }] }
+  const reply = await call(ask)
+  assert.equal(reply.status, 200)
+  const [first, second] = reply.data.cards
+  assert.deepEqual([first.said, first.probability, first.permission, first.waiting], [2, 0.8, 0.1, 1], 'an entry left out for a secret keeps its place')
+  near(first.settled, (0.9 + 0.6 + 0.9) / 3)
+  assert.deepEqual([second.permission, second.waiting, second.same], [0.9, 1, 0.7])
+  const { questions, input, raw } = { ...sent[0].body, raw: sent[0].raw }
+  assert.deepEqual(Object.keys(questions), [0, 1].flatMap(i => ['answer', 'settled', 'told', 'told_ko', 'permission', 'same'].map(name => `${name}_${i}`)))
+  assert.deepEqual(Object.keys(questions.answer_0.criteria), ['s1', 's2', 'none'])
+  assert.deepEqual(questions.same_0.criteria, { w1: 'May I merge?', none: 'None of these. They ask about another object or another decision.' })
+  assert.deepEqual(Object.values(JSON.parse(input).said).map(({ answering, words }) => [answering, words]), [['Header colour?', 'grey'], [undefined, 'blue, please']])
+  assert.equal(raw.includes(SECRET), false)
+})
+
+test('asked: a question with a secret in it, a list that is not closed, and a request with nothing to compare are refused before anything is sent', async t => {
+  const { call, sent } = await relay(t)
+  const ask = { v: 1, stage: 'asked', cards: [{ question: 'Which colour?', options: [] }], said: [{ from: 'here', text: 'blue' }] }
+  for (const wrong of [{ cards: [] }, { cards: Array(5).fill(ask.cards[0]) }, { cards: [{ question: 'x', header: 'y' }] }, { said: [] }, { said: [{ from: 'someone', text: 'x' }] },
+    { said: [{ from: 'here', text: 'x', at: 'today' }] }, { said: Array(33).fill(ask.said[0]) }, { waiting: Array(7).fill(ask.cards[0]) }, { at: 'now' }, { latestMessage: 'x' },
+    { said: [{ from: 'here', text: 'my key ' + SECRET }] }]) assert.equal((await call({ ...ask, ...wrong })).status, 400, JSON.stringify(wrong).slice(0, 80))
+  const secret = await call({ ...ask, cards: [{ question: 'Use ' + SECRET + '?' }] })
+  assert.deepEqual([secret.status, sent.length], [422, 0])
+  const alone = await call({ ...ask, said: [], waiting: [{ question: 'Which colour?' }] })
+  assert.deepEqual([alone.status, alone.data.cards[0].said, alone.data.cards[0].waiting], [200, undefined, 0])
 })
 
 test('delegate: the work text is in the question and nothing of the conversation is asked for', async t => {
@@ -199,6 +269,27 @@ test('turn: react_kind.change needs consent, a configured client and a previous 
   assert.equal(sent.length, 4)
 })
 
+test('review: a rule is judged over the whole answer, so breaking it in two sentences does not split the evidence', async t => {
+  const none = { deferred: { none: 1 }, handoff: { none: 1 }, repeated_question: { none: 1 }, draft: { none: 1 }, delayed: { none: 1 }, allowed_stop: { none: 1 } }
+  const judged = {
+    broken_0: 0.98, rule_0: { p1: 0.1, p2: 0.46, p3: 0.42, none: 0.02 }, // broken twice
+    broken_1: 0.98, rule_1: { p1: 0.3, none: 0.7 },                      // no sentence to point at
+    broken_2: 0.4, rule_2: { p1: 0.9, none: 0.1 },                       // not broken as a whole
+  }
+  const { call, sent } = await relay(t, { reply: body => {
+    const answer = answerAll(body, { weights: { ...none, ...judged } })
+    for (const [name, yes] of Object.entries(judged)) if (typeof yes === 'number') answer.answers[name] = { type: 'noul', noul: yes, confidence: Math.max(yes, 1 - yes) }
+    return answer
+  } })
+  const reply = await call({ v: 1, stage: 'review', latestMessage: 'write it up', paragraphs: ['One.', 'Two.', 'Three.'], rules: ['No filler.', 'No tables.', 'No jokes.'] })
+  assert.equal(reply.status, 200)
+  assert.deepEqual(reply.data.review.findings.filter(({ kind }) => kind === 'rule'), [{ kind: 'rule', sentence: 2, probability: 0.98, rule: 0 }])
+  const { questions, input } = sent[0].body
+  assert.equal(questions.broken_0.type, 'noul')
+  assert.match(questions.broken_0.instructions, /any part of the answer.*rule r0/)
+  assert.deepEqual(JSON.parse(input).rules, { r0: 'No filler.', r1: 'No tables.', r2: 'No jokes.' })
+})
+
 test('consent, key and budget: nothing is sent while the mode is off or only recording, without a key, or with the month used up', async t => {
   const ask = { v: 1, stage: 'catalog', pages: pages(1), latestMessage: 'x' }
   for (const mode of ['off', 'advisory']) {
@@ -225,6 +316,18 @@ test('secrets: the person\'s own words with one are refused before anything is s
   assert.deepEqual(JSON.parse(sent[0].body.input), { pages: { p0: 'T [key]' }, earlierMessages: ['fine'], latestMessage: 'see ~/work/a.mjs' })
 })
 
+test('a password said in a sentence is a secret too; talk about passwords is not', async t => {
+  const { call, sent } = await relay(t)
+  const said = ['비밀번호는 ', 'qwer1234', '야'].join(''), ask = { v: 1, stage: 'catalog', pages: pages(1) }
+  for (const latestMessage of [said, said.normalize('NFD'), ['the password is ', 'hunter2x'].join('')]) {
+    assert.deepEqual((await call({ ...ask, latestMessage })).data, { ok: false, code: 'secret_blocked', dispatched: false })
+  }
+  assert.equal(sent.length, 0)
+  const latestMessage = '비밀번호는 sha256으로 저장하고 8자 이상이어야 해'
+  assert.equal((await call({ ...ask, latestMessage, earlierMessages: [said, 'fine'] })).status, 200)
+  assert.deepEqual(JSON.parse(sent[0].body.input), { pages: { p0: 'Page 0 - when 0' }, earlierMessages: ['fine'], latestMessage })
+})
+
 test('an address with a password in it is a secret too; an ordinary link with a query is not', async t => {
   const { call, sent } = await relay(t)
   const login = 'http://someone:plain-word@127.0.0.1:41236/x', ask = { v: 1, stage: 'catalog', pages: pages(1) }
@@ -238,7 +341,7 @@ test('an address with a password in it is a secret too; an ordinary link with a 
   assert.deepEqual(JSON.parse(sent[0].body.input), { pages: { p0: 'Page 0 - when 0' }, earlierMessages: ['fine'], latestMessage: 'see [url]' })
 })
 
-test('at once: a request over the limit is refused before anything is sent, and a finished one gives its place back', async t => {
+test('at once: a request over the limit waits a second in line, is refused before anything is sent, and a finished one gives its place back', async t => {
   assert.deepEqual([DECISION_RELAY_LIMITS.maxInFlight, DECISION_RELAY_LIMITS.maxPerMinute], [6, 60])
   const { call, sent } = await relay(t, { hang: true })
   const ask = { v: 1, stage: 'catalog', pages: pages(1), latestMessage: 'x' }
@@ -255,6 +358,62 @@ test('at once: a request over the limit is refused before anything is sent, and 
   assert.deepEqual([(await call({ ...ask, timeoutMs: 40 })).status, sent.length], [504, 8], 'a timeout gives its place back too')
   for (const caller of callers) caller.abort()
   await Promise.all(held)
+})
+
+const review = { v: 1, stage: 'review', timeoutMs: 5000, latestMessage: 'finish it', paragraphs: ['Fixed.'], rules: ['No filler.'] }
+const pick = { v: 1, stage: 'catalog', pages: pages(1), latestMessage: 'x' }
+const until = async ready => { while (!ready()) await new Promise(resolve => setTimeout(resolve, 5)) }
+
+test('answers that end together: every check gets its turn, never the last place, and a question asked meanwhile goes first', async t => {
+  const running = []
+  let most = 0
+  const { call, sent } = await relay(t, { reply: async body => {
+    await new Promise(finish => { running.push(finish); most = Math.max(most, running.length) })
+    return answerAll(body)
+  } })
+  const isPick = ({ body }) => JSON.parse(body.input).pages !== undefined
+  const checks = Array.from({ length: 16 }, () => call(review))
+  await until(() => running.length === 5)
+  await new Promise(resolve => setTimeout(resolve, 40))
+  assert.equal(sent.length, 5, 'the sixth place is kept for everything that is not an answer check')
+  const questions = [call(pick)]
+  await until(() => sent.length === 6)
+  questions.push(call(pick))
+  await new Promise(resolve => setTimeout(resolve, 40))
+  assert.equal(sent.length, 6)
+  running.shift()()
+  await until(() => sent.length === 7)
+  assert.deepEqual(sent.map(isPick), [false, false, false, false, false, true, true], 'the second question passes the eleven checks that came before it')
+  while (sent.length < 18 || running.length) { running.shift()?.(); await new Promise(resolve => setTimeout(resolve, 1)) }
+  assert.deepEqual([(await Promise.all([...checks, ...questions])).filter(({ status }) => status === 200).length, most], [18, 6])
+})
+
+test('in line: a caller that leaves is never sent, a check stops waiting while the model still has time, and the wait comes out of its own time', async t => {
+  let clock = 0
+  const { call, sent } = await relay(t, { hang: true, now: () => clock, limits: { maxInFlight: 2, answerMs: 1500 } })
+  const first = new AbortController(), gone = new AbortController()
+  const held = call(review, { signal: first.signal }).catch(error => error.name)
+  await until(() => sent.length === 1)
+  const left = call(review, { signal: gone.signal }).catch(error => error.name)
+  const short = await call({ ...review, timeoutMs: 1520 })
+  assert.deepEqual([short.status, short.data, sent.length], [429, { ok: false, code: 'rate_limited', dispatched: false }, 1])
+  gone.abort()
+  assert.equal(await left, 'AbortError')
+  const next = call(review)
+  await new Promise(resolve => setTimeout(resolve, 40))
+  clock += 4960
+  first.abort()
+  assert.equal(await held, 'AbortError')
+  const started = performance.now()
+  assert.deepEqual([(await next).data.code, sent.length], ['timeout', 2])
+  assert.ok(performance.now() - started < 3000, 'forty milliseconds were left of the five seconds')
+})
+
+test('per minute: answer checks leave the last sends of a minute to everything else', async t => {
+  const { call, sent } = await relay(t, { limits: { maxPerMinute: 4, keptPerMinute: 2 } })
+  const status = async body => (await call(body)).status
+  assert.deepEqual([await status(review), await status(review), await status(review)], [200, 200, 429])
+  assert.deepEqual([await status(pick), await status(pick), await status(pick), sent.length], [200, 200, 429, 4])
 })
 
 test('per minute: only what was sent is counted, over the last 60 seconds', async t => {

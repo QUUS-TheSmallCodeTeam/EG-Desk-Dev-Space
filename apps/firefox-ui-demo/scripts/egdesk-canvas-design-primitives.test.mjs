@@ -273,6 +273,19 @@ test('EGDeskCanvasConnectors: DOM controller handles magnetic port drag, Escape 
   assert.equal(ctrl.handleTargetClickInConnectMode('card', 'card-a'), true);
   assert.equal(ctrl.handleTargetClickInConnectMode('card', 'card-b'), true);
   assert.equal(ctrl.store.size(), 1);
+  // The same tool can link two cards through native keyboard button clicks.
+  ctrl.store.removeConnector(ctrl.store.listConnectors()[0].id);
+  ctrl.attachMagneticPorts(cardB, 'card', 'card-b');
+  const leftPort = cardB.querySelector('[data-testid="desk-port-left"]');
+  rightPort.dispatch('click', { detail: 1 });
+  leftPort.dispatch('click', { detail: 1 });
+  assert.equal(ctrl.store.size(), 0, 'pointer uses drag or a click on the card body');
+  rightPort.dispatch('click', { detail: 0 });
+  leftPort.dispatch('click', { detail: 0 });
+  assert.equal(ctrl.store.size(), 1, 'keyboard activation uses the same connect mode');
+  const keyboardConnector = ctrl.store.listConnectors()[0];
+  assert.equal(keyboardConnector.from.side, 'right');
+  assert.equal(keyboardConnector.to.side, 'left');
   ctrl.dispose();
 });
 

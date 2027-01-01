@@ -137,6 +137,71 @@ test('one bridge per data folder: at once, through a link, and from another fold
   }
 });
 
+// The window code itself, with the few parts of Firefox it uses standing on Node: what it starts is really started.
+const windowOf = async (t, fx, name) => {
+  const env = { HOME: fx.base, TMPDIR: fx.base }, asked = [];
+  const parts = {
+    Services: { startup: { shuttingDown: false }, appinfo: { OS: 'Darwin' }, env: { exists: key => key in env, get: key => env[key] ?? '' } },
+    PathUtils: { profileDir: fx.profile, join: path.join },
+    IOUtils: { exists: async file => fs.existsSync(file), stat: async file => { const info = fs.statSync(file); return { type: 'regular', permissions: info.mode & 0o777 }; }, readJSON: async file => JSON.parse(fs.readFileSync(file, 'utf8')) },
+    ChromeUtils: { importESModule: () => ({ Subprocess: { call: async ({ command, arguments: args, environment }) => {
+      const child = spawn(command, args, { env: environment, stdio: 'ignore' }), row = { title: args[2], code: null };
+      asked.push(row);
+      const ended = new Promise(resolve => child.once('exit', code => { row.code = code; resolve({ exitCode: code }); }));
+      return { wait: () => ended };
+    } } }) },
+  };
+  const before = Object.fromEntries(Object.keys(parts).map(key => [key, globalThis[key]]));
+  Object.assign(globalThis, parts); t.after(() => Object.assign(globalThis, before));
+  const { bridgeStarter } = await import(`../overlay/resources/EGDeskBridgePort.sys.mjs?${name}`);
+  bridgeStarter({ port: fx.port });
+  return asked;
+};
+
+test('a window opened from its icon asks the bridge T3 started for the port, once and only when it can start its own', POSIX, async t => {
+  const fx = await folder(t), shared = path.join(fx.base, '.local/share/egdesk-dev-wiki/bridge');
+  fs.copyFileSync(path.join(APP, 'helper/egdesk-managed-bridge.mjs'), path.join(fx.root, 'helper/egdesk-managed-bridge.mjs'));
+  fs.mkdirSync(shared, { recursive: true, mode: 0o700 });
+  const put = (file, value) => fs.writeFileSync(file, JSON.stringify(value), { mode: 0o600 }), claimed = path.join(shared, 'app.json');
+  const record = path.join(fx.profile, 'chrome/resources/egdesk-bridge-start.json');
+  const ready = extra => put(record, { version: 1, profile: fx.profile, port: fx.port, root: fx.root, node: fx.node, buildHash: fx.hash(), env: {}, ...extra });
+  // Stands in for the bridge T3 started: it ends when the app has asked.
+  const other = () => {
+    const child = spawn(fx.node, ['-e', `const fs = require('node:fs'); setInterval(() => { if (fs.existsSync(${JSON.stringify(claimed)})) process.exit(0) }, 50)`], { stdio: 'ignore' });
+    t.after(() => { child.kill('SIGTERM'); }); put(path.join(shared, 'worker.json'), { pid: child.pid, commit: '1'.repeat(40) });
+    return child;
+  };
+  put(path.join(shared, 'config.json'), { port: fx.port, enabled: true });
+
+  ready(); assert.deepEqual(await windowOf(t, fx, 'none'), [], 'no bridge of T3: nothing is run');
+  const held = other();
+  for (const [name, extra] of [['newer-code', { buildHash: '0'.repeat(64) }], ['other-profile', { profile: fx.profile + '-copy' }]]) {
+    ready(extra); const asked = await windowOf(t, fx, name);
+    await until(() => asked.length > 0 && asked[0].code !== null, name === 'newer-code' ? 15000 : 1500); // 물어야 하는 때는 답이 올 때까지, 묻지 않아야 하는 때는 잠깐만 기다린다
+    assert.deepEqual(asked.map(row => row.code), name === 'newer-code' ? [3] : [], name);
+    assert.ok(!fs.existsSync(claimed) && held.exitCode === null, `${name}: it stays on the bridge that is there`);
+  }
+  ready(); const asked = await windowOf(t, fx, 'mine');
+  // Both have ended; which of the two ends Node hears of first is up to the machine.
+  assert.ok(await until(() => asked[0]?.code === 0 && held.exitCode === 0));
+  assert.deepEqual(asked, [{ title: 'egdesk-bridge-claim', code: 0 }]);
+  assert.ok(Date.now() - JSON.parse(fs.readFileSync(claimed, 'utf8')).at < 20000);
+
+  // The bridge of T3 is on another port than this window: it is left alone.
+  fs.rmSync(claimed); const elsewhere = other(); put(path.join(shared, 'config.json'), { port: fx.port + 1, enabled: true });
+  const far = await windowOf(t, fx, 'other-port'); assert.ok(await until(() => far[0]?.code === 0));
+  assert.ok(!fs.existsSync(claimed) && elsewhere.exitCode === null);
+});
+
+test('the bridge of the window waits for the one that is just giving the data up', POSIX, async t => {
+  const fx = await folder(t), first = await supervise(fx); assert.ok(first.ran); assert.ok(await until(fx.up));
+  const command = fs.readFileSync(path.join(APP, 'overlay/resources/EGDeskBridgePort.sys.mjs'), 'utf8');
+  assert.match(command, /run\(BRIDGE_START_COMMAND, 'egdesk-bridge-start', found, \{ EGDESK_BRIDGE_APP_PRIORITY: 'on' \}\)/);
+  process.kill(first.pid, 'SIGTERM');
+  assert.equal(spawnSync('/bin/bash', ['-c', BRIDGE_START_COMMAND, 'egdesk-bridge-start', fx.node, fx.root, fx.hash()], { env: { ...fx.env, EGDESK_BRIDGE_APP_PRIORITY: 'on' }, timeout: 20000 }).status, 0);
+  assert.ok(await until(() => fx.starts().length === 2)); assert.ok(await until(fx.up));
+});
+
 test('the lock ends with its supervisor: after a kill, and while a child of the bridge lives on', POSIX, async t => {
   const fx = await folder(t), first = await supervise(fx, { env: { FAKE_CHILD: '1' } });
   assert.ok(first.ran); assert.ok(await until(fx.up));

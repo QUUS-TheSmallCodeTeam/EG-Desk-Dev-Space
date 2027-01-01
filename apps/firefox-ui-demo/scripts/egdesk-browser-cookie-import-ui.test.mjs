@@ -679,7 +679,7 @@ test('native deletion, recreation, and container reset revoke stale keys before 
 });
 
 test('native XUL is configured before append, create-only defers src, and an isolated failure never falls back to an iframe', () => {
-  const code = section("    try {\n      xulBrowser = document.createXULElement('browser');", '\n    const agentTargetMarker');
+  const code = section("try {\n      xulBrowser = document.createXULElement('browser');", '\n    const agentTargetMarker');
   const run = ({ mismatch = false, fail = false, identity = { userContextId: 7 }, deferInitialLoad = false, requireDefaultContext = false,
     expectedOriginAttributes = null } = {}) => {
     const order = [], frame = { isConnected: false, browsingContext: null, attrs: {}, style: {},

@@ -1,0 +1,62 @@
+[
+  {
+    "query": "처음 켜면 주소를 먼저 쓸 수 있어야 하고, 줄이면 같은 웹페이지가 그대로 떠야 하지?",
+    "page": "protocol/atlas-first-browser"
+  },
+  {
+    "query": "앱을 다시 열면 전에 뜬 창은 나오는데 저장한 보드까지 전부 열어야 해?",
+    "page": "protocol/atlas-desk-reopen"
+  },
+  {
+    "query": "새 보드 만들 때 고른 창만 넣고, 나머지는 책상에 남겨 둘 수 있어?",
+    "page": "protocol/atlas-board-create"
+  },
+  {
+    "query": "보드를 닫기만 했는데 다시 열 목록에서 없어지면 안 되는 거지?",
+    "page": "protocol/atlas-board-lifecycle"
+  },
+  {
+    "query": "창들을 묶은 그룹을 다른 그룹에 넣을 때 자기 밑으로도 들어가?",
+    "page": "protocol/atlas-nested-view-group"
+  },
+  {
+    "query": "사이트 제출이 도중에 끊겼어. 같은 버튼을 다시 눌러도 돼?",
+    "page": "protocol/atlas-browser-effect-receipt"
+  },
+  {
+    "query": "파일을 수정하고 저장했는데 원본 행에서 안 보여. 어디에 저장된 거야?",
+    "page": "protocol/atlas-file-save-copy"
+  },
+  {
+    "query": "채팅이 끊겼다가 돌아왔어. 방을 다시 열면 아까 보낸 게 또 실행돼?",
+    "page": "protocol/atlas-chat-run-return"
+  },
+  {
+    "query": "재연결해도 스피너가 멈춰 있어. 원인 미확정으로 보여야 하나?",
+    "page": "protocol/atlas-runtime-diagnosis"
+  },
+  {
+    "query": "작업 시작한 뒤 자료 하나 빼면 앞에서 보낸 자료도 취소되는 거야?",
+    "page": "protocol/atlas-run-context-edit"
+  },
+  {
+    "query": "승인 대기 행을 열기만 해도 승인한 걸로 기록돼?",
+    "page": "protocol/atlas-action-batch"
+  },
+  {
+    "query": "처음 요청 보낼 때 온톨로지 버전은 사용자가 번호 골라 줘야 해?",
+    "page": "protocol/atlas-ontology-cycle-binding"
+  },
+  {
+    "query": "검수 카드 변경 권한을 빼도 상대가 보류 상태를 볼 수 있어?",
+    "page": "protocol/atlas-team-review-card"
+  },
+  {
+    "query": "서버랑 Firefox 둘 다 껐다 켜면 회수된 카드가 다시 보일 수도 있어?",
+    "page": "protocol/atlas-joint-board-reconnect"
+  },
+  {
+    "query": "기억 지도에서 비슷한 노드 두 개가 보이면 합친 뒤 바로 되돌릴 수 있어?",
+    "page": "protocol/atlas-memory-map-merge"
+  }
+]

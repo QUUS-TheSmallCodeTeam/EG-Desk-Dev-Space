@@ -160,7 +160,7 @@ test('in-place update of an already-collapsed widget keeps it collapsed while sy
 
   // Verify production in-place widget update branch invokes syncCardMinimizedTile and updates restore geometry.
   const startMarker = 'const updateCardId = placementDecision?.action === \'update-existing\'';
-  const endMarker = '// Existing card could not be updated in place';
+  const endMarker = 'if (targetCardId) return unavailableTarget();';
   const startIdx = surfaceSource.indexOf(startMarker);
   const endIdx = surfaceSource.indexOf(endMarker, startIdx);
   assert.ok(startIdx > 0 && endIdx > startIdx, 'update-existing widget branch must exist');
@@ -172,11 +172,11 @@ test('in-place update of an already-collapsed widget keeps it collapsed while sy
     'liveTopography', 'layoutMod', 'applyPersistentEntityGeometry', 'runWidgetPostPlacementSelfAudit',
     'cleanIntent', 'markAgendaDirty', 'state', 'refreshDeskMinimap', 'scheduleDeskSessionSave',
     'undoGroupId', 'beforeFrames', 'beforeConnectors', 'activeBoardId', 'widgetWarnings',
-    'syncCardMinimizedTile',
-    `${snippet}\nreturn null;`,
+    'syncCardMinimizedTile', 'targetCardId', 'rollbackBoardId',
+    `const hand = null, agent = null, whereLaid = () => ({});\n${snippet}\nreturn null;`,
   );
 
-  const res = runUpdate(
+  const update = title => runUpdate(
     { action: 'update-existing', updateCardId: card.id },
     doc,
     (c) => Boolean(c?.isConnected),
@@ -187,7 +187,7 @@ test('in-place update of an already-collapsed widget keeps it collapsed while sy
       widget: {
         widgetType: 'diagram',
         id: 'diag-new',
-        title: '갱신 제목 Beta',
+        title,
         nodes: [{ id: 'n1', label: 'A' }, { id: 'n2', label: 'B' }, { id: 'n3', label: 'C' }],
         edges: [{ from: 'n1', to: 'n2' }, { from: 'n2', to: 'n3' }],
       },
@@ -205,8 +205,9 @@ test('in-place update of an already-collapsed widget keeps it collapsed while sy
     () => {},
     () => {},
     'u-1', [], [], 'board-1', [],
-    syncCardMinimizedTile,
+    syncCardMinimizedTile, null, 'board-1',
   );
+  const res = update('갱신 제목 Beta');
 
   assert.equal(res?.ok, true);
   assert.equal(res?.result?.updatedExisting, true);
@@ -221,4 +222,9 @@ test('in-place update of an already-collapsed widget keeps it collapsed while sy
   syncCardMinimizedTile(card, false);
   assert.equal(card.style.width, '460px');
   assert.equal(card.style.height, '260px');
+
+  // A reason the person is still writing in the card is not drawn over, also when another card has the focus.
+  card._egdWriting = () => true;
+  assert.equal(update('다시 고친 제목'), null);
+  assert.equal(card._widgetRecord.title, '갱신 제목 Beta');
 });

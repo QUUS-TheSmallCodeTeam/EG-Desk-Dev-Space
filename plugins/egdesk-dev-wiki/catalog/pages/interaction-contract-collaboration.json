@@ -1,0 +1,406 @@
+{
+  "version": 10,
+  "about": "공유 보드, 원격 실행, 온톨로지 적용의 권한과 증거 계약",
+  "pages": [
+    {
+      "id": "protocol/multi-pc-task-binding",
+      "kind": "protocol",
+      "area": "collaboration",
+      "rankTier": 4,
+      "docStatus": "Locked",
+      "title": "이지데스크에서 작업을 보는 PC와 실제로 실행하는 PC",
+      "readWhen": "이지데스크 보드 하나에서 여러 기기의 작업을 보거나, 원격 응답이 끊긴 일을 다른 PC로 이어서 할 때",
+      "aliases": [
+        "실행 PC",
+        "다중 PC 보드",
+        "PC 인계",
+        "원격 writer"
+      ],
+      "summary": "동일 Board에서 보더라도 자료와 실행은 해당 호스트와 계정에 묶인다.",
+      "body": [
+        "• 요청 PC, 실행 PC, 자료가 있는 곳, 업무 계정, 마지막 확인 상태와 결과를 해당 작업에 보여 준다. 이름·경로가 같다는 이유로 다른 기기의 자료로 대체하지 않는다. 카메라 이동, 사람 초대나 PC 등록은 실행 대상·권한을 변경하지 않는다.",
+        "• 다른 기기로 옮기기 전에 새 PC의 준비·계정·자료·도구·권한과 이전 writer가 중지됐는지를 대조한다. 전송한 외부 쓰기의 접수가 미확인이면 원천 조회 전 같은 일을 새 PC에 중복 실행하지 않는다.",
+        "• 재연결은 같은 실행과 현재 권한을 확인한다. 저장된 문맥으로 새 실행을 여는 것과 동일 실행에 재연결하는 것을 구별한다. .egdesk 반입만으로 실행 세션이 돌아오지 않는다."
+      ],
+      "sources": [
+        {
+          "path": "ideas/confirmed/EGDESK_INTERACTION_AND_ORCHESTRATION_CONTRACT.md",
+          "headings": [
+            "12.1 여러 PC의 작업을 같은 Board에서 다루기",
+            "12.2 조직의 Board 공유와 여러 PC 실행"
+          ],
+          "sha256": "98ea2e3fa0e748de56ce330e644163c8900c7e55280a0c3ce12962a6a2d19642"
+        }
+      ],
+      "links": [
+        "protocol/runtime-unknown-recovery",
+        "protocol/virtual-pc"
+      ]
+    },
+    {
+      "id": "protocol/shared-board-data",
+      "kind": "protocol",
+      "area": "collaboration",
+      "rankTier": 4,
+      "docStatus": "Locked",
+      "title": "공유 Board에서 자료·업무 상태·사이트 세션의 차이",
+      "readWhen": "상대에게 보드 자료를 보내거나 같이 진행하거나, 동일 로그인 페이지를 보거나 조작할 때",
+      "aliases": [
+        "공용 업무 ID",
+        "공유 보드 스냅샷",
+        "라이브 사이트 세션",
+        "공유 배치 권한"
+      ],
+      "summary": "자료 전달, 공용 상태와 라이브 사이트 세션은 서로 다른 갱신 범위와 권한을 갖는다.",
+      "body": [
+        "• 자료는 고정 사본이나 현재 ACL이 적용되는 원본 참조로 보낸다. 각자 진행은 개인 업무 ID를 갖고 공용 진행은 하나의 업무 ID와 기준 event revision을 쓴다. 공용 배치·업무 진행은 권한별로 각 Desk에서 그린다. 개인 카메라·초안·사이트 쿠키는 공용 상태에 넣지 않는다.",
+        "• 사이트 세션은 실제 로그인 호스트에 남는다. 대상 확인·보기 동의·별도 입력 grant가 필요하며, 이를 전체 Board 공유의 선행 조건으로 두지 않는다. 가입, Board 열기, 카드 열람, 화면이나 입력 권한을 개별 행사로 관리한다.",
+        "• 개인 결과는 게시한 만큼 공유한다. 공동 상태 재생이나 재접속은 외부 제출·클릭을 반복 실행할 근거가 되지 않는다. 2026-12 기준 일반 조직 계약이다."
+      ],
+      "sources": [
+        {
+          "path": "ideas/confirmed/EGDESK_INTERACTION_AND_ORCHESTRATION_CONTRACT.md",
+          "headings": [
+            "12.2 조직의 Board 공유와 여러 PC 실행"
+          ],
+          "sha256": "3d7e400289de223f8ae164f1db6d210bb14b08417f260f74c2c4df7b75c4f34a"
+        }
+      ],
+      "links": [
+        "protocol/multi-pc-task-binding"
+      ]
+    },
+    {
+      "id": "protocol/org-host-setup",
+      "kind": "protocol",
+      "area": "collaboration",
+      "rankTier": 4,
+      "docStatus": "Locked",
+      "title": "조직 협업 호스트를 준비하는 계약과 독립 Linux 배포",
+      "readWhen": "조직을 개설해 멤버십과 권한을 다루거나, 모니터 없이 Linux에서 EG-Desk를 운영하는 배포 경계를 정할 때.",
+      "aliases": [
+        "조직 협업 툴킷",
+        "조직 마스터",
+        "헤드리스 Linux 배포",
+        "공유 단일 writer"
+      ],
+      "summary": "조직 호스트는 멤버십·권한의 기준을 맡고, 헤드리스 Linux에서 EG-Desk를 기동·운영하는 일은 독립 배포 목표다.",
+      "body": [
+        "• A는 기존 AWS나 온프레미스에 EG-Desk의 내장 협업 준비 도구로 조직을 만들고 사람을 가입시키는 목표다. 마스터는 멤버십·권한 기록의 기준점이다. 화면을 반드시 그 장비로 중계하거나 같은 Wi-Fi의 기기를 믿어도 된다는 의미는 없다.",
+        "• B는 모니터·그래픽 로그인 없는 호스트에 EG-Desk 자체를 배포·기동·재기동·점검하는 목표다. Firefox headless만 실행한 상태나 조직 가입·동영상 중계를 제공한 것으로 검수하지 않는다. 각각 2026-12의 로드맵이다.",
+        "• 권위 저장의 초기 기준은 한 호스트의 단일 writer와 불변 객체다. 다른 PC는 권한 검사된 서비스로 접근한다. 직접 연결과 조직 중계의 기본값 및 신규 인프라 집행은 별도 결정이다."
+      ],
+      "sources": [
+        {
+          "path": "ideas/confirmed/EGDESK_INTERACTION_AND_ORCHESTRATION_CONTRACT.md",
+          "headings": [
+            "12.2 조직의 Board 공유와 여러 PC 실행",
+            "3. 원격 protocol·철회·동기화·보존·비용·exit"
+          ],
+          "sha256": "fe2ebfc582d787ca2c2f8f8824262c820f825c78696e406756c644c4cfc31f78"
+        }
+      ],
+      "links": [
+        "protocol/shared-board-data",
+        "ref/atlas-gap-org-remote"
+      ]
+    },
+    {
+      "id": "protocol/shared-board-invite-receipt",
+      "kind": "protocol",
+      "area": "collaboration",
+      "rankTier": 4,
+      "docStatus": "Locked",
+      "title": "초대 수락과 첫 화면 열기를 각각 확인한다",
+      "readWhen": "받은 초대를 여러 탭에서 열었거나 수락 뒤 화면만 실패할 때, 전달된 초대나 다른 기기에서 접속할 때",
+      "aliases": [
+        "invite nonce",
+        "수락 뒤 첫 화면 실패",
+        "devicePredicate",
+        "공유 보드 초대"
+      ],
+      "summary": "수락으로 확인된 grant는 한 번만 만든다. 첫 화면 열기가 실패해도 현재 권한을 확인하고 열기만 다시 한다.",
+      "body": [
+        "• invite revision, nonce, 실제 principal, device/session predicate를 검증한 transaction에서 grant와 수락 receipt를 함께 생성한다. 같은 operation 재시도는 같은 결과를 반환한다. 수락 직후 끊기면 상태를 읽어 이미 accepted인지 먼저 확인한다.",
+        "• 기기나 세션에 제한한 초대는 확인한 수락 기기와 세션에 묶는다. 이메일 주소가 같거나 전달 링크를 갖고 있다는 이유로 다른 issuer·subject, 다른 기기에 권한을 주지 않는다.",
+        "• 발송·전달·수락·접근을 따로 기록한다. 현재 ACL 밖의 제목·부모 Board나 누락 카드 수를 미리보기로 노출하지 않는다. 확인되지 않은 전달은 미확인 상태로 남긴다."
+      ],
+      "sources": [
+        {
+          "path": "ideas/confirmed/EGDESK_INTERACTION_AND_ORCHESTRATION_CONTRACT.md",
+          "headings": [
+            "2. 협업 identity·grant·동시성·소유권",
+            "기기·세션별 권한 적용",
+            "수락 이후 첫 화면 실패"
+          ],
+          "sha256": "6eae6bf0f541777250779fff2c9b7c724d1b0e5c4818deed785796eabb0dcff6"
+        }
+      ],
+      "links": [
+        "protocol/shared-board-data"
+      ]
+    },
+    {
+      "id": "protocol/board-agent-single-delegation",
+      "kind": "protocol",
+      "area": "collaboration",
+      "rankTier": 4,
+      "docStatus": "Locked",
+      "title": "동료 Agent에게 한 번 질문하고 공개된 답을 받기",
+      "readWhen": "동료 Agent의 일회 질문 파일에서 발췌·초안·회신과 전송 범위를 확인할 때",
+      "aliases": [
+        "Board 일회 질문",
+        "Agent 질문 코드",
+        "동료 Agent 위임",
+        "Board Agent 설정 사본",
+        "board_excerpt",
+        "board-agent-draft-service.json",
+        "공개 발췌"
+      ],
+      "summary": "지정 Board와 활성 Agent 판에 한 번 질문한다. 소유자가 공개 발췌와 서술 초안 실행을 확인한다.",
+      "body": [
+        "- 일회 코드를 담은 암호화 요청은 지정 Board와 활성 Agent 판에 묶인다. 파일을 열어도 코드와 비용을 쓰지 않는다. Board 소유자가 공개 발췌·답변 지침·실제 수신자와 처리처를 확인하고 현재 Board에서 실행할 때 코드를 쓴다.",
+        "- 로컬 발췌는 허용한 문장에서만 찾는다. 서술 초안을 따로 승인했고 결정 모드와 키가 맞을 때만 질문과 화면에 보인 후보 발췌를 외부에서 고른다. advisory는 로컬 결과를 바꾸지 않는다. 설정이 바뀌면 실행을 다시 확인한다.",
+        "- 서술 초안은 기본 꺼짐의 전용 Responses 설정·키·모델을 쓴다. 개인 DM·기억·도구·구독·업무 계정과 비공개 Agent 지침은 넘기지 않는다. 조건이 맞지 않으면 일반 Chat이나 다른 비용 주체로 바꾸지 않는다. 회신은 확인 후 내보내고 상대 수신은 별도로 확인한다.",
+        "- 양방향·실시간 위임은 제품 계약과 검증 조건이다. Agent 소유자·판·실행 위치·계정·비용·자료·행동·수신자를 방향마다 확인한다."
+      ],
+      "sources": [
+        {
+          "path": "ideas/confirmed/EGDESK_INTERACTION_AND_ORCHESTRATION_CONTRACT.md",
+          "headings": [
+            "12.2 조직의 Board 공유와 여러 PC 실행",
+            "2. 협업 identity·grant·동시성·소유권"
+          ],
+          "sha256": "180c67c56537634cdefdeddcfde4e5e155382892b2d3338ea1b3b8c9e1d5133f"
+        },
+        {
+          "path": "apps/firefox-ui-demo/docs/DECISION_MODEL_CONTEXT_SETUP.md",
+          "headings": [
+            "Board의 일회 질문은 일반 채팅과 다르다",
+            "구독 연결 시 판정과 추론의 비용 경로"
+          ],
+          "sha256": "ca31cd57e4c129038b4b51fd7d87f40d4895b54a8044927821d2a70a87d202c8"
+        }
+      ],
+      "links": [
+        "protocol/shared-board-invite-receipt",
+        "protocol/action-approval-scope",
+        "protocol/decision-model",
+        "rule/peer-agent-work-account-scope"
+      ]
+    },
+    {
+      "id": "protocol/remote-control-revocation",
+      "kind": "protocol",
+      "area": "collaboration",
+      "rankTier": 4,
+      "docStatus": "Locked",
+      "title": "원격 화면 보기와 입력권 회수",
+      "readWhen": "화면 공유를 끄거나 동료의 원격 입력권만 회수할 때, 관찰은 남기고 제어를 제한할 때",
+      "aliases": [
+        "관찰 grant 철회",
+        "control lease",
+        "기존 미디어 구독",
+        "P2P SFU 철회"
+      ],
+      "summary": "보기와 입력은 각각 허가하고 회수한다. 살아 있는 연결도 철회된 범위는 차단한다.",
+      "body": [
+        "• 원격 관찰자에게 입력권을 주려면 현재 owner의 명시 허용, 대상, 방법, 범위, 만료를 검사한다. 제어만 회수하면 유효한 관찰 권한은 남을 수 있다. 이미 보내진 입력과 외부 결과의 취소는 별도 확인한다.",
+        "• 관찰 철회 시 grant epoch를 올려 새 구독·갱신을 거부한다. 해당 peer 송신을 종료하거나 relay에서 참가자·구독과 트랙을 막는다. 차단 확인이 안 되면 영향받는 송신은 멈춘다. 서버 결정, 송신 차단, relay 적용, 수신 중단 receipt는 구별한다.",
+        "• 옛 연결은 현재 epoch로 재인증한다. 이미 받은 자료와 전송 버퍼를 회수했다고 보고하지 않는다. 새 공급자·지역·비용 경로로 묵시 전환하지 않는다."
+      ],
+      "sources": [
+        {
+          "path": "ideas/confirmed/EGDESK_INTERACTION_AND_ORCHESTRATION_CONTRACT.md",
+          "headings": [
+            "12. 다중 사용자 Desk와 Desk 외부 Computer Use",
+            "3. 원격 protocol·철회·동기화·보존·비용·exit"
+          ],
+          "sha256": "3bffae138df3f62cac6fff2e9330bd1315d1ce5377c893dee91762ae1db583b8"
+        }
+      ],
+      "links": [
+        "protocol/shared-board-data",
+        "protocol/runtime-unknown-recovery"
+      ]
+    },
+    {
+      "id": "protocol/host-activity-input",
+      "kind": "protocol",
+      "area": "collaboration",
+      "rankTier": 4,
+      "docStatus": "Locked",
+      "title": "이지데스크의 Agent가 책상 밖 앱을 조작할 때 사용자의 입력을 지킨다",
+      "readWhen": "이지데스크가 책상 밖 앱을 조작하는 기능에서 전면 화면 인수, 중지, 입력 대상이 바뀌는 일을 만들거나 고칠 때",
+      "aliases": [
+        "Desk 외부 작업 표시",
+        "Computer Use 입력권",
+        "isolated desktop",
+        "host activity view"
+      ],
+      "summary": "Agent가 조작하는 실제 화면과 현재 controller를 책상에서 확인하고 사람의 입력은 독립적으로 유지한다.",
+      "body": [
+        "• 활동 표시에서 실제 window 또는 격리 surface, 현재 lease와 Agent pointer·action·상태·중지 수단·증거를 찾는다. 사람의 pan·zoom이나 다른 View 선택은 작업 대상을 바꾸지 않는다. 내용·viewport 변경은 실제 관찰을 다시 확인한다.",
+        "• 실제 입력은 권한 있는 앱 API/접근성 조작을 우선한다. 물리 pointer·키보드가 필요한 경우 명시적 전면 인계 또는 검증된 격리된 surface를 사용한다. 사용자 소유 PC를 등록한 것만으로 작업 중 입력을 넘기지 않는다.",
+        "• 전송한 입력·캡처 존재와 업무 결과를 구별한다. 실제 파일 재읽기·서비스 조회·독립 관찰로 완료 증거를 얻고, 대상 경계가 확인되지 않은 행동은 일시 보류한다."
+      ],
+      "sources": [
+        {
+          "path": "ideas/confirmed/EGDESK_INTERACTION_AND_ORCHESTRATION_CONTRACT.md",
+          "headings": [
+            "12. 다중 사용자 Desk와 Desk 외부 Computer Use",
+            "4. Firefox·OS adapter·capture·녹화·독립 검증"
+          ],
+          "sha256": "b7624d172f470c1af95b2f37163f6976cc1d2e015d3c00f43a6499337e754020"
+        }
+      ],
+      "links": [
+        "protocol/agent-camera-follow",
+        "protocol/browser-agent"
+      ]
+    },
+    {
+      "id": "protocol/capture-mask-scope",
+      "kind": "protocol",
+      "area": "collaboration",
+      "rankTier": 4,
+      "docStatus": "Locked",
+      "title": "화면 관찰·녹화는 허용 영역만 담는다",
+      "readWhen": "팝업이나 창 크기 변경 뒤 화면을 계속 공유하거나, 앱을 닫아도 필요한 녹화를 유지할 때",
+      "aliases": [
+        "capture scope",
+        "maskRevision",
+        "화면 녹화 가림",
+        "recorder handoff"
+      ],
+      "summary": "선택 창과 최신 가림 범위를 검증한 프레임만 표시하거나 보내고 녹화한다.",
+      "body": [
+        "• capture scope와 필수 민감 영역을 검사한 다음 의미·사각·시간 가림을 적용하고 메타데이터를 제거한 뒤 표시·encode·기록한다. 비밀번호·인증·원시 키·clipboard는 사용자 마스크로 허용하지 않는다. 해당 영역을 특정하지 못하면 영향을 받는 surface를 가린다.",
+        "• source나 geometry 세대가 바뀌어 이전 가림이 맞지 않으면 재확인 전 프레임은 보내거나 기록하지 않고 구간 누락을 남긴다. 이전 녹화의 가림 변경은 새 파생 revision이다.",
+        "• 앱 종료 후 녹화는 독립 host가 허용 범위·가림·첫 검증 구간·중지 경로와 Canvas 소유를 확인하고 ACK한 경우만 허용한다. Board 전용 recorder는 Board 닫기 때 종료한다."
+      ],
+      "sources": [
+        {
+          "path": "ideas/confirmed/EGDESK_INTERACTION_AND_ORCHESTRATION_CONTRACT.md",
+          "headings": [
+            "4. Firefox·OS adapter·capture·녹화·독립 검증",
+            "마스크 작성과 프레임 집행",
+            "앱 종료와 독립 recorder 인계"
+          ],
+          "sha256": "b7d188a979a8c70acedc82c422d4884fd1a9a4c35f0238727f54871f07e3ae03"
+        }
+      ],
+      "links": [
+        "protocol/host-activity-input"
+      ]
+    },
+    {
+      "id": "protocol/ontology-required-closure",
+      "kind": "protocol",
+      "area": "ontology",
+      "rankTier": 4,
+      "docStatus": "Locked",
+      "title": "검색어에 없는 필수 제약도 Ontology에서 읽는다",
+      "readWhen": "Agent가 업무 규칙을 불러오는데 안전 예외가 검색어에 없거나 현재 정본과 역사 노트가 섞일 때",
+      "aliases": [
+        "필수 지식 순회",
+        "exceptionOf",
+        "ontology closure",
+        "authority manifest"
+      ],
+      "summary": "요청에 적용되는 필수 제약과 예외는 전부 확인하고, 선택 참고만 남은 문맥 예산에 맞춘다.",
+      "body": [
+        "• 조직·Desk·역할의 활성 binding, 요청 action의 필수 제약과 명시 unit ID를 시작점으로 고정한다. 등록된 authority manifest를 사용하고 최신 timestamp나 문서의 자체 권위 주장에 기대지 않는다. archive는 역사, Skill은 절차로 본다.",
+        "• requires, dependsOn, constrainedBy의 필수 관계와 exceptionOf, 필요한 evidence를 순회한다. appliesTo로 범위를 검사하며 단순 relatedTo나 배치 관계는 필수로 넓히지 않는다. unitId·revision으로 순환을 끊고 필수 closure를 hop 또는 top-k에서 자르지 않는다.",
+        "• 필수 원문 누락·권한 미확인은 그 의존 행동만 보류한다. 조회 단위, 권한, 이유와 미확인 frontier를 해당 호출 receipt에 남긴다."
+      ],
+      "sources": [
+        {
+          "path": "ideas/confirmed/EGDESK_INTERACTION_AND_ORCHESTRATION_CONTRACT.md",
+          "headings": [
+            "1. Ontology resolution·semantic 검증·승격",
+            "필수 지식 선택과 순회"
+          ],
+          "sha256": "bc8650c79afd1480a24e846e718bbae4806d30b96676749281116c38a647183d"
+        }
+      ],
+      "links": [
+        "concept/ontology",
+        "protocol/run-context-admission"
+      ]
+    },
+    {
+      "id": "protocol/ontology-candidate-promotion",
+      "kind": "protocol",
+      "area": "ontology",
+      "rankTier": 4,
+      "docStatus": "Locked",
+      "title": "Ontology 변경 후보를 검증하고 적용 버전을 바꾸기",
+      "readWhen": "변경 제안·후보 편집에서 저장한 뒤 검토를 보내거나, 근거 변경·승격·활성화·이전 버전 적용을 다룰 때.",
+      "aliases": [
+        "Ontology 후보 승격",
+        "semantic finding",
+        "baseRevision 검증",
+        "governance capability"
+      ],
+      "summary": "변경 제안은 비활성 후보로 저장한다. 검증과 승격을 거친 저장본에 한해 활성 참조를 갱신한다.",
+      "body": [
+        "• 후보는 unit ID·기준 revision·원문 범위를 가리킨다. 생략한 조건·예외·책임자·기간은 unresolved로 보존한다. 구조, 의미, 권한·공개와 영향 검사는 각각 입력 hash에 결합하고 누락·미평가를 구별한다. 원문을 연결한 것만으로 의미 검증을 통과시키지 않는다.",
+        "• 검토 발송은 현재 수신 권한과 후보 revision을 고정한다. 후보·근거가 달라지면 이전 판정은 stale이다. 직접 권한자는 범위·실제 권한·capability·정책으로 확인하고 위임받은 actor에만 유효 grant를 더 검사한다.",
+        "• 승격·활성화·롤백은 기준 revision과 권한 epoch를 대조한 원자적 갱신이다. 시각 편집이나 구조 검사 성공만으로 운영 지식을 다시 쓰지 않는다.",
+        "• Atlas의 후보 조작은 [초안 저장]·[검증]·[검토 요청]·[승격]·[적용 범위]의 [활성화]·[이전 버전으로 적용]을 구분한다. 검사나 초안 편집만으로 실행에 적용된 버전은 바뀌지 않는다."
+      ],
+      "sources": [
+        {
+          "path": "ideas/confirmed/EGDESK_INTERACTION_AND_ORCHESTRATION_CONTRACT.md",
+          "headings": [
+            "10. Ontology runtime과 Ontology View",
+            "1. Ontology resolution·semantic 검증·승격",
+            "직접 권한과 위임 행사"
+          ],
+          "sha256": "99e0689791a8844d3fecb879e9d324faba4ba3d37955550b0c473c480d56fc4a"
+        }
+      ],
+      "links": [
+        "concept/ontology",
+        "protocol/ontology-required-closure",
+        "protocol/atlas-ontology-cycle-binding"
+      ]
+    },
+    {
+      "id": "protocol/temporal-memory-evidence",
+      "kind": "protocol",
+      "area": "ontology",
+      "rankTier": 4,
+      "docStatus": "Locked",
+      "title": "지난 일을 물으면 당시 효력이 있던 근거를 찾는다",
+      "readWhen": "지난주에 적용된 모드·사용량·정책을 물을 때, 지금 설정과 과거 보고가 서로 다를 때",
+      "aliases": [
+        "시점 기준 근거",
+        "과거 적용 기록",
+        "MemBrain 사건 시각",
+        "당시 설정 조회"
+      ],
+      "summary": "질문이 가리킨 일·계정·세션·시각을 고정한 뒤 그때의 근거로 답한다.",
+      "body": [
+        "• 과거 보고 문구는 무엇을 보고했는지, 당시 계측은 어떤 범위의 사용량을 봤는지, 실행별 적용 기록은 실제 모드를 증명한다. 원문의 관찰·발언·접수·효력 시각을 함께 기록하되 서로 대신하지 않는다.",
+        "• 현재 설정이나 희망 설정으로 과거 적용을 추정하지 않는다. 알려진 관측·전언·복사·계산·추론과 계획을 각각 식별한다. 원문과 같은 문장을 찾은 것만으로 계획의 실제 이행이 증명되지 않는다.",
+        "• 특정 실행 확인과 기간 전체의 부재 증명은 범위가 다르다. 읽을 수 없는 범위와 충돌은 따로 밝힌다. 2026-12의 계약에서 과거 증거의 일반 DM 조회는 설계 상태다."
+      ],
+      "sources": [
+        {
+          "path": "ideas/confirmed/EGDESK_INTERACTION_AND_ORCHESTRATION_CONTRACT.md",
+          "headings": [
+            "MemBrain: 기억 후보를 고르는 것과 원본을 검증하는 것",
+            "그때의 일을 물으면 그때의 기록을 조회한다 (설계·일반 DM 미연결)"
+          ],
+          "sha256": "591d3f64eb9e08c15e53e25e3a9396ac6fb848220a48033c587434c884d860ed"
+        }
+      ],
+      "links": [
+        "protocol/decision-model",
+        "protocol/agent-llm-wiki"
+      ]
+    }
+  ]
+}

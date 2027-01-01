@@ -1506,8 +1506,10 @@ test('DEF-IME-03b & DEF-ARIA-02: EGDeskSurfaceOntology stage ignores IME/editabl
   // Verify legacy stage keydown checks isComposing/229 and editable targets
   assert.match(
     ONTOLOGY_JS,
-    /stage\.addEventListener\('keydown', \(ev\) => \{\s*if \(card\._ontologyGraph\?\.mapV2 === true\) return;\s*if \(ev\.isComposing \|\| ev\.keyCode === 229\) return;\s*const targetEl = ev\.target\?\.nodeType === 3 \? ev\.target\.parentElement : ev\.target;\s*if \(targetEl\?\.isContentEditable === true \|\| targetEl\?\.closest\?\.\('input, textarea, select, \[contenteditable\]'\)\) return;/,
+    /const onStageKey = \(ev\) => \{\s*if \(card\._ontologyGraph\?\.mapV2 === true\) return;\s*if \(ev\.isComposing \|\| ev\.keyCode === 229\) return;\s*const targetEl = ev\.target\?\.nodeType === 3 \? ev\.target\.parentElement : ev\.target;\s*if \(targetEl\?\.isContentEditable === true \|\| targetEl\?\.closest\?\.\('input, textarea, select, \[contenteditable\]'\)\) return;/,
   );
+  // 거르는 처리가 무대에 붙는 하나뿐인 키 처리여야 한다
+  assert.deepEqual(ONTOLOGY_JS.match(/stage\.addEventListener\('keydown', .*/g), ["stage.addEventListener('keydown', onStageKey);"]);
   // Verify minimap zoom tools reuse existing Korean titles as aria-label
   assert.match(ONTOLOGY_JS, /title: '확대', 'aria-label': '확대'/);
   assert.match(ONTOLOGY_JS, /title: '맞춤', 'aria-label': '맞춤'/);

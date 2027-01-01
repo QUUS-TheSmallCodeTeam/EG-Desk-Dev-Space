@@ -550,6 +550,7 @@ test('W48-1: deskBridgeFetchJson resolves pure BRIDGE_PORT_MODULE origin with ze
         return { ok: true, status: 200, json: async () => ({ ok: true, url }) };
       },
       executeDeskToolCommand: () => ({ ok: true, status: 200, result: { pong: true } }),
+      deskSurfaceObstruction: () => null,
     };
     vm.runInNewContext(`${deskFetchSrc}\n${briefFetchSrc}\n${cmdHandlerSrc}\nthis.api = { deskBridgeFetchJson, briefFetchJson, handleDeskCommandBridgeEvent };`, ctx);
     return ctx.api;

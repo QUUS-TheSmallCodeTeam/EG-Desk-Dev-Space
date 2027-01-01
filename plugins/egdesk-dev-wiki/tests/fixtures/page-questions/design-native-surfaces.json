@@ -1,0 +1,10 @@
+[
+  {
+    "query": "첨부가 하나도 없을 때 입력창에 빈 줄을 두는 게 맞아?",
+    "page": "rule/native-chat-composer"
+  },
+  {
+    "query": "입력칸에 붙임을 넣는 단추는 어느 쪽에 둬?",
+    "page": "rule/native-chat-composer"
+  }
+]

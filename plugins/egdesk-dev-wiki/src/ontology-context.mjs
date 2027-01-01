@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto'
-import { capabilityDeliveryScope, readOntologyTimeline } from './readers.mjs'
-import { asksAboutHooks, capabilityContext, historyQuestion, hookProviders, planInterest, questionProjection, runtimeQuestion, timelineProofs, turnQuestion } from './capability-evidence.mjs'
+import { capabilityDeliveryScope, readOntologyCodeLinks, readOntologyTimeline, searchOntology } from './readers.mjs'
+import { asksAboutHooks, capabilityContext, historyQuestion, hookProviders, hookQuestions, planInterest, questionProjection, runtimeQuestion, timelineProofs, turnQuestion, withoutCode } from './capability-evidence.mjs'
+import { asks, sentences } from './dev-space.mjs'
 
 // Only terms in the question select subjects. An occurrence belongs to one
 // snapshot. A concept can occur in different places, layers or time slices.
@@ -60,7 +61,7 @@ function hookBoundary(s,children) {
     }
     return ' · '+[...gaps,'실행','수신'].join('·')+'은 별도 확인'
   }
-  return facts.some(r=>r.proof.setting) ? ' · 목록·승인·활성화·실행은 별도 확인' : ''
+  return facts.some(r=>r.proof.setting || r.hookAspect==='declaration') ? ' · 목록·승인·활성화·실행은 별도 확인' : ''
 }
 
 const layerLabel = r => r.label+(r.layer==='physical'?'[물리]':'[가상]')
@@ -93,13 +94,14 @@ function composition(s,focus,linked,budget,scoped) {
   // of the observation or assign a count to a different branch.
   if (linked) return {text:full+hookBoundary(s,children),complete:true}
   const bounded=scoped || s.refs.some(r=>r.proof)
-  if (full.length<=(bounded?budget:360)) return {text:full,complete:true}
+  const limit=bounded ? budget : Math.min(Math.max(budget,0),480)
+  if (full.length<=limit) return {text:full,complete:true}
   // Show only a registered path to the selected occurrence and its direct parts.
   const path=[]
   for (let o=focus??root;o;o=s.refs.find(r=>r.refId===o.parentRef)) path.unshift(name(o))
   const parts=(children.get((focus??root).refId)??[]).slice(0,5).map(name)
   const partial=()=>path.join(' > ')+(parts.length?' ('+parts.join(', ')+')':'')+' · 일부 구성'
-  while (bounded && parts.length && partial().length>budget) parts.pop()
+  while (parts.length && partial().length>budget) parts.pop()
   return {text:partial(),complete:false}
 }
 
@@ -282,6 +284,24 @@ function structureQuestion(text) {
     (planQuestion(text) || /구조|설계|구성|계층|시간축|시간선|타임라인|과거|현재|물리|가상|주체|개념|실존|스냅샷|참조|snapshot|timeline|structure|concept|physical|virtual|\b(?:past|present)\b/.test(text))
 }
 
+const DEV_SPACE_SUBJECT = 'egdesk-dev-space'
+const OPAQUE_SUBJECT_ID = /^(?:cap|system)-[a-f0-9]{32}$/
+const MEETING_ONLY = /회의\s*일정|다음\s*회의|지난\s*회의/
+const DEV_SPACE_TOPIC = /egdesk-dev-space|\beg-?desk\b|이지데스크|개발\s*공간|기억\s*지도|파일\s*카드|캔버스\s*카드|책상\s*카드|오버레이|파이어폭스\s*(?:셸|화면)|헬퍼\s*브리지|브리지|개발\s*위키|위키\s*플러그인|결정\s*모델|decision[\s_-]?engine|gemini-decision|통합\s*mcp|egdesk\s*mcp|firefox[\s_-]?overlay|helper[\s_-]?bridge|membrain/
+const DEV_SPACE_LAYER_STATE = /(?:물리|가상)\s*(?:층|레이어)|레이어\s*(?:구조|상태|구분|투영|연결)|(?:현재|지금)\s*(?:구성|상태)|미래\s*계획/
+const DEV_SPACE_CONTEXT_CUE = /위키|화면|서버|카드|보드|책상|앱|플러그인|스냅샷|개념|노드|코드\s*연결/
+
+function devSpaceExplicit(text) {
+  if (!text || MEETING_ONLY.test(text)) return false
+  return DEV_SPACE_TOPIC.test(text) || /(?:온톨로지|ontology)/.test(text)
+}
+
+function devSpaceTopic(text) {
+  if (!text || MEETING_ONLY.test(text)) return false
+  if (devSpaceExplicit(text)) return true
+  return DEV_SPACE_LAYER_STATE.test(text) && DEV_SPACE_CONTEXT_CUE.test(text)
+}
+
 // Keep ordinary subject searches and provider-specific hook questions intact.
 // A reference is opaque and case-sensitive. Only display names are normalized.
 function locationRequest(query,refId) {
@@ -440,7 +460,7 @@ function locationView(graph,{ids,names,slices,transitions=false}) {
   return {graph:{snapshots,edges},focus,missing,transitions,moved}
 }
 
-export function describeTimeline(graph, query, max=1200, contract='', coverage, markShown, request, planMatches) {
+export function describeTimeline(graph, query, max=1200, contract='', coverage, markShown, request, planMatches, options={}) {
   if (typeof query!=='string' || !query.trim()) return ''
   const text=normalize(query.slice(0,16000))
   const architecture=structureQuestion(text)
@@ -453,7 +473,8 @@ export function describeTimeline(graph, query, max=1200, contract='', coverage, 
     return notice.length<=max?notice:''
   }
   if (location) graph=location.graph
-  const hooks=!location && asksAboutHooks(text)
+  const allowHooks=options?.allowHooks!==false
+  const hooks=!location && allowHooks && asksAboutHooks(text)
   const providers=hookProviders(text)
   const requested=hooks?providers:[]
   const linked=hooks && graph.snapshots.some(s=>s.refs.some(r=>r.hookProvider && r.proof))
@@ -487,12 +508,24 @@ export function describeTimeline(graph, query, max=1200, contract='', coverage, 
     }
     graph={snapshots,edges:graph.edges.filter(e=>visible.has(e.sourceRef)&&visible.has(e.targetRef))}
   }
+  const exampleOnly=new Map()
+  for (const s of graph.snapshots) {
+    exampleOnly.set(s.subjectId, (exampleOnly.get(s.subjectId) ?? true) && Boolean(s.example))
+  }
+  const devExplicit=!location && !requested.length && !linked && devSpaceExplicit(text)
+  const devFallback=!location && !requested.length && !linked && !devExplicit && devSpaceTopic(text)
   const subjects=new Map(), hits=new Set()
   for (const s of graph.snapshots) {
     if (location) {
       subjects.set(s.subjectId,1)
       for (const ref of s.refs) if (location.focus.has(ref.refId)) hits.add(ref.refId)
       continue
+    }
+    if (!OPAQUE_SUBJECT_ID.test(s.subjectId) && match(text, s.subjectId)) {
+      subjects.set(s.subjectId, Math.max(subjects.get(s.subjectId)??0, s.subjectId.length + 10))
+    }
+    if (devExplicit && !s.example && s.subjectId===DEV_SPACE_SUBJECT) {
+      subjects.set(s.subjectId, Math.max(subjects.get(s.subjectId)??0, 12))
     }
     for (const ref of s.refs) {
       const terms=[ref.label,ref.concept].filter(k=>match(text,k))
@@ -508,6 +541,11 @@ export function describeTimeline(graph, query, max=1200, contract='', coverage, 
       subjects.set(s.subjectId,Math.max(subjects.get(s.subjectId)??0,score))
     }
   }
+  if (!subjects.size && devFallback) {
+    for (const s of graph.snapshots) {
+      if (!s.example && s.subjectId===DEV_SPACE_SUBJECT) subjects.set(s.subjectId, 12)
+    }
+  }
   // Only an unqualified request can select comparison pairs by default.
   if (!subjects.size && compare &&
       /^(?:미래\s*)?계획(?:과|·|,|\s+대비)\s*(?:현재\s*)?관측[을의]?\s*(?:(?:비교|대조)(?:해\s*(?:줘|주세요))?)?[.?!]*$/.test(text.trim())) {
@@ -516,11 +554,20 @@ export function describeTimeline(graph, query, max=1200, contract='', coverage, 
   // A question about the ontology itself needs the shape of the visible
   // records, even if no individual server, module or part was named.
   if (!subjects.size && architecture) {
-    for (const s of graph.snapshots) subjects.set(s.subjectId, Math.max(subjects.get(s.subjectId)??0,
-      plansFirst && s.status==='planned'?(s.example?4:5):s.timeSlice==='present'?3:s.timeSlice==='future'?2:1))
+    for (const s of graph.snapshots) {
+      const realBonus=s.example ? 0 : (s.subjectId===DEV_SPACE_SUBJECT ? 12 : 10)
+      const sliceScore=plansFirst && s.status==='planned'?(s.example?4:5):s.timeSlice==='present'?3:s.timeSlice==='future'?2:1
+      subjects.set(s.subjectId, Math.max(subjects.get(s.subjectId)??0, realBonus + sliceScore))
+    }
   }
   if (!subjects.size) return ''
-  const chosen=[...subjects].sort((a,b)=>b[1]-a[1]).slice(0,3)
+  // Always rank observed subjects ahead of design examples, and prefer
+  // egdesk-dev-space when scores tie among observed subjects.
+  const chosen=[...subjects].sort((a,b)=>
+    Number(exampleOnly.get(a[0])) - Number(exampleOnly.get(b[0])) ||
+    b[1] - a[1] ||
+    Number(b[0]===DEV_SPACE_SUBJECT) - Number(a[0]===DEV_SPACE_SUBJECT)
+  ).slice(0,3)
   const lines=['EG-Desk 온톨로지 구성']
   let used=lines[0].length
   const add=line=>{
@@ -591,10 +638,12 @@ export function describeTimeline(graph, query, max=1200, contract='', coverage, 
       }
     }
     const turns=turnsFirst && snapshots.some(s=>s.refs.some(r=>r.hookAspect==='receipt'))
-    const historyLimit=concise && !plan && !turns ? (current.length?0:1) : 2
+    const devConcise=!location && !linked && !architecture && !historyQuestion(text) && !plansFirst && !compare &&
+      subject===DEV_SPACE_SUBJECT && !exampleOnly.get(subject)
+    const historyLimit=(concise && !plan && !turns) || devConcise ? (current.length?0:1) : 2
     const history=snapshots.filter(x=>x.timeSlice==='past').slice(0,historyLimit)
     const selected=[...current,...history]
-    if (plan && linked && !plansFirst) selected.splice(1,0,plan)
+    if (plan && !plansFirst && (linked || (!planInterest(text) && devConcise))) selected.splice(Math.min(1,current.length),0,plan)
     else if (plan) selected.unshift(plan)
     const tagFor=s=>{
       const sameSlice=selected.filter(x=>x.timeSlice===s.timeSlice)
@@ -614,7 +663,11 @@ export function describeTimeline(graph, query, max=1200, contract='', coverage, 
     const tag=tagFor(s)
     const base=s===plan && basis?' · 계획 기준 시점 '+when[basis.timeSlice]+tagFor(basis)+(basis.evidenceAt?' ('+basis.evidenceAt+')':''):''
     const now=!isPlan(s) && selected.find(x=>x.timeSlice==='present' && x.continuesFrom===s.snapshotId)
-    const prefix=heading+(s.example?'설계 예시 · ':'')+slice+' '+status+tag+at+base+' · '
+    // Commit-only changes are folded into a daily snapshot. The independent
+    // live reading may already have moved on to a different build.
+    const versionNote=!s.example && s.subjectId===DEV_SPACE_SUBJECT && s.timeSlice==='present'
+      ? ' · 판 번호는 기록 당시 기준, 더 최근 실측이 있으면 그 값을 우선' : ''
+    const prefix=heading+(s.example?'설계 예시 · ':'')+slice+' '+status+tag+at+base+versionNote+' · '
     const inventory=composition(s,focus,linked,max-used-prefix.length-3,Boolean(location))
     if (detail && (s===detail.plan || s===detail.observed) && !inventory.complete) detail=null
     const repeated=!location && !linked && now && included.has(now.snapshotId) && s.timeSlice==='past' &&
@@ -718,15 +771,16 @@ export function describeTimeline(graph, query, max=1200, contract='', coverage, 
   return lines.join('\n- ')
 }
 
-function projectTimeline(context,query,max,coverage,request) {
+function projectTimeline(context,query,max,coverage,request,options={}) {
   const {env,root,store}=context
   if (!query || !root || !env.EGDESK_DEV_WIKI_ONTOLOGY_PROFILE) return null
   try {
     const contract=/온톨로지|ontology/i.test(query) ? designSummary(store) : ''
     if (request===undefined) request=locationRequest(query,context.refId)
-    const projection=questionProjection(context,!request && asksAboutHooks(normalize(query.slice(0,16000))))
+    const allowHooks=options?.allowHooks!==false
+    const projection=questionProjection(context,!request && allowHooks && asksAboutHooks(normalize(query.slice(0,16000))))
     if (projection.graph && projection.planMatches instanceof WeakMap) projectedMatches.set(projection.graph,projection.planMatches)
-    const timeline=describeTimeline(projection.graph,query,max,contract,coverage,projection.markShown,request,projection.planMatches)
+    const timeline=describeTimeline(projection.graph,query,max,contract,coverage,projection.markShown,request,projection.planMatches,{allowHooks})
     return {timeline,capability:projection.capability,linked:projection.linked}
   } catch { return null }
 }
@@ -738,60 +792,115 @@ export function ontologyContext(context,query,max=1200,coverage){
 // Both MCP lookups use the topic to select a location. File hints only
 // augment ordinary evidence searches. Even an empty or omitted timeline
 // cannot authorize a fallback to observations from another branch.
-export function wikiLookupContext(context,topic='',{phase='search',query=topic}={}) {
+export function wikiLookupContext(context,topic='',query=topic) {
   const request=locationRequest(topic,context.refId)
-  const evidence=request?'':capabilityContext(context,{phase,query,max:1100})
+  const evidence=request?'':capabilityContext(context,{phase:'search',query,max:1100})
   const timeline=projectTimeline(context,topic,1400,undefined,request)?.timeline??''
   return {evidence,timeline}
 }
 
-// 일부 실행기는 첫 질문 전에 세션 시작 문맥 한 번만 보낸다. 시작 시점의
-// 공개 구성은 질문 이력과 분리해 같은 관측을 첫 질문에서 다시 조회할 수 있다.
-export function startupContext(context, max = 1140) {
-  if (max < 120) return ''
-  const budget = Math.min(820, max)
-  const fallback = source => capabilityContext(source, { phase:'start', max:budget })
-  const { env, root, store, delivery } = context
-  if (!env?.EGDESK_DEV_WIKI_ONTOLOGY_PROFILE || !root) return fallback(context)
-  let scope
-  try { scope = capabilityDeliveryScope(env, root, { pinnedOnly:true }) } catch { return fallback(context) }
-  if (!scope) return fallback(context)
+/** 배정문에는 훅이나 온톨로지라는 말이 흔히 섞인다. 그것이 지금 어떤지 묻는 문장과 자리를 짚은 문장만 남긴다. */
+export const stateQuestions = text => sentences(text).filter(line => hookQuestions(line).length || (asks(line) && (structureQuestion(withoutCode(line)) || locationRequest(line) || devSpaceTopic(normalize(withoutCode(line)))))).join('\n')
 
-  // 같은 구간의 과거 전달 기록으로 개별 근거를 먼저 걸러 내면 복구를 놓친다.
-  // 매번 같은 예산으로 두 부분을 만든 뒤, 비어 있는 부분까지 한 번에 비교한다.
-  const source = { ...context, delivery:undefined }
-  let timeline = '', evidence
-  try {
-    const view = questionProjection(source, true)
-    const path = describeTimeline(view.graph, 'hooks', budget, '', undefined, view.markShown)
-    if (path && view.linked && path.length <= max) {
-      evidence = view.capability({ phase:'start', max:max-path.length-2 })
-      timeline = path
-    }
-  } catch { /* 구성을 읽지 못해도 현재 공개된 개별 근거를 다시 확인한다. */ }
-  evidence ??= fallback(source)
-  if (delivery?.recording) {
-    const digest = text => text && createHash('sha256').update(scope + text).digest('hex')
-    const pathKey = digest(timeline), evidenceKey = digest(evidence)
-    try {
-      const prior = store.exchangeStartupContext(delivery.sessionId, delivery.agentKey, scope, pathKey, evidenceKey)
-      if (prior?.timeline === pathKey) timeline = ''
-      if (prior?.evidence === evidenceKey) evidence = ''
-    } catch { /* 기록할 수 없으면 이번에 확인한 공개 자료만 전달한다. */ }
-  }
-  return [timeline, evidence].filter(Boolean).join('\n\n')
-}
+const SHORT_ACK = /^(?:네|응|알겠(?:어|습니다)|고마워(?:요)?|감사합니다|계속(?:해| 진행해)?|ok(?:ay)?|thanks?)[.! ]*$/i
 
 export function questionContext(context,query='',max=1200) {
   const coverage={}
   // Advance the question cursor even when a short acknowledgement needs
   // neither a composition nor a second standalone evidence read.
-  if (/^(?:네|응|알겠(?:어|습니다)|고마워(?:요)?|감사합니다|계속(?:해| 진행해)?|ok(?:ay)?|thanks?)[.! ]*$/i.test(query.trim())) query=''
+  if (SHORT_ACK.test(query.trim())) query=''
   const request=locationRequest(query,context.refId)
-  const projection=projectTimeline(context,query,max,coverage,request)
+  // 훅을 말하기만 하고 어떤지 묻지 않으면 구성도 답을 바꾸지 않는다. 파일 경로에 든 이름도 그 대상을 묻는 말이 아니다.
+  const text=normalize(query.slice(0,16000)), hooks=asksAboutHooks(text)
+  const hookAsked=hooks && hookQuestions(text).length>0
+  const about=request || structureQuestion(text) || hookAsked
+  const clean=withoutCode(query)
+  const topicQuery=about ? query : !hooks ? clean : devSpaceTopic(normalize(clean)) ? clean : ''
+  const projection=projectTimeline(context,topicQuery,max,coverage,request,{allowHooks:!hooks || hookAsked})
   // Advance the cursor, but do not mix standalone facts about identically
   // named targets into an answer scoped to one verified location.
   const options={phase:'question',query:request?'':query,max,coverage}
   const evidence=projection ? projection.capability(options) : capabilityContext(context,options)
   return {timeline:projection?.timeline??'',linked:Boolean(projection?.linked),evidence,coverage}
+}
+
+const CODE_LINK_RELATIONS = Object.freeze({
+  implemented_in: '구현',
+  documented_in: '문서',
+  tested_by: '시험',
+  configured_in: '설정',
+  affects: '영향',
+  verified_by: '검증',
+  refers_to: '참조',
+})
+
+export function extractPromptCodeFiles(query) {
+  if (typeof query !== 'string' || !query.trim()) return []
+  const text = query.slice(0, 16000).normalize('NFC')
+  const found = new Set()
+  const add = raw => {
+    const clean = raw.replace(/^['"`(]+|['"`),:;!?]+$/g, '').replace(/^\.\//, '')
+    if (!clean || clean.includes('://') || clean.startsWith('/') || clean.includes('..')) return
+    found.add(clean)
+  }
+  for (const match of text.matchAll(/(?:^|[\s"'`(,=])([A-Za-z0-9_.-]+(?:\/[A-Za-z0-9_.-]+)+\.[A-Za-z0-9]{1,12})(?=$|[\s"'`),:;!?])/g)) add(match[1])
+  for (const match of text.matchAll(/(?:^|[\s"'`(,=])([A-Za-z0-9][A-Za-z0-9_.-]{1,100}\.(?:[cm]?js|ts|tsx|jsx|css|html|json|md|rs|py|sh|swift|mm|sql|toml|yaml|yml))(?=$|[\s"'`),:;!?])/g)) add(match[1])
+  return [...found].slice(0, 12)
+}
+
+function formatCodeLinkLine(link) {
+  const target = link.symbolName ? `${link.filePath}#${link.symbolName}` : link.filePath
+  const layerTag = link.layer === 'physical' ? '물리' : '가상'
+  const relTag = CODE_LINK_RELATIONS[link.relation] ?? link.relation
+  const statusTag = link.status === 'stale' ? '오래됨(stale)' : '활성'
+  const note = link.note ? ` · ${link.note}` : ''
+  return `${target}: ${link.conceptLabel}[${layerTag}] · ${relTag} · ${statusTag}${note}`
+}
+
+/**
+ * 파일 작업(PreToolUse) 또는 질문(UserPromptSubmit/PreInvocation)에 걸린
+ * 온톨로지 코드 연결을 1~3줄로 간결하게 투영한다. 예산과 중복 전달을 지킨다.
+ */
+export function ontologyCodeLinksContext(context, { files = [], query = '', max = 500, limit = 3 } = {}) {
+  try {
+    const { env, root, delivery } = context ?? {}
+    if (!env || !root || max < 80) return ''
+    const filePaths = [...new Set((Array.isArray(files) ? files : []).filter(f => typeof f === 'string' && f.trim()))]
+    let conceptIds
+    if (!filePaths.length) {
+      if (typeof query !== 'string' || !query.trim() || SHORT_ACK.test(query.trim())) return ''
+      for (const extracted of extractPromptCodeFiles(query)) filePaths.push(extracted)
+      const cleaned = withoutCode(query).trim()
+      if (cleaned) {
+        const hits = searchOntology(env, cleaned, 4, root)
+        if (hits?.length) conceptIds = hits.map(item => item.id)
+      }
+      if (!filePaths.length && !conceptIds?.length) return ''
+    }
+    const links = readOntologyCodeLinks(env, root, {
+      ...(filePaths.length ? { filePaths } : {}),
+      ...(conceptIds?.length ? { conceptIds } : {}),
+      limit: 12,
+    })
+    if (!links.length) return ''
+    const cap = Math.max(1, Math.min(limit, 3))
+    const scope = capabilityDeliveryScope(env, root) ?? ''
+    const recording = Boolean(delivery?.recording)
+    const header = 'EG-Desk 온톨로지 코드 연결'
+    const lines = [header]
+    let used = header.length
+    const told = recording ? new Set(context.store.deliveries(delivery.sessionId, delivery.agentKey).map(row => row.key)) : null
+    for (const link of links) {
+      if (lines.length - 1 >= cap) break
+      const line = formatCodeLinkLine(link)
+      const key = 'code-link:' + createHash('sha256').update(JSON.stringify([scope, link.id, link.status, link.filePath, link.symbolName ?? '', link.relation, link.layer, link.conceptLabel])).digest('hex')
+      if (told?.has(key)) continue
+      if (used + line.length + 3 > max) continue
+      if (recording && !delivery.once(key)) continue
+      lines.push(line)
+      used += line.length + 3
+      told?.add(key)
+    }
+    return lines.length > 1 ? lines.join('\n- ') : ''
+  } catch { return '' }
 }

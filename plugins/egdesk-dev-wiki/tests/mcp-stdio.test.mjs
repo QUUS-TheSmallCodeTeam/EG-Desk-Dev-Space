@@ -7,17 +7,19 @@ import path from 'node:path'
 import { execFileSync, spawnSync } from 'node:child_process'
 import { DatabaseSync } from 'node:sqlite'
 import { loadCatalog } from '../src/indexer.mjs'
-import { createServer } from '../src/mcp-server.mjs'
+import { SERVER_MODULES, createServer } from '../src/mcp-server.mjs'
 import { openDevWikiStore } from '../src/store.mjs'
-import { APP_DIR, HELPER_DIR, PLUGIN_ROOT, REPO_ROOT, WRAPPER, bytesContain, fakeSecrets, fixtureRepo, installed, isolatedEnv, mcpClient, tempDir } from './helpers.mjs'
+import { APP_DIR, HELPER_DIR, PLUGIN_ROOT, REPO_ROOT, WRAPPER, bytesContain, fakeSecrets, fixtureRepo, installed, isolatedEnv, mcpClient, tempDir, skipMeasuring } from './helpers.mjs'
 
 const CSS = `${APP_DIR}/overlay/CSS/eg-desk-surface.uc.css`
 const SEED_PAGES = new Map(loadCatalog().pages.map(page => [page.id, page]))
 const SEEDS = SEED_PAGES.size
+/** 씨앗에 걸린 파일 가운데 이름이 그대로 적힌 것. */
+const exactGlobs = () => [...SEED_PAGES.values()].flatMap(page => page.fileGlobs ?? []).filter(glob => !glob.includes('*'))
 /** 하위 프로세스 없이 서버에 바로 묻는다. 큰 목록을 끼워 넣어 볼 때만 쓴다. */
 const ask = async (server, name, args = {}) => { const { text } = (await server.handle({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: args } })).result.content[0]; return { text, data: JSON.parse(text) } }
-const TOOLS = ['wiki_bootstrap', 'wiki_catalog', 'wiki_search', 'wiki_get', 'wiki_for_files', 'wiki_record_correction', 'wiki_apply_correction', 'wiki_record_feedback', 'wiki_sync']
-const WRITERS = ['wiki_record_correction', 'wiki_apply_correction', 'wiki_record_feedback']
+const TOOLS = ['wiki_bootstrap', 'wiki_catalog', 'wiki_search', 'wiki_get', 'wiki_for_files', 'wiki_get_file_memo', 'wiki_record_file_memo', 'wiki_record_correction', 'wiki_apply_correction', 'wiki_record_feedback', 'wiki_sync']
+const WRITERS = ['wiki_record_file_memo', 'wiki_record_correction', 'wiki_apply_correction', 'wiki_record_feedback']
 const correction = { area: 'css', kind: 'rule', title: '동결 끝 줄 변경', readWhen: 'CSS를 고칠 때', note: '동결 끝 줄이 바뀐다', why: '구역을 새로 열었다', evidence: { kind: 'said', quote: '줄을 옮기자' } }
 
 test('처음 인사: 아는 판이면 그대로, 모르면 최신 판으로 답하고, 훅이 없는 엔진에게 첫 호출을 알려 준다', async t => {
@@ -39,6 +41,8 @@ test('처음 인사: 아는 판이면 그대로, 모르면 최신 판으로 답�
     assert.equal(tool.inputSchema.additionalProperties, false, tool.name)
     assert.ok(tool.inputSchema.properties.cwd && !(tool.inputSchema.required ?? []).includes('cwd'), tool.name)
     assert.equal(tool.annotations.readOnlyHint, !WRITERS.includes(tool.name))
+    // 위키에 켜 둔 결정 모델에는 찾는 말이 나간다. 환경 변수로 켜지 않았어도 그렇게 알린다.
+    assert.equal(tool.annotations.openWorldHint, ['wiki_bootstrap', 'wiki_search'].includes(tool.name), tool.name)
   }
   assert.equal(await mcp.close(), 0)
   assert.equal(mcp.stderr, '')
@@ -55,27 +59,53 @@ test('wiki_bootstrap: 적용 기준과 주제, 파일에 맞는 쪽을 8,000자 
   const full = await mcp.call('wiki_bootstrap', { topic: 'semantic zoom 문턱값', files: [CSS, `${APP_DIR}/helper/agent-wiki-runtime.mjs`] })
   for (const id of ['protocol/semantic-zoom', 'rule/surface-css', 'protocol/agent-llm-wiki']) assert.ok(full.data.included.includes(id), id)
   assert.ok(full.text.length <= 8000, `${full.text.length}자`)
-  const all = await mcp.call('wiki_bootstrap', { topic: '브리핑 온톨로지 결정 모델 카메라 사이드 독 자원 활용', files: (await mcp.call('wiki_catalog')).data.pages.flatMap(page => page.fileGlobs).filter(glob => !glob.includes('*')).slice(0, 20) })
+  const all = await mcp.call('wiki_bootstrap', { topic: '브리핑 온톨로지 결정 모델 카메라 사이드 독 자원 활용', files: exactGlobs().slice(0, 20) })
   assert.ok(all.text.length <= 8000 && all.data.omitted.length > 0)
   assert.ok(all.data.included.includes('rule/active-path'))
 })
 
-test('wiki_catalog: 모든 쪽이 본문 없이 12,000자 안에 들어가고, 갈래와 분야로 거를 수 있다', async t => {
+test('wiki_catalog: 본문 없이 12,000자 안에서 답하고, 갈래와 분야로 거르면 쪽마다 모든 칸이 있다', async t => {
   const { env, root } = fixtureRepo()
   const mcp = mcpClient(t, { env, cwd: root })
   const { text, data } = await mcp.call('wiki_catalog')
   assert.ok(text.length <= 12_000, `${text.length}자`)
-  assert.equal(data.pages.length, SEEDS)
-  assert.equal(data.truncated, undefined)
-  assert.ok(data.pages.every(page => page.aliases.length >= 3))
-  assert.ok(data.trimmed.includes('aliases') && data.pages.every(page => page.fileGlobs.length || !(SEED_PAGES.get(page.id).fileGlobs ?? []).length))
-  assert.deepEqual(Object.keys(data.pages[0]).sort(), ['aliases', 'area', 'fileGlobs', 'id', 'kind', 'pendingCount', 'readWhen', 'rev', 'title'])
+  assert.equal(data.total, SEEDS)
   assert.ok((await mcp.call('wiki_catalog', { kind: 'vision' })).data.pages.every(page => page.kind === 'vision'))
-  assert.deepEqual((await mcp.call('wiki_catalog', { area: 'css' })).data.pages.map(page => page.id), ['protocol/design-contrast', 'protocol/virtual-design', 'rule/has-audit', 'rule/surface-css'])
+  const css = (await mcp.call('wiki_catalog', { area: 'css' })).data
+  assert.deepEqual(css.pages.map(page => page.id).sort(), [...SEED_PAGES.values()].filter(page => page.area === 'css').map(page => page.id).sort())
+  assert.deepEqual(css.areas, { css: css.total })
+  assert.deepEqual(Object.keys(css.pages[0]).sort(), ['aliases', 'area', 'fileGlobs', 'id', 'kind', 'pendingCount', 'readWhen', 'rev', 'title'])
   const pinned = (await mcp.call('wiki_catalog', { pinnedOnly: true })).data
-  assert.equal(pinned.pages.length, 5)
+  assert.deepEqual([pinned.total, pinned.pages.length], [5, 5])
   assert.equal(pinned.trimmed, undefined, '넉넉하면 아무것도 줄이지 않는다')
   assert.deepEqual(pinned.pages.map(page => page.aliases.length), pinned.pages.map(page => SEED_PAGES.get(page.id).aliases.length))
+})
+
+test('wiki_catalog: 쪽이 수백 개면 제목과 분야별 쪽 수를 먼저 주고, 이어 보면 빠지는 쪽 없이 끝까지 간다', async () => {
+  const { env, root } = fixtureRepo()
+  const seed = loadCatalog()
+  const extra = Array.from({ length: 400 }, (_, i) => ({ ...seed.pages[0], id: `protocol/extra-${String(i).padStart(3, '0')}`, pinned: false, area: i % 4 ? 'extra' : 'other', title: `더한 화면 규칙 ${i}번의 이름`, links: [], fileGlobs: [] }))
+  const server = createServer({ env, cwd: root, catalog: { ...seed, pages: [...seed.pages, ...extra] } })
+  const ids = [...seed.pages, ...extra].map(page => page.id).sort()
+  const seen = []
+  let calls = 0
+  for (let after; calls < 20;) {
+    const { text, data } = await ask(server, 'wiki_catalog', after ? { after } : {})
+    calls += 1
+    assert.ok(text.length <= 12_000, `${text.length}자`)
+    assert.equal(data.total, ids.length)
+    assert.equal(data.areas.extra, 300)
+    assert.equal(Object.values(data.areas).reduce((sum, count) => sum + count, 0), ids.length)
+    assert.ok(data.pages.every(page => page.title && page.area))
+    seen.push(...data.pages.map(page => page.id))
+    if (!data.next) break
+    assert.equal(data.next, data.pages.at(-1).id)
+    after = data.next
+  }
+  assert.deepEqual(seen.toSorted(), ids, '겹치거나 빠지는 쪽이 없다')
+  assert.ok(calls <= 6, `${calls}번에 나눠 옴`)
+  const lost = await ask(server, 'wiki_catalog', { after: 'protocol/none' })
+  assert.deepEqual([lost.data.code, lost.data.message.includes('after')], ['NOT_FOUND', true])
 })
 
 test('wiki_search와 wiki_get: 찾은 쪽을 원문 줄 번호와 짝 시험까지 읽는다', async t => {
@@ -109,12 +139,17 @@ test('wiki_for_files: 상대, 절대, worktree 경로에 같은 규칙과 짝 �
   const { env, root, addWorktree } = fixtureRepo()
   const tree = addWorktree('작업 나무')
   const mcp = mcpClient(t, { env, cwd: root })
+  const old = `${APP_DIR}/scripts/egdesk-design-v9-haslite.test.mjs`
+  fs.mkdirSync(path.join(root, APP_DIR, 'scripts'), { recursive: true })
+  fs.writeFileSync(path.join(root, old), "const old = git(['show', `${BASE}:a.css`])\n")
   const { data } = await mcp.call('wiki_for_files', { paths: [CSS, path.join(tree, CSS), `${APP_DIR}/docs/design/EGDESK_STATE_TABLE.md`, 'package.json'] })
+  assert.equal(data.files[0].testCommands[1], `node --test --test-concurrency=1 ${old}`)
+  assert.ok(data.text.includes(`짝 시험: ${data.files[0].testCommands[1]}`))
+  assert.deepEqual((await mcp.call('wiki_get', { ids: ['rule/surface-css'] })).data.pages[0].testCommands, data.files[0].testCommands)
   assert.deepEqual(data.files.map(file => file.ids), [['rule/surface-css'], ['rule/surface-css'], ['protocol/state-table'], []])
   assert.deepEqual(data.files[2].testCommands, [`node --test --test-concurrency=2 ${APP_DIR}/scripts/egdesk-state-table-doc.test.mjs`])
   assert.equal(data.text.split('L1..L17856').length, 2, '같은 쪽은 한 번만 싣는다')
-  const catalog = (await mcp.call('wiki_catalog')).data.pages
-  const paths = catalog.flatMap(page => page.fileGlobs).filter(glob => !glob.includes('*')).slice(0, 20)
+  const paths = exactGlobs().slice(0, 20)
   const many = await mcp.call('wiki_for_files', { paths })
   assert.ok(many.text.length <= 8000, `${many.text.length}자`)
   assert.equal(many.data.files.length, 20)
@@ -217,6 +252,17 @@ test('읽기 전용 bootstrap이 브리지 응답을 기다릴 때 다른 연결
   assert.equal(after.text.includes(first.id), false)
 })
 
+test('재접속을 알리려고 지켜보는 목록에 서버가 부르는 플러그인 모듈이 빠짐없이 든다', () => {
+  const seen = new Set()
+  const walk = file => {
+    if (seen.has(file) || path.relative(PLUGIN_ROOT, file).startsWith('..')) return
+    seen.add(file)
+    for (const [, name] of fs.readFileSync(file, 'utf8').matchAll(/(?:\bfrom|\bimport)\s*\(?\s*'(\.[^']+\.mjs)'/g)) walk(path.resolve(path.dirname(file), name))
+  }
+  walk(path.join(PLUGIN_ROOT, 'src', 'mcp-server.mjs'))
+  assert.deepEqual([...seen].filter(file => !SERVER_MODULES.includes(file)).map(file => path.relative(PLUGIN_ROOT, file)), [])
+})
+
 test('서버 시작 후 설치본의 모듈 내용이 바뀌면 동기화와 시작 글에 재접속 안내가 남는다', async t => {
   const { env, root, dir, plugin } = installed({ extraEnv: { EGDESK_DEV_WIKI_READONLY: 'on' } })
   // 작업 저장소 밖에 둔 임시 설치본만 교체한다.
@@ -267,10 +313,11 @@ test('서버 시작 후 설치본의 모듈 내용이 바뀌면 동기화와 시
   fs.renameSync(file, `${file}.saved`)
   const missing = await fresh.call('wiki_sync')
   assert.ok(missing.data.ok && !missing.text.includes(dir))
-  assert.deepEqual(missing.data.serverCode, { status: 'unknown', note: '서버 모듈 파일 변경 여부 확인 안 됨.' })
+  // 새 판에서 연 대화는 판을 되돌리면 옛 판에 없는 파일을 겪는다. 확인하지 못한 것이 아니라 바뀐 것이다.
+  assert.deepEqual([missing.data.serverCode.status, missing.data.serverCode.reconnectRequired], ['changed', true])
   if (process.platform !== 'win32') {
     fs.symlinkSync(`${file}.saved`, file)
-    assert.deepEqual((await fresh.call('wiki_bootstrap')).data.serverCode, missing.data.serverCode)
+    assert.deepEqual((await fresh.call('wiki_bootstrap')).data.serverCode, { status: 'unknown', note: '서버 모듈 파일 변경 여부 확인 안 됨.' })
     fs.unlinkSync(file)
   }
   replace('c')
@@ -306,6 +353,7 @@ test('wiki_sync: 원문이 사라지거나 바뀐 것이 아주 많아도 12,000
 test('곁들이는 온톨로지와 메모가 아무리 커도 찾기와 시작 글은 한도를 지키고, 찾은 쪽이 먼저 남는다', async () => {
   const { env, root } = fixtureRepo()
   const profile = path.join(env.EGDESK_DATA_DIR, 'ontology', 'profiles', 'c'.repeat(64))
+  skipMeasuring(env, 'c'.repeat(64))
   fs.mkdirSync(profile, { recursive: true, mode: 0o700 })
   const db = new DatabaseSync(path.join(profile, 'ontology.sqlite'))
   db.exec(`CREATE TABLE ontology_meta (id INTEGER PRIMARY KEY, envelope_json TEXT); INSERT INTO ontology_meta VALUES (1, '{}');
@@ -339,6 +387,7 @@ test('온톨로지에서 기억 금지로 적힌 것은 어디에 어떻게 적�
   const { env, root } = fixtureRepo()
   const { openOntologyStore } = await import(path.join(HELPER_DIR, 'egdesk-ontology-store.mjs'))
   const profile = path.join(env.EGDESK_DATA_DIR, 'ontology', 'profiles', 'b'.repeat(64))
+  skipMeasuring(env, 'b'.repeat(64))
   fs.mkdirSync(profile, { recursive: true, mode: 0o700 })
   const dbPath = path.join(fs.realpathSync(profile), 'ontology.sqlite')
   const raw = fs.readFileSync(path.join(REPO_ROOT, APP_DIR, 'overlay/resources/ontology/graph.json'))
@@ -350,6 +399,12 @@ test('온톨로지에서 기억 금지로 적힌 것은 어디에 어떻게 적�
   const counts = async () => (await ask(server, 'wiki_sync')).data.ontology
   const search = async query => ((await ask(server, 'wiki_search', { query, limit: 1 })).data.ontology ?? []).map(item => item.id)
   const plain = await counts()
+  const query = '카드와 원본 참조'
+  const expected = { tool: 'egdesk', action: 'desk_arrange', relation: 'binds',
+    args: { openCards: [{ kind: 'ontology', subjectId: 'egdesk.card', relatedId: 'source.ref' }] } }
+  assert.deepEqual((await ask(server, 'wiki_search', { query })).data.deskLink, expected)
+  assert.deepEqual((await ask(server, 'wiki_bootstrap', { topic: query })).data.deskLink, expected)
+  assert.equal((await ask(server, 'wiki_search', { query: '무관한검색어베타' })).data.deskLink, undefined)
   let position = 9000
   const add = (id, payload = {}, type = 'product_concept') => db.prepare('INSERT INTO ontology_concepts (id, type, layer, source_path, body, position, payload_json) VALUES (?, ?, ?, ?, ?, ?, ?)')
     .run(id, type, 'space', `ontology/${id}.md`, '쿼카바라 기록', (position += 1), JSON.stringify({ id, label: '쿼카바라', ...payload }))
@@ -381,11 +436,18 @@ test('온톨로지에서 기억 금지로 적힌 것은 어디에 어떻게 적�
   for(const [id,attrs,declaredBy] of relations) edge.run(id,id,declaredBy||null,++position,JSON.stringify(attrs))
   const scopedQuery = await ask(server, 'wiki_search', { query:'쿼카바라',limit:1 })
   assert.deepEqual(scopedQuery.data.ontology.find(row=>row.id==='q.open').edges,['public-link -> egdesk.agenda'])
+  const reverse = (await ask(server, 'wiki_search', { query:'보드와 쿼카바라', limit:1 })).data.ontology
+  const incoming = reverse.find(item => item.id === 'egdesk.agenda').incomingEdges
+  assert.deepEqual(incoming.filter(edge => edge.source === 'q.open'), [{ source: 'q.open', relation: 'public-link' }])
+  assert.doesNotMatch(JSON.stringify(reverse), /each-|q\.scoped/)
   assert.equal((await counts()).edges,plain.edges+1)
   const { source, target } = db.prepare("SELECT source, target FROM ontology_edges WHERE source = 'egdesk.agenda' LIMIT 1").get()
   save({ ...envelope, prohibitions: [{ nodeId: target }] })
   const left = (await ask(server, 'wiki_search', { query: 'agenda' })).data.ontology.find(item => item.id === source)
   assert.ok(!left || left.edges.every(edge => !edge.endsWith(`-> ${target}`)), '금지된 것으로 가는 연결도 빠진다')
+  save({ ...envelope, tombstones: [{ nodeId: 'source.ref' }] })
+  const retired = (await ask(server, 'wiki_search', { query })).data
+  assert.equal(retired.deskLink, undefined)
   db.exec('DROP TABLE ontology_meta')
   assert.deepEqual(await counts(), { available: false }, '금지 목록을 읽을 수 없으면 아무 개념도 주지 않는다')
   db.close()
@@ -410,6 +472,7 @@ test('온톨로지와 코드 지도가 있으면 제품 개념과 파일 메모�
   const { env, root } = fixtureRepo()
   const { openOntologyStore } = await import(path.join(HELPER_DIR, 'egdesk-ontology-store.mjs'))
   const profile = path.join(env.EGDESK_DATA_DIR, 'ontology', 'profiles', 'a'.repeat(64))
+  skipMeasuring(env, 'a'.repeat(64))
   fs.mkdirSync(profile, { recursive: true, mode: 0o700 })
   const dbPath = path.join(fs.realpathSync(profile), 'ontology.sqlite')
   const raw = fs.readFileSync(path.join(REPO_ROOT, APP_DIR, 'overlay/resources/ontology/graph.json'))
@@ -444,6 +507,18 @@ test('온톨로지와 코드 지도가 있으면 제품 개념과 파일 메모�
   assert.deepEqual(files.data.files[0].codeMap.map(item => [item.path, item.kind, item.stale]), [[CSS, 'rule', false], [`${APP_DIR}/overlay`, 'note', true]])
   assert.equal(files.text.includes(fakeSecrets().openai), false)
   assert.ok((await mcp.call('wiki_bootstrap', { topic: 'agenda' })).data.ontology.some(item => item.id === 'egdesk.agenda'))
+  for (const [term, id] of [['카드', 'egdesk.card'], ['카드는'.normalize('NFD'), 'egdesk.card'], ['Card', 'egdesk.card'],
+    ['책상', 'egdesk.desk'], ['보드', 'egdesk.agenda'], ['온톨로지', 'egdesk.ontology.index'], ['원본 참조', 'source.ref']]) {
+    for (const [name, args] of [['wiki_search', { query: term }], ['wiki_bootstrap', { topic: term }]]) {
+      const response = await mcp.call(name, args)
+      assert.equal(response.data.ontology?.[0]?.id, id, name + ' ' + term)
+      assert.ok(response.text.length <= (name === 'wiki_search' ? 12000 : 8000))
+    }
+  }
+  const pair = (await mcp.call('wiki_search', { query: '카드와 원본 참조는 어떻게 이어져?' })).data.ontology
+  assert.equal(pair.find(row => row.id === 'egdesk.card').edges[0], 'binds -> source.ref')
+  assert.deepEqual(pair.find(row => row.id === 'source.ref').incomingEdges[0], { source: 'egdesk.card', relation: 'binds' })
+  assert.equal((await mcp.call('wiki_search', { query: '신용카드' })).data.ontology.some(row => row.id === 'egdesk.card'), false)
   const sync = (await mcp.call('wiki_sync')).data
   assert.equal(sync.ontology.available, true)
   assert.ok(sync.ontology.concepts > 50 && sync.ontology.edges > 50)
@@ -474,16 +549,51 @@ test('어느 작업 폴더인지: cwd 인자, 환경변수, 실행 폴더 차례
   assert.ok((await required(fromPlugin)).every(Boolean))
   const missing = await fromPlugin.call('wiki_catalog')
   assert.deepEqual([missing.isError, missing.data.code, missing.data.message.includes('cwd')], [true, 'CWD_REQUIRED', true])
-  assert.equal((await fromPlugin.call('wiki_catalog', { cwd: tree })).data.pages.length, SEEDS)
+  assert.equal((await fromPlugin.call('wiki_catalog', { cwd: tree })).data.total, SEEDS)
 
   assert.ok((await required(mcpClient(t, { env: { ...env, EGDESK_DEV_WIKI_ROOT: root }, cwd: PLUGIN_ROOT }))).every(value => !value))
   assert.ok((await required(mcpClient(t, { env: { ...env, CLAUDE_PROJECT_DIR: root }, cwd: dir }))).every(value => !value))
+  // 지정한 폴더가 없으면 서버가 뜬 저장소로 넘어가지 않고, 상대 경로도 풀지 않는다. 절대 경로로 받은 폴더는 그대로 쓴다.
+  for (const EGDESK_DEV_WIKI_ROOT of ['does-not-exist', '   ', path.join(root, 'none')]) {
+    const broken = mcpClient(t, { env: { ...env, EGDESK_DEV_WIKI_ROOT, CLAUDE_PROJECT_DIR: root }, cwd: root })
+    assert.ok((await required(broken)).every(Boolean))
+    for (const args of [{}, { cwd: '.' }, { cwd: 'docs' }]) {
+      const refused = await broken.call('wiki_catalog', args)
+      assert.deepEqual([refused.isError, refused.data.code], [true, 'CWD_REQUIRED'], JSON.stringify(args))
+      assert.match(refused.data.message, /EGDESK_DEV_WIKI_ROOT[\s\S]*절대 경로/)
+      assert.equal(refused.text.includes(dir), false)
+    }
+    assert.equal((await broken.call('wiki_catalog', { cwd: tree })).data.total, SEEDS)
+  }
+  assert.ok((await required(mcpClient(t, { env: { ...env, EGDESK_DEV_WIKI_ROOT: '' }, cwd: root }))).every(value => !value))
+  const relative = mcpClient(t, { env: { ...env, EGDESK_DEV_WIKI_ROOT: path.basename(tree) }, cwd: dir })
+  assert.ok((await required(relative)).every(value => !value))
+  assert.equal((await relative.call('wiki_catalog')).data.total, SEEDS)
+
   const outside = mcpClient(t, { env, cwd: dir })
   assert.ok((await required(outside)).every(Boolean))
   const other = await outside.call('wiki_bootstrap', { cwd: dir })
   assert.deepEqual([other.isError, other.data.code], [true, 'NOT_EGDESK_REPO'])
   assert.equal(other.text.includes(dir), false, '오류 글에 폴더 경로를 싣지 않는다')
   assert.equal(fs.existsSync(path.join(env.EGDESK_DATA_DIR, 'agent-wiki')), true)
+})
+
+test('작업 폴더를 모르는 채 뜬 서버는 상대 경로나 글자가 아닌 cwd를 풀지 않고, 아는 서버는 상대 경로도 받는다', async t => {
+  const { env, root, dir } = fixtureRepo()
+  // 플러그인 폴더에서 ../..은 이 플러그인을 담은 저장소라, 풀면 사용자가 고르지 않은 저장소를 읽게 된다.
+  for (const cwd of [PLUGIN_ROOT, path.join(PLUGIN_ROOT, 'src'), dir]) {
+    const lost = mcpClient(t, { env, cwd })
+    for (const value of ['.', '..', '../..', './', 'src', path.basename(root), '', ' ', '~', 3, null, [root], { path: root }]) {
+      const refused = await lost.call('wiki_catalog', { cwd: value })
+      assert.deepEqual([refused.isError, refused.data.code], [true, 'CWD_REQUIRED'], JSON.stringify(value))
+      assert.match(refused.data.message, /^cwd에 [\s\S]*절대 경로/, '폴더 지정이 틀린 것은 아니므로 그 까닭은 붙이지 않는다')
+      assert.equal(refused.text.includes(dir), false)
+    }
+    assert.equal(fs.existsSync(env.EGDESK_DATA_DIR), false, '거절한 호출은 위키를 열지 않는다')
+  }
+  assert.equal((await mcpClient(t, { env, cwd: PLUGIN_ROOT }).call('wiki_catalog', { cwd: root })).data.total, SEEDS)
+  const known = mcpClient(t, { env, cwd: root })
+  for (const cwd of ['.', 'docs']) assert.equal((await known.call('wiki_catalog', { cwd })).data.total, SEEDS, cwd)
 })
 
 test('깨진 줄, 4 MiB를 넘는 줄, 묶음, 모르는 메서드와 도구에도 규격대로 답하고 계속 돈다', async t => {

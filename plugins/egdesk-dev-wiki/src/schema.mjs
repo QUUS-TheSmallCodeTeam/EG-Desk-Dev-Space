@@ -151,6 +151,8 @@ export const RULE_CHANGE_KINDS = Object.freeze([
 export const FEEDBACK_CUES = Object.freeze(['refocus', 'reconsider', 'precedence', 'broaden'])
 export const PROMPT_ROUTES = Object.freeze(['local', 'model', 'fallback'])
 export const PROMPT_STAGES = Object.freeze(['none', 'blocked', 'attempted', 'answered', 'unconfirmed', 'invalidReply'])
+export const PROMPT_EDITION_LIMIT = 32
+export const PROMPT_EDITION_BYTES = 8192
 export const DECISION_ROUTE_CHANNELS = Object.freeze(['common', 'antigravity'])
 export const DECISION_ROUTE_PURPOSES = Object.freeze(['prompt', 'delegation', 'assignment'])
 export const ASSIGNMENT_ROUTE_EVENTS = Object.freeze(['switchOff', 'switchOn', 'local'])
@@ -186,7 +188,7 @@ const INDEX_TABLES = {
     },
   },
   dev_wiki_revisions: {
-    columns: { page_id: 'TEXT NOT NULL', rev: 'INTEGER NOT NULL', title: 'TEXT NOT NULL', body: 'TEXT NOT NULL', written_by: "TEXT NOT NULL DEFAULT 'ai'", at: 'TEXT NOT NULL' },
+    columns: { page_id: 'TEXT NOT NULL', rev: 'INTEGER NOT NULL', title: 'TEXT NOT NULL', body: 'TEXT NOT NULL', written_by: "TEXT NOT NULL DEFAULT 'ai'", at: 'TEXT NOT NULL', about_json: "TEXT NOT NULL DEFAULT '{}'" },
     key: 'page_id, rev',
   },
   dev_wiki_file_rules: {
@@ -309,6 +311,46 @@ const INDEX_TABLES = {
       at: "TEXT NOT NULL CHECK (strftime('%Y-%m-%dT%H:%M:%fZ', at) IS at)",
     },
   },
+  // 다음 직접 요청 또는 초기화가 앞선 답 점검을 만료시킨다. 원문과 대화 번호는 넣지 않는다.
+  session_answer_checks: {
+    columns: {
+      serial: 'INTEGER PRIMARY KEY REFERENCES session_prompt_heads(serial) ON DELETE CASCADE',
+      turn_hash: traceHash('turn_hash', true),
+      candidate_no: 'INTEGER CHECK (candidate_no IS NULL OR candidate_no BETWEEN 1 AND 9999999)',
+    },
+  },
+  // 종료 점검의 재개 표지. 원문 대신 현재 요청·직전 답·이미 짚은 일의 지문만 남긴다.
+  session_answer_review_state: {
+    columns: {
+      serial: 'INTEGER PRIMARY KEY REFERENCES session_answer_checks(serial) ON DELETE CASCADE',
+      prompt_hash: traceHash('prompt_hash', true),
+      answer_hash: traceHash('answer_hash', true),
+      continued: 'INTEGER NOT NULL DEFAULT 0 CHECK (continued BETWEEN 0 AND 8)',
+      revised: 'INTEGER NOT NULL DEFAULT 0 CHECK (revised IN (0, 1))',
+      tool_used: 'INTEGER NOT NULL DEFAULT 0 CHECK (tool_used IN (0, 1))',
+      reasons_json: "TEXT NOT NULL DEFAULT '[]' CHECK (json_valid(reasons_json) AND json_type(reasons_json) = 'array' AND json_array_length(reasons_json) <= 8)",
+    },
+  },
+  t3_answer_review_state: {
+    columns: {
+      scope_hash: traceHash('scope_hash') + ' PRIMARY KEY',
+      anchor_hash: traceHash('anchor_hash'),
+      run_hash: traceHash('run_hash'),
+      answer_hash: traceHash('answer_hash'),
+      at: 'INTEGER NOT NULL',
+      continued: 'INTEGER NOT NULL CHECK (continued BETWEEN 0 AND 8)',
+      revised: 'INTEGER NOT NULL CHECK (revised IN (0, 1))',
+      tool_used: 'INTEGER NOT NULL CHECK (tool_used IN (0, 1))',
+      reasons_json: "TEXT NOT NULL CHECK (json_valid(reasons_json) AND json_type(reasons_json) = 'array' AND json_array_length(reasons_json) <= 8)",
+    },
+  },
+  // 확인을 청한 답은 내용 대신 지문만 둔다. 다음 직접 발언이 오면 함께 지운다.
+  session_wiki_confirmations: {
+    columns: {
+      serial: 'INTEGER PRIMARY KEY REFERENCES session_prompt_heads(serial) ON DELETE CASCADE',
+      answer_hash: traceHash('answer_hash'),
+    },
+  },
   // 동의를 켜기 전에 시작한 요청은 늦게 끝나도 기록하지 않는다. 다음 요청이나 만료 때 함께 사라진다.
   session_prompt_exclusions: {
     columns: { serial: 'INTEGER PRIMARY KEY REFERENCES session_prompt_heads(serial) ON DELETE CASCADE' },
@@ -348,6 +390,19 @@ const INDEX_TABLES = {
         (strftime('%Y-%m-%dT%H:%M:%fZ', deadline, '+0 days') IS deadline AND deadline > saved_at))`,
       tier: `TEXT CHECK (tier IS NULL OR tier IN ('withdraw','standard','fast'))
         CHECK (deadline IS NOT NULL OR tier IS NOT NULL)`,
+    },
+    key: traceKey,
+    parent: 'session_prompt_traces',
+  },
+  // 새로 준비한 안내에 들어간 판만 순서대로 둔다. 쪽 이름과 원문은 저장하지 않는다.
+  session_prompt_editions: {
+    columns: {
+      context_key: traceHash('context_key'), serial: traceInteger('serial'), scope_hash: traceHash('scope_hash'),
+      editions_json: `TEXT NOT NULL CHECK (typeof(editions_json) = 'text'
+        AND length(CAST(editions_json AS BLOB)) BETWEEN 1 AND ${PROMPT_EDITION_BYTES}
+        AND instr(editions_json, char(0)) = 0 AND json_valid(editions_json)
+        AND json_type(editions_json) = 'array' AND json_array_length(editions_json) BETWEEN 1 AND ${PROMPT_EDITION_LIMIT})`,
+      binding_hash: traceHash('binding_hash'),
     },
     key: traceKey,
     parent: 'session_prompt_traces',
@@ -414,8 +469,53 @@ const INDEX_TABLES = {
       request_id: 'TEXT PRIMARY KEY', month: 'TEXT NOT NULL', kind: 'TEXT NOT NULL', provider: "TEXT NOT NULL DEFAULT 'gemini'", model: "TEXT NOT NULL DEFAULT 'gemini-decision-2'",
       status: "TEXT NOT NULL CHECK (status IN ('reserved', 'settled', 'denied', 'unmetered'))", reserved_tokens: 'INTEGER NOT NULL DEFAULT 0', input_tokens: 'INTEGER NOT NULL DEFAULT 0',
       estimated_tokens: 'INTEGER NOT NULL DEFAULT 0', price_per_1m_usd: 'REAL NOT NULL DEFAULT 0.1', cost_usd: 'REAL NOT NULL DEFAULT 0', latency_ms: 'INTEGER', error_code: 'TEXT', created_at: 'TEXT NOT NULL', settled_at: 'TEXT',
+      cached_tokens: 'INTEGER NOT NULL DEFAULT 0',
     },
     index: 'month, status',
+  },
+  wiki_routing_state: {
+    columns: { scope_key: 'TEXT NOT NULL', slot: 'TEXT NOT NULL', value_json: 'TEXT NOT NULL', at: 'TEXT NOT NULL' },
+    key: 'scope_key, slot', index: 'at',
+  },
+  // T3 기록을 다시 찾아 판을 고치는 데 필요한 지문과 처리 상태만 적는다.
+  editor_signals: {
+    columns: {
+      scope: 'TEXT NOT NULL', digest: 'TEXT NOT NULL', at: 'INTEGER NOT NULL',
+    },
+    key: 'scope, digest',
+  },
+  editor_jobs: {
+    columns: {
+      scope: 'TEXT NOT NULL', source_id: 'TEXT NOT NULL', digest: 'TEXT NOT NULL', said_at: 'TEXT NOT NULL',
+      queued_at: 'INTEGER NOT NULL', state: "TEXT NOT NULL CHECK (state IN ('queued','ignored','saved','deferred'))",
+      attempts: 'INTEGER NOT NULL DEFAULT 0', failures: 'INTEGER NOT NULL DEFAULT 0', retry_at: 'INTEGER NOT NULL DEFAULT 0', failure: 'TEXT',
+    },
+    key: 'scope, source_id', index: 'scope, state, retry_at',
+  },
+  editor_leases: {
+    columns: {
+      scope: 'TEXT PRIMARY KEY', token: 'TEXT NOT NULL', until_at: 'INTEGER NOT NULL', scanned_at: 'INTEGER NOT NULL',
+    },
+  },
+  editor_upkeep: {
+    columns: { job_key: 'TEXT NOT NULL', retry_at: 'INTEGER NOT NULL' },
+    key: 'job_key',
+  },
+  // 한 번에 되지 않은 손질을 몇 번 해 봤는지. 자꾸 막히는 일이 남는 차례를 다 쓰지 않게 한다.
+  editor_tries: {
+    columns: { job_key: 'TEXT PRIMARY KEY', tries: 'INTEGER NOT NULL' },
+  },
+  // 저장소의 커밋을 어디까지 보았는지, 마지막으로 정리 담당에게 보인 때, 답을 얻지 못하고 지나간 묶음.
+  editor_commits: {
+    columns: { scope: 'TEXT PRIMARY KEY', revision: 'TEXT NOT NULL', reviewed_at: 'INTEGER NOT NULL', skipped_json: "TEXT NOT NULL DEFAULT '[]'" },
+  },
+  editor_calls: {
+    columns: { scope: 'TEXT NOT NULL', kind: 'TEXT NOT NULL', calls: 'INTEGER NOT NULL', elapsed_ms: 'INTEGER NOT NULL' },
+    key: 'scope, kind',
+  },
+  editor_page_work: {
+    columns: { page_id: 'TEXT NOT NULL', kind: 'TEXT NOT NULL', data_json: 'TEXT NOT NULL' },
+    key: 'page_id, kind',
   },
   // 앞 답에 대한 반응(feedback-tracker.mjs). 말, 인용, 직전 답을 담을 열이 없다.
   turn_feedback: {
@@ -440,18 +540,31 @@ const isBusy = error => (error?.errcode & 0xff) === 5 || (error?.errcode & 0xff)
 const isDamage = error => [11, 26].includes(error?.errcode & 0xff) || /malformed|not a database/i.test(error?.message ?? '')
 const sleeper = new Int32Array(new SharedArrayBuffer(4))
 
+let lockLimit = Infinity
+/** 훅은 엔진이 정한 시한에 끊긴다. 다른 프로세스가 잠근 파일은 이때까지만 기다린다. */
+export const waitForLocksUntil = at => { lockLimit = at }
+
+/** 남은 시간이 이 연결이 기다리는 시간보다 짧으면 남은 만큼만 기다리게 한다. 때가 지났어도 다른 훅이 잠깐 쓰는 만큼(0.1초)은 기다린다. */
+function shortenWait(db) {
+  const left = Math.max(100, Math.floor(lockLimit - Date.now()))
+  if (left < 5000 && left < db.prepare('PRAGMA busy_timeout').get().timeout) db.exec(`PRAGMA busy_timeout=${left};`)
+}
+
 /** 여러 프로세스가 동시에 처음 열 때의 잠금만 짧게 다시 해 본다. */
 export function retryBusy(action, attempts = 25) {
   for (let attempt = 0; ; attempt += 1) {
     try { return action() } catch (error) {
-      if (!isBusy(error) || attempt >= attempts - 1) throw error
+      if (!isBusy(error) || attempt >= attempts - 1 || Date.now() >= lockLimit) throw error
       Atomics.wait(sleeper, 0, 0, Math.min(80, 8 * (attempt + 1)) + Math.floor(Math.random() * 6))
     }
   }
 }
 
-export function transaction(db, action) {
-  retryBusy(() => db.exec('BEGIN IMMEDIATE'))
+export function transaction(db, action, attempts) {
+  retryBusy(() => {
+    shortenWait(db)
+    try { db.exec('BEGIN IMMEDIATE') } finally { shortenWait(db) } // 기다리다 때가 지났으면 이 연결의 다음 문장도 오래 기다리지 않는다.
+  }, attempts)
   try {
     const result = action()
     db.exec('COMMIT')
@@ -497,12 +610,14 @@ function preparePrivateFile(file) {
 const CHECK_BYTES = 2 * 1024 * 1024
 
 /** 본체와 같은 설정으로 연다. 설정이 실제로 먹었는지 되물어 보고, 아니면 쓰지 않고 멈춘다. */
-function openWal(file) {
+function openWal(file, timeoutMs = 5000) {
   const db = new DatabaseSync(file)
   const ask = name => Object.values(db.prepare(`PRAGMA ${name}`).get())[0]
   try {
-    db.exec('PRAGMA foreign_keys=ON; PRAGMA busy_timeout=5000; PRAGMA secure_delete=ON;')
-    const mode = retryBusy(() => (ask('journal_mode') === 'wal' ? 'wal' : ask('journal_mode=WAL')))
+    db.exec('PRAGMA foreign_keys=ON; PRAGMA secure_delete=ON;')
+    db.exec(`PRAGMA busy_timeout=${timeoutMs};`)
+    shortenWait(db)
+    const mode = retryBusy(() => (ask('journal_mode') === 'wal' ? 'wal' : ask('journal_mode=WAL')), timeoutMs < 5000 ? 2 : undefined)
     if (mode !== 'wal') fail('WIKI_OPEN_FAILED', '위키 데이터베이스를 WAL로 열 수 없어 쓰지 않았어요')
     db.exec('PRAGMA synchronous=FULL; PRAGMA wal_autocheckpoint=200; PRAGMA journal_size_limit=4194304;')
     if (ask('synchronous') !== 2) fail('WIKI_OPEN_FAILED', '위키 데이터베이스에 쓴 것이 디스크에 남는지 보장할 수 없어 쓰지 않았어요')
@@ -517,6 +632,25 @@ function openWal(file) {
 
 const tableNames = db => new Set(db.prepare("SELECT name FROM sqlite_master WHERE type='table'").all().map(row => row.name))
 const columnNames = (db, table) => new Set(db.prepare(`PRAGMA table_info(${table})`).all().map(row => row.name))
+
+// 공동 판은 로컬 앱과 색인의 파일을 절대 초기화하지 않는다.
+export function openTeamDatabase(dir, { timeoutMs } = {}) {
+  if (typeof dir !== 'string' || !path.isAbsolute(dir)) fail('TEAM_INVALID', '전용 폴더가 필요해요')
+  assertRuntime()
+  const file = path.join(dir, 'coordination.sqlite')
+  preparePrivateFile(file)
+  const db = openWal(file, timeoutMs === undefined ? undefined : Math.min(75, timeoutMs))
+  try {
+    transaction(db, () => {
+      const id = db.prepare('PRAGMA application_id').get().application_id
+      const version = db.prepare('PRAGMA user_version').get().user_version
+      if (id === 0 && version === 0 && tableNames(db).size === 0) {
+        db.exec('PRAGMA application_id=0x45475431; PRAGMA user_version=1;')
+      } else if (id !== 0x45475431 || version !== 1) fail('TEAM_SCHEMA', '공동 판의 종류나 버전이 맞지 않아요')
+    }, 3)
+    return db
+  } catch (error) { db.close(); throw error }
+}
 
 export function openMainDatabase(file) {
   assertRuntime()
@@ -651,7 +785,9 @@ export function openIndexDatabase(file) {
     if (!isDamage(error)) throw error
     for (const suffix of ['', '-wal', '-shm', '-journal']) fs.rmSync(file + suffix, { force: true })
     preparePrivateFile(file)
-    return attempt()
+    const db = attempt()
+    db.prepare('INSERT OR REPLACE INTO dev_wiki_meta (key, value) VALUES (?, ?)').run('rebuilt-at', new Date().toISOString())
+    return db
   }
 }
 

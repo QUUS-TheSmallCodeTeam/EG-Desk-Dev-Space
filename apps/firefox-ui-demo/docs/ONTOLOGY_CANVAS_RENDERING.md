@@ -99,8 +99,36 @@ and point back to the time axis.
 
 Reference lines are reserved for relationships that cannot be represented as a
 finite local nesting: reused concepts, cycles, virtual/physical bridges, and
-time transitions. Lines carry no relation-name labels; relation types remain in
-the graph data.
+time transitions. At rest lines carry no relation-name labels; relation types
+remain in the graph data.
+
+Pointing at an occurrence, or reaching it with the keyboard, brings the
+occurrences joined to it forward and lets the rest step back. Within one time
+the relation is read beside its line, with an arrow toward the occurrence it
+leads to. A chosen occurrence keeps its lines and words after the pointer
+leaves, and nothing steps back for it. Only a pointer that moves points: what
+the scene brings under a resting one, when it is drawn again or a sheet slides
+back, is not lit.
+
+One sheet lies over the other, so where an occurrence stands does not say which
+layer holds it. The one that is pointed at or chosen has the name of its layer
+marked like the words of its relations, and its sheet has an edge. While
+something on the lower sheet is pointed at, the upper one lets it show through.
+The name of a layer answers to the pointer as well: what lies on it comes
+forward, at this time and at the others.
+
+A line that crosses a time boundary never carries a word. Its shape tells what
+became of the occurrence, and the word stands under the name at the other end:
+
+- one unbroken line: the same thing continues.
+- a ring on the line: it was set up anew.
+- a line that stops and begins again: another one took its place.
+- a short line that stops on this side: only this time records it.
+- no line: both times hold one, and the record does not say it is the same one.
+
+On a narrow card the occurrences of other times have no room for their names.
+Their shapes answer to the pointer themselves, and the ones that are lit show
+the name and the word as long as they are lit.
 
 ## Time axis and layer panes
 
@@ -174,6 +202,9 @@ physical plane -> past | present | future regions
 - top time-axis coordinate click: activate that time coordinate.
 - side plane-region click: activate its time coordinate and layer.
 - side occurrence click: activate its time coordinate, layer, and occurrence.
+- pointing at or focusing a side occurrence or the name of a time: light the
+  lines that lead there and keep their occurrences on this side in front.
+  Nothing moves.
 - virtual/physical surface click: promote that layer.
 - selected child click: replace the focus root.
 - breadcrumb click: return to the parent reference.

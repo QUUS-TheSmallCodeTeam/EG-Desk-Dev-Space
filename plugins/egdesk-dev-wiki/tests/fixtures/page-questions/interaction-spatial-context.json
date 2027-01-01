@@ -1,0 +1,6 @@
+[
+  {
+    "query": "A와 B를 골라 보냈는데 바로 옆에 보이는 미선택 문서도 본문째 들어가야 해?",
+    "page": "protocol/canvas-selection-context"
+  }
+]

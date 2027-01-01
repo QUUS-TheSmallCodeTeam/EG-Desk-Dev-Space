@@ -1,0 +1,75 @@
+{
+  "version": 1,
+  "about": "단축키 표시의 시간, 자리와 입력 경계",
+  "pages": [
+    {
+      "id": "protocol/keycast-chip-lifetime",
+      "kind": "protocol",
+      "area": "design",
+      "rankTier": 4,
+      "docStatus": "Locked",
+      "title": "누른 키가 표시되고 사라지는 시간",
+      "readWhen": "단축키 표시가 너무 오래 남거나 단축키가 겹쳐 보일 때, 수식키 홀드와 드래그 키캡의 소멸 시간을 고칠 때",
+      "aliases": [
+        "키캡 소멸",
+        "keycast linger",
+        "holdReleaseMs",
+        "comboLingerMs",
+        "고착 수식키"
+      ],
+      "summary": "누르고 있는 키, 단축키, 제어 키, 끌기의 표시를 각 입력 길이에 맞추고 최신 두 칩만 둔다.",
+      "body": [
+        "- 수식키 홀드는 `data-held=\"true\"`로 누르는 동안 표시하고 놓은 뒤 0.6초 남긴다. 단축키 조합은 한 칩으로 1.2초, Esc나 Tab 같은 제어 키는 1.0초 유지한다. 수식키나 Space를 같이 누른 끌기는 끝날 때까지 유지하고 0.8초 뒤 없앤다.",
+        "- 같은 입력이 연속되면 ×2, ×3으로 한 칩에 모으고 동시에 두 칩까지 최신순으로 둔다. `blur` 또는 `visibilitychange`에서는 기다리지 않고 눌림 상태와 표시를 즉시 초기화한다.",
+        "- `EGDeskInputKeycast.sys.mjs`의 상태 머신에서 표시 수명과 필터를 다루고, 설정을 켰을 때만 캡처 단계 리스너와 `#egd-keycast-hud`를 붙인다. 민감한 입력으로 들어가는 순간의 즉시 비우기는 일반 소멸 시간보다 우선한다."
+      ],
+      "sources": [
+        {
+          "path": "apps/firefox-ui-demo/docs/design/EGDESK_INPUT_KEYCAST_HUD.md",
+          "headings": [
+            "3. 표시 범위 및 인터랙션 동작",
+            "5.1 권장 모듈 분리"
+          ],
+          "sha256": "c9949d84e959c5dc0f00613e41f22a6f1f8696842f8324fd2ce897e60eb845b2"
+        }
+      ],
+      "links": [
+        "protocol/live-qa"
+      ]
+    },
+    {
+      "id": "rule/keycast-hud-placement",
+      "kind": "rule",
+      "area": "css",
+      "rankTier": 4,
+      "docStatus": "Locked",
+      "title": "오른쪽 패널과 겹치지 않는 단축키 표시 위치",
+      "readWhen": "단축키 그림이 오른쪽 패널 뒤에 깔릴 때, 화면 가장자리에서 키 입력 표시가 오른쪽 독, 하단 독, 줌 표시를 가리거나 HUD가 카드 클릭과 포트 드래그를 먹을 때",
+      "aliases": [
+        "keycast HUD 배치",
+        "egd-keycast-hud",
+        "키캡 겹침",
+        "키 입력 투과"
+      ],
+      "summary": "HUD는 도구와 겹치지 않는 화면 귀퉁이에 두고 모든 포인터 입력을 통과시킨다.",
+      "body": [
+        "- 설계 기준은 화면 우하단 `bottom: 16px; right: 16px`. 오른쪽 사이드독을 펼치면 `right: calc(var(--egd-side-dock-right-offset, clamp(320px, var(--egd-side-dock-width, 420px), 50vw)) + 16px)`로 둘 사이를 비운다. 1024×768에서는 하단 독과 줌 표시를 피해 `bottom: 68px` 또는 우측 상단 자원 표시 아래를 쓴다.",
+        "- `pointer-events: none; user-select: none;`과 `aria-hidden=\"true\"`를 유지한다. 글자 대비는 라이트·다크·고대비에서 4.5:1 이상으로 두고 색은 토큰을 쓴다. 동작 줄이기에서는 페이드와 슬라이드를 즉시 전환으로 바꾼다.",
+        "- 지금 코드와 다름: 현재 기본 위치는 하단 도구 줄 위인 `bottom: 72px; right: 16px`이다. 전체 화면·카드 초점·분할 보기에서는 `left: 16px; bottom: 16px`로 옮긴다."
+      ],
+      "sources": [
+        {
+          "path": "apps/firefox-ui-demo/docs/design/EGDESK_INPUT_KEYCAST_HUD.md",
+          "headings": [
+            "4. 시각 · 레이아웃 · 접근성 계약"
+          ],
+          "sha256": "1d6f29ce69d4fed20dfd2e1c9841104b85cc3fd8441965d5c539724f0d0fc82d"
+        }
+      ],
+      "links": [
+        "protocol/live-qa",
+        "rule/surface-css"
+      ]
+    }
+  ]
+}

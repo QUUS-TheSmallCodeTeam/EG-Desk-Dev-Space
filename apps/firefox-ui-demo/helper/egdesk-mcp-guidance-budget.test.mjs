@@ -148,6 +148,48 @@ test('P5T: current SKILL.md guidance on the Claude path stays inside the tool-ou
   assert.ok(body.rules.sections.length >= 5)
 })
 
+test('the Antigravity inline limit stays in one session and preserves a small live selection', async t => {
+  let serverCode = null
+  const visibleCards = [0.88, 0.55].map((seenPart, i) => ({
+    cardId: 'visible-card-' + i, kind: 'widget', title: '견적서 확인할 항목과 오늘의 할 일'.repeat(2), inView: false, seenPart,
+  }))
+  const selectedCards = [{ cardId: 'panned-away', kind: 'browser', title: '열어 둔 파일', inView: false, side: '위쪽' }]
+  const server = createEgdeskMcpServer({ port: TEST_PORT, fetchImpl: unreachable, getServerCode: () => serverCode, getGuidanceContext: async () => ({
+    reachable: true, screenOpen: true, ontologyMapReady: true,
+    board: { id: 'room', title: '작업판' }, boardRead: true, selectedCardsRead: true, visibleCardsRead: true,
+    visibleCards, selectedCards, visibleCardsCount: visibleCards.length,
+    screenEvidence: { source: 'desk_inspect', image: false, onCanvas: 17, inView: 0, partial: 2 },
+    note: '현재 책상 17장 중 화면에 일부만 걸친 카드가 두 장 있습니다. 화면 이미지는 확인하지 않았습니다.',
+    ongoingWorkRead: true, ongoingWork: { activeRuns: [] },
+  }) })
+  t.after(() => server.dispose())
+  await server.handleMessage({ jsonrpc: '2.0', id: 1, method: 'initialize', params: {
+    clientInfo: { name: 'antigravity-client', version: 'v1.0.0' },
+  } }, { sessionId: 'agy' })
+  const ask = async sessionId => (await server.callTool('egdesk', {}, { sessionId })).content[0].text
+  const compact = await ask('agy')
+  const a = JSON.parse(compact)
+  assert.ok(byteLength(compact) < 10240)
+  assert.deepEqual(a.context.visibleCards, visibleCards)
+  assert.deepEqual(a.context.selectedCards, selectedCards)
+  const full = JSON.parse(await ask('different-client'))
+  assert.notEqual(a.sessionToken, full.sessionToken)
+  assert.equal(full.actions.find(entry => entry.action === 'desk_arrange').argsSchema.type, 'object')
+  assert.deepEqual(a.actions.map(entry => entry.action), full.actions.map(entry => entry.action))
+  assert.equal(a.serverCode, undefined)
+  serverCode = { status: 'changed', loaded: 'a'.repeat(40), commit: 'b'.repeat(40), reconnectRequired: true,
+    note: '책상 연결이 이전 판입니다. 배치는 desk_inspect로 확인하고 하던 요청을 마친 뒤 T3 Code에서 이 MCP를 다시 연결하세요.' }
+  const afterUpdate = await ask('agy')
+  assert.ok(byteLength(afterUpdate) < 10240)
+  const current = JSON.parse(afterUpdate)
+  assert.deepEqual(current.serverCode, serverCode)
+  assert.equal(current.sessionToken, a.sessionToken)
+  assert.deepEqual(current.context.screenEvidence, a.context.screenEvidence)
+  assert.deepEqual(current.context.visibleCards, visibleCards)
+  assert.deepEqual(current.context.selectedCards, selectedCards)
+  assert.deepEqual(current.actions.map(entry => entry.action), a.actions.map(entry => entry.action))
+})
+
 test('P5T: a short document keeps the same full original text with no truncation fields (core default path)', async () => {
   const docs = fakeDocs()
   const { body } = await guidanceViaCore(docs.readFile)
@@ -260,6 +302,8 @@ test('P5T: when the rest of the guidance alone exceeds the limit the rules are n
   }))
   const { body } = await guidanceViaCore(docs.readFile, { customActions: bigActions, guidanceOutputLimitTokens: CLAUDE_MCP_OUTPUT_LIMIT_TOKENS })
   assert.equal(body.rules.truncated, undefined)
+  assert.ok(body.actions.every(item => item.argsSchema?.type === 'object'))
+  assert.deepEqual(body.context.screenEvidence, { source: 'unavailable', image: false })
 })
 
 test('P5T: the real SKILL.md and design docs grown to 1x, 2x and 8x keep the Claude-path guidance inside the limit (no EGDESK_TOOL_OUTPUT_LIMIT)', async () => {
@@ -593,5 +637,35 @@ test('P5T: the Codex controller also delivers the guidance for a thread with the
     assert.match(body.actionsNote, /INVALID_ARGS/)
   } finally {
     controller.dispose()
+  }
+})
+
+test('첫 안내는 EG-Desk 화면이 열려 있는지 말하고, 닫혀 있으면 카드가 저장된 모습이라는 것과 할 일을 함께 알린다', async () => {
+  const guidance = async health => {
+    const server = createEgdeskMcpServer({
+      baseUrl: 'http://127.0.0.1:41236',
+      env: {},
+      fetchImpl: async url => {
+        const { pathname } = new URL(url)
+        if (pathname === '/health') return health
+        if (pathname === '/v1/desk/current') return Response.json({ state: { activeBoardId: 'b1', cards: [{ id: 'c1', type: 'memo', boardId: 'b1', title: '메모' }] } })
+        return Response.json({ ok: false }, { status: 404 })
+      },
+    })
+    const reply = await server.handleMessage({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'egdesk', arguments: {} } })
+    return JSON.parse(reply.result.content[0].text).context
+  }
+  const closed = await guidance(Response.json({ ok: true, process: { screens: 0 } }))
+  assert.equal(closed.screenOpen, false)
+  assert.equal(closed.visibleCardsCount, 1)
+  assert.match(closed.note, /화면이 열려 있지 않습니다.*마지막으로 저장된.*열어 달라고/)
+  const open = await guidance(Response.json({ ok: true, process: { screens: 2 } }))
+  assert.equal(open.screenOpen, true)
+  assert.doesNotMatch(open.note, /열려 있지 않습니다/)
+  // 화면 수를 알려 주지 않는 옛 서버나 읽지 못한 답이면 열렸다거나 닫혔다고 지어내지 않는다.
+  for (const unknown of [Response.json({ ok: true }), Response.json({ ok: true, process: { screens: 'x' } }), Response.json({}, { status: 503 })]) {
+    const context = await guidance(unknown)
+    assert.equal('screenOpen' in context, false)
+    assert.doesNotMatch(context.note, /열려 있지 않습니다/)
   }
 })

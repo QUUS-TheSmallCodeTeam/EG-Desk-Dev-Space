@@ -1,4 +1,5 @@
 import test from 'node:test'
+import { createCodeMapToolProvider } from './egdesk-codemap-bridge.mjs'
 import assert from 'node:assert/strict'
 import { mkdtemp, writeFile, chmod, symlink, rm, realpath, mkdir, readdir, readFile } from 'node:fs/promises'
 import os from 'node:os'
@@ -54,6 +55,29 @@ function harness(override = {}) {
   const finish = (run, status = 'completed', items = []) => notify('turn/completed', { threadId: run.conversationId, turn: { id: run.runId, status, items } })
   return { chat, calls, events, legacy, replies, notify, item, finish }
 }
+
+test('code map reads use the Codex turn folder, from thread/start through item/tool/call', async () => {
+  const h = harness(), reads = []
+  const provider = createCodeMapToolProvider({
+    isEnabled: () => true,
+    read: async (cwd, name, args) => { reads.push({ cwd, name, args }); return { has_map: true, text: 'desk source' } },
+  })
+  h.chat.codeMap = { provider, enabled: () => true, context: async () => ({ context_text: 'file memo at turn start' }),
+    concepts: async params => params.cwd === '/work' ? '[제안] egdesk.desk · implemented_in · src/a.mjs' : '' }
+  h.chat.registerToolProvider(provider)
+  const run = await h.chat.send({ message: 'Find desk notes', cwd: '/work' })
+  const specs = h.calls.find(call => call.method === 'thread/start').params.dynamicTools
+  assert.deepEqual(specs.map(s => s.name), ['map_overview', 'map_search', 'map_node'])
+  const turn = h.calls.find(call => call.method === 'turn/start').params
+  assert.equal(turn.additionalContext?.egdesk_codemap_context?.value, '[제안] egdesk.desk · implemented_in · src/a.mjs\nfile memo at turn start')
+  await h.chat.handleServerRequest({ id: 'map', method: 'item/tool/call', params: {
+    threadId: run.conversationId, turnId: run.runId, callId: 'map-1', tool: 'map_search', arguments: { query: 'desk' },
+  } })
+  await new Promise(resolve => setImmediate(resolve))
+  assert.deepEqual(reads, [{ cwd: '/work', name: 'map_search', args: { query: 'desk' } }])
+  assert.match(h.replies[0][1].contentItems[0].text, /desk source/)
+  await h.finish(run)
+})
 
 function qaHarness(override = {}) {
   return harness({ ...override, request: async (method, params, chat, defaults) => {

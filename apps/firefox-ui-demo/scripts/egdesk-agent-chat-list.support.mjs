@@ -35,7 +35,7 @@ function parts(surface) {
   const cut = (from, to) => { const a = surface.indexOf(from), b = surface.indexOf(to, a); assert.ok(a > 0 && b > a, from); return surface.slice(a, b); };
   const fn = name => { const found = surface.match(new RegExp(`^  function ${name}\\([^]*?^  \\}`, 'm')); assert.ok(found, name); return found[0]; };
   return {
-    helpers: [cut("  const SELF_MEMBER = '나';", '  function buildCodexNewMessageButton('), cut('  const DESK_ICON_SHAPES = {', '  function normalizeSourcePart('), cut('  let attentionModel = ', '  registerEscapeLayer({ id: \'attention-notice\''), ...['revealRequestedMessage', 'el', 'svgEl', 'chatRoomUnsaid', 'formatRelativeTime', 'codexRuns', 'memoAskShownText'].map(fn)].join('\n'),
+    helpers: [cut("  const SELF_MEMBER = '나';", '  function buildCodexNewMessageButton('), cut('  const DESK_ICON_SHAPES = {', '  function normalizeSourcePart('), cut('  let attentionModel = ', '  registerEscapeLayer({ id: \'attention-notice\''), ...['revealRequestedMessage', 'el', 'svgEl', 'chatRoomUnsaid', 'formatRelativeTime', 'codexRuns', 'memoAskShownText', 'stepsWaiting'].map(fn)].join('\n'),
     keys: cut('    const openRoomFromKeyboard = ', '    const closeFloatingMenus = '),
     list: cut("      const query = (codex.threadQuery || '')", '      const hasConversation = Boolean(activeThread && ('),
   };
@@ -52,7 +52,7 @@ async function setUp({ files, names }, { helpers, keys, list }) {
   for (const [name, file] of Object.entries(names)) given[name] = await import(urlOf(file));
   const body = document.getElementById('body'), calls = window.calls = [];
   const bridge = new Proxy({ forkAvailability: () => ({ available: true }) }, { get: (own, name) => own[name] || ((...args) => { calls.push([String(name), ...args.filter(arg => typeof arg !== 'object')]); }) });
-  Object.assign(given, { body, document, codexBridge: bridge, chatRoomProjectState: () => null, chatRequestProjectSelection: () => ({}), stripMarkdown: value => String(value || '').replace(/\*\*/g, ''),
+  Object.assign(given, { body, document, codexBridge: bridge, chatRoomProjectState: () => null, chatRequestProjectSelection: () => ({}), stripMarkdown: value => String(value || '').replace(/\*\*/g, ''), sanitizeInspectText: value => String(value || ''),
     codexThreadSessionKey: () => 'fresh', codexThreadSessionLabel: () => '', drawerReuseOn: () => false, designVirtualWatch: { isOn: () => true }, placeNavBoardTitles: () => ({}), compositionInProgress: false, deferredCodex: null, focusOpenedRoom: false,
     userInputDrafts: new Map(), userInputDraftKey: () => '', prefersReducedMotion: () => true, choice: { selectListRoom: id => calls.push(['choice', id]) }, holdAnswer: node => { node.dataset.held = 'true'; },
     chatCardShowing: () => null, openCodexThreadFromRailSearch: id => { calls.push(['open talk', id]); }, toggleHUD: (...args) => { calls.push(['toggleHUD', ...args.slice(0, 2)]); }, membrainLastCodex: true, render: () => { calls.push(['render']); }, syncAllBoardRegionMarks() {}, installBoardAgentDrop() {}, buildBoardAgentRailStrip: () => null, boardAgentsOn: () => false, buildCodexSessionBadge: () => null,

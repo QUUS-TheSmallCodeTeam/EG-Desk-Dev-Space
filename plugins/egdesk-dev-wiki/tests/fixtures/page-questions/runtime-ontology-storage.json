@@ -1,0 +1,18 @@
+[
+  {
+    "query": "Markdown을 고쳐서 graph.json도 다시 만들었어. 재시작하면 내가 보던 온톨로지가 바뀌어?",
+    "page": "protocol/ontology-profile-first-import"
+  },
+  {
+    "query": "위키 리더에 활동 수치가 올라갔어. 내 T3 대화에도 그 맥락이 붙었다는 뜻이야?",
+    "page": "protocol/wiki-reader-public-checkout"
+  },
+  {
+    "query": "프로젝트 설정에 위키 훅 명령이 있어. 설치 상태와 실행 증거까지 확인된 걸로 적어도 돼?",
+    "page": "protocol/ontology-capability-evidence-grades"
+  },
+  {
+    "query": "온톨로지 사본을 Markdown으로 내보내서 고친 다음, 기존 기억까지 지우지 않고 가져올 수 있어?",
+    "page": "protocol/ontology-seed-roundtrip"
+  }
+]

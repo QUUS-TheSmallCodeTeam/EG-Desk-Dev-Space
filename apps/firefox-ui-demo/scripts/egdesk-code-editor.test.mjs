@@ -448,7 +448,7 @@ for (const [scenario, changeDisk, note, disconnects] of [
     assert.equal(panel.hidden, false)
     assert.match(panel.querySelector('.egdesk-file-review-note').textContent, note)
     const label = scenario === 'unchanged live text' ? '현재 디스크 원본' : '보관된 기준본'
-    assert.equal(panel.querySelector('.egdesk-file-review-heading').textContent, '변경 비교 · ' + label + ' ↔ 작업사본')
+    assert.equal(panel.querySelector('.egdesk-file-review-heading').textContent, '원본과 비교 · ' + label + ' ↔ 작업사본')
     assert.equal(panel.querySelector('.egdesk-file-no-changes').textContent, label + '과 작업사본 사이에 내용 차이가 없습니다.')
     if (scenario !== 'unchanged live text') assert.match(panel.textContent, /디스크 변경 여부는 이 비교로 알 수 없습니다/)
     assert.equal(h.view.snapshot().sourceConnection, disconnects ? 'reconnect-required' : 'connected')

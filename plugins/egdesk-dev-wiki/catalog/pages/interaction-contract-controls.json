@@ -1,0 +1,224 @@
+{
+  "version": 6,
+  "about": "Firefox의 실제 화면 조작과 로컬 진단에 적용하는 계약",
+  "pages": [
+    {
+      "id": "protocol/firefox-target-binding",
+      "kind": "protocol",
+      "area": "browser",
+      "rankTier": 4,
+      "docStatus": "Locked",
+      "title": "백그라운드 탭은 그 탭의 Browser에서 조작한다",
+      "readWhen": "백그라운드 탭의 뒤로·새로고침·취소를 호출하거나, 두 탭에서 사람의 한글 입력과 Agent 작업이 겹칠 때",
+      "aliases": [
+        "tab browser binding",
+        "nsIWebNavigation",
+        "Firefox 대상 envelope",
+        "background target 탐색"
+      ],
+      "summary": "탐색과 입력을 확인한 탭·frame·document revision에 연결한다. 전면 탭이 바뀌어도 대상은 유지된다.",
+      "body": [
+        "• Firefox shell은 검증된 tab→browser 연결에서 해당 browser의 navigation interface를 호출한다. 새 web 탭은 web principal 경로, 뒤로·앞으로·reload·stop은 nsIWebNavigation, URL·로딩·오류는 대상별 progress listener를 쓴다.",
+        "• Agent 요청은 대상·권한·lease·예상 document revision, semantic locator, 예상 사건과 결과 조건을 묶는다. frame이나 실제 viewport가 바뀌면 다시 관찰해 기존 좌표를 폐기한다. 단순 Canvas 시점 변경은 현재 target을 바꾸지 않는다.",
+        "• 사람이 같은 대상에서 입력하면 그 대상의 Agent 입력만 양보시킨다. 중지 시 추가 입력을 차단하고, 이미 일어난 외부 효과는 별도 확인한다."
+      ],
+      "sources": [
+        {
+          "path": "ideas/confirmed/EGDESK_INTERACTION_AND_ORCHESTRATION_CONTRACT.md",
+          "headings": [
+            "Firefox 조작 adapter와 입력 인수 - §3·13 확장",
+            "4. Firefox·OS adapter·capture·녹화·독립 검증"
+          ],
+          "sha256": "2a7ac0d3db71d5aaabb0f9770004434db54b2a876a17767994e5983c97df6e57"
+        }
+      ],
+      "links": [
+        "protocol/browser-agent",
+        "concept/resource-identity-planes"
+      ]
+    },
+    {
+      "id": "protocol/browser-replay-receipt",
+      "kind": "protocol",
+      "area": "browser",
+      "rankTier": 4,
+      "docStatus": "Locked",
+      "title": "다시 열기 전에 이전 제출이 재전송되는지 본다",
+      "readWhen": "제출 직후 끊긴 사이트에서 새로고침·뒤로·복원·재전송 확인창이 나올 때",
+      "aliases": [
+        "NavigationIntent",
+        "POST 다시 보내기",
+        "읽기 전용 접수 조회",
+        "Firefox ConfirmRepost"
+      ],
+      "summary": "새로고침이나 복원에서도 확인되지 않은 제출이 다시 일어나지 않도록 재전송 여부를 검사한다.",
+      "body": [
+        "• NavigationIntent는 실제 대상 context, history entry, 확인한 method·body, 연결된 ActionIntent, 권한 epoch를 저장한다. UI와 단축키, script reload, history traversal, 세션 복원이 같은 재전송 경계를 지난다.",
+        "• POST 여부나 미확인 외부 효과를 확인할 수 없으면 재요청하지 않고 원천 서비스의 읽기 전용 상태 조회를 사용한다. 네이티브 확인창이 열린 뒤에도 실제 dispatch 직전에 유효 권한과 일회 permit을 재검사해야 한다. 이 경로가 미검증이면 해당 자동 재탐색을 제공하지 않는다.",
+        "• 다시 제출할 수 있는 경우는 원천이 미접수를 확인했거나 같은 논리 행동의 멱등성이 검증되고 권한도 유효할 때다. 접수 성공은 조회할 근거로 보존한다."
+      ],
+      "sources": [
+        {
+          "path": "ideas/confirmed/EGDESK_INTERACTION_AND_ORCHESTRATION_CONTRACT.md",
+          "headings": [
+            "탐색 재전송 gate·기존 파일 재사용"
+          ],
+          "sha256": "d455c60acfdc2d6a8b0159f2d26eee8bac9a91e32d61a8550a723fc1da8de10d"
+        }
+      ],
+      "links": [
+        "protocol/firefox-target-binding",
+        "protocol/runtime-unknown-recovery"
+      ]
+    },
+    {
+      "id": "protocol/browser-download-proof",
+      "kind": "protocol",
+      "area": "browser",
+      "rankTier": 4,
+      "docStatus": "Locked",
+      "title": "Firefox에서 받은 파일을 Desk로 열기 전에 확인하기",
+      "readWhen": "다운로드 완료가 보인 뒤 파일 카드로 넘길 실제 경로와 판독 가능 여부를 확인하거나, 전에 받은 같은 이름의 파일을 재사용할 때.",
+      "aliases": [
+        "FileReuseResult",
+        "DownloadCompletion",
+        "canResume",
+        "파일 출처 동등성",
+        "Desk에서 열기 다운로드",
+        "브라우저 다운로드 최종 경로",
+        "다운로드 위치 표시",
+        "다운로드 파일 확인",
+        "받은 파일을 카드에서 열기",
+        "완료된 다운로드 파일 확인",
+        "다운로드가 끝난 뒤 저장 위치",
+        "파일 카드로 가져오기 전 확인"
+      ],
+      "summary": "Firefox 완료 행에서 최종 로컬 파일을 찾아 존재·무결성·가독성을 확인하고 Desk에서 열기로 넘긴다.",
+      "body": [
+        "- [다운로드 N]에서 소스·계정·제안 이름·목적지와 진행 상태를 확인한다. adapter는 다운로드 ID·cookieStoreId·canResume·오류를 추적한다. [일시정지]·[취소]·지원되는 [재개]·[처음부터 다시 받기]에서 취소나 부분 파일은 완료와 별도 결과로 남긴다.",
+        "- 완료 행의 [위치 표시]나 [Desk에서 열기]에서 실제 경로와 읽기 여부를 확인하고, 가능한 크기·hash 등 무결성 증거를 남긴다. 제안 이름과 진행 표시만으로 확정하지 않는다. 누락·격리·손상·미지원 상태를 빈 문서로 열지 않고 원래 출처를 유지한다.",
+        "- 기존 파일 선택은 FileReuseResult로 로컬 ID·hash, 원래 출처, 요청 sourceRef, 동등성·근거를 기록한다. 동일 불변 원본 revision의 신뢰할 수 있는 digest나 응답 byte의 별도 검증이 있어야 동등하다. 로컬 이름·크기·hash만으로는 미확인이고, 재사용을 DownloadCompletion으로 쓰지 않는다."
+      ],
+      "sources": [
+        {
+          "path": "ideas/confirmed/EGDESK_INTERACTION_AND_ORCHESTRATION_CONTRACT.md",
+          "headings": [
+            "Firefox 조작 adapter와 입력 인수 - §3·13 확장",
+            "탐색 재전송 gate·기존 파일 재사용"
+          ],
+          "sha256": "df0aac51746ade45bb7b06954767f92f272c8cfaf31daca72355418217fe2da1"
+        },
+        {
+          "path": "ideas/confirmed/EGDESK_PRODUCT_INTERACTION_TRACE_ATLAS.md",
+          "headings": [
+            "BROWSER-03. 파일을 다운로드하여 EG-Desk로 전달"
+          ],
+          "sha256": "1595a5669a132ff159a33dfc1aeae0678a808ea56a4d5b83e70b86916ea3bec8"
+        }
+      ],
+      "links": [
+        "protocol/firefox-target-binding",
+        "concept/resource-identity-planes",
+        "protocol/atlas-file-folder"
+      ]
+    },
+    {
+      "id": "protocol/shell-resource-observation",
+      "kind": "protocol",
+      "area": "runtime",
+      "rankTier": 4,
+      "docStatus": "Locked",
+      "title": "Desk 자원 표시에서 PC·앱 범위와 측정 시각 읽기",
+      "readWhen": "상단 자원 고리를 그리거나, 디스크 공간과 읽기·쓰기 속도, 절전 복귀 뒤 오래된 샘플을 구분할 때.",
+      "aliases": [
+        "셸 자원 관측",
+        "CPU 코어 정규화",
+        "디스크 전송률",
+        "HUD 자원 샘플"
+      ],
+      "summary": "로컬 System이 측정한 호스트·범위·단위·구간과 시각을 표시하고, 미측정·지연·권한 거부는 0과 구분한다.",
+      "body": [
+        "• 호스트 전체와 EG-Desk 및 포함 process의 값을 따로 기록한다. CPU의 코어 정규화, RAM의 기준 용량, Disk의 볼륨 사용/전체와 전송률, Network의 인터페이스·송수신 단위를 확인한다. 분모가 없으면 원형 채움이나 백분율로 변환하지 않는다.",
+        "• 미측정·권한 부족·절전 뒤 stale을 0이나 현재값으로 대체하지 않는다. 누적 카운터가 초기화되거나 장치가 바뀌면 구간 비율을 다시 계산한다.",
+        "• 수집과 표시 갱신을 분리한다. 자료 본문·네트워크 payload를 수집하거나 매 갱신에 Agent를 호출하지 않는다. 상시 관측은 전송이나 장기 보존을 부여하지 않는다."
+      ],
+      "sources": [
+        {
+          "path": "ideas/confirmed/EGDESK_INTERACTION_AND_ORCHESTRATION_CONTRACT.md",
+          "headings": [
+            "셸 자원 관측과 표시의 경계"
+          ],
+          "sha256": "02215df7de96681f9ea3c35a38aa6808edbb8b34aaa1fa375a6b48a33a8aa199"
+        }
+      ],
+      "links": [
+        "protocol/local-host-pressure",
+        "protocol/resource-use",
+        "ref/atlas-gap-resource-measurement"
+      ]
+    },
+    {
+      "id": "protocol/desk-snap-and-escape",
+      "kind": "protocol",
+      "area": "canvas",
+      "rankTier": 4,
+      "docStatus": "Locked",
+      "title": "카드 가장자리 스냅과 집중·2분할에서 Esc로 복귀",
+      "readWhen": "카드를 옆에 붙이거나 상단에 스냅할 때 Option을 누르는지, 초록·노란 점과 두 카드 나란히 보기의 전환을 고칠 때.",
+      "aliases": [
+        "드래그 스냅",
+        "집중 분할 복귀",
+        "타일 wbr",
+        "1동작 1액션",
+        "Focus Split",
+        "50대50 집중 보기",
+        "3점 분할 손잡이",
+        "두 카드 나란히 보기",
+        "square desktop iconification",
+        "1동작=1액션",
+        "44px edge pan",
+        "카드 최소화 타일",
+        "카드 옆에 붙이기",
+        "보조키 없는 가장자리 고정"
+      ],
+      "summary": "제목줄 드래그 한 번으로 집중·사이드 고정·가장자리 팬을 조작하고, 집중이나 2분할에서는 Esc 한 번으로 책상에 돌아온다.",
+      "body": [
+        "- 위 가장자리는 집중 미리보기와 스냅, 사이드독 가장자리는 옆 공간 고정, 바깥 44px은 포인터 아래 카드가 따라오는 팬이다. 드래그 중 보조키를 요구하지 않는다. 빈 Board 영역의 클릭·휠은 Canvas가 받고 콘텐츠가 소유한 입력은 따로 처리한다.",
+        "- 집중과 2분할은 기존 Canvas 팝오버와 투어 HUD를 정리한다. 두 카드 보기는 처음 50:50이고 중앙 3점 손잡이로 비율을 조절한다. 열린 사이드 공간의 폭을 보존한다. Esc 한 번으로 원래 월드 좌표·크기와 책상 크롬을 복원한다.",
+        "- 노란 점은 96×96px 또는 104×104px 타일로 접어 유형 아이콘이나 파비콘과 두 줄 제목을 보여 준다. 더블클릭이나 [+]로 복원한다. -, _, /, . 뒤의 wbr는 제목 원문 바이트를 보존한다. 0.65배 미만에서는 초점·사이드독·닫기 단추에 역배율을 적용한다.",
+        "- Atlas와 초기 IA의 1.0배 Focus는 첫 Browser와 분할 전환의 맥락에서 읽는다. 일반 단일 카드의 초록 점 동작은 2026-12-15 이후의 카메라 초점 설계를 따른다."
+      ],
+      "sources": [
+        {
+          "path": "ideas/confirmed/EGDESK_INTERACTION_AND_ORCHESTRATION_CONTRACT.md",
+          "headings": [
+            "13.6 물리 조작 `1동작=1액션`과 집중/분할 크롬 정합"
+          ],
+          "sha256": "e909e995b1d5eff78db6314d2334a6cad88016f73834afdfb8c62aa58d00d1c6"
+        },
+        {
+          "path": "ideas/confirmed/EGDESK_PRODUCT_INTERACTION_TRACE_ATLAS.md",
+          "headings": [
+            "1.12 물리 조작, 집중/2분할 보기, 사이드 공간과 파일 작업 (`SPATIAL-01`)"
+          ],
+          "sha256": "79dd2ae2016bcf6dd46f21f76fa7f84eee7f562c0041f3575e5a72586f001704"
+        },
+        {
+          "path": "apps/firefox-ui-demo/docs/design/EGDESK_ANTI_SLOP_IA_CONTRACT.md",
+          "headings": [
+            "5. Spatial Interaction & First-Run Standards"
+          ],
+          "sha256": "314f28b37697c890c45c4d14be3eab10560b242f5b5c6f09b508060d05955bbf"
+        }
+      ],
+      "links": [
+        "rule/desk-experience",
+        "protocol/viewport-layers",
+        "protocol/side-space",
+        "protocol/topbar-ia",
+        "protocol/desk-transient-overlay-lifetime",
+        "protocol/camera-only-focus-session"
+      ]
+    }
+  ]
+}

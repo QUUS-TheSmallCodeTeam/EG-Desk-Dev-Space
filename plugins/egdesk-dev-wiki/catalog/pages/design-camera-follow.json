@@ -1,0 +1,113 @@
+{
+  "version": 2,
+  "about": "Agent를 따라보는 이벤트와 카메라 초점의 범위",
+  "pages": [
+    {
+      "id": "protocol/camera-follow-run-isolation",
+      "kind": "protocol",
+      "area": "canvas",
+      "rankTier": 4,
+      "docStatus": "Locked",
+      "title": "따라보기를 늦게 켰을 때 현재 작업에 붙는다",
+      "readWhen": "작업 중 말풍선을 뒤늦게 눌렀는데 대상 카드가 안 보이거나, 다른 실행이 카메라를 데려가거나, 손을 댔는데 이동이 계속될 때",
+      "aliases": [
+        "lastBackgroundStep",
+        "catchUpOnStart",
+        "run-mismatch",
+        "따라보기 실행 범위"
+      ],
+      "summary": "사용자가 고른 실행의 최신 작업에 붙고 다른 실행이나 첫 사용자 입력에 카메라를 양보한다.",
+      "body": [
+        "- 따라보기 전에는 마지막 `done` 아닌 단계만 메모리에 둔다. `setCameraTarget` 호출, 카드 강조 속성 변경, 따라보기 표시 마운트는 하지 않는다. 중간에 사용자가 열었을 때 `catchUpOnStart`와 실행 범위가 맞으면 그 최신 대상에 바로 간다.",
+        "- `session.runId`가 있고 단계가 다른 실행의 ID를 갖고 있으면 `run-mismatch`로 건너뛴다. 다른 방이나 실행의 카드로 카메라를 끌고 가지 않는다.",
+        "- 최초 휠·포인터·터치·확대·Escape 또는 `그만 보기`에서 이동, 강조, 표시를 바로 정리한다. 따라보기를 놓아도 배경의 작업은 계속한다. `done`은 같은 정리를 하고 ESC는 키보드 초점을 가두지 않는다."
+      ],
+      "sources": [
+        {
+          "path": "apps/firefox-ui-demo/docs/design/EGDESK_AGENT_CAMERA_FOLLOW.md",
+          "headings": [
+            "2.1 Entry & Exit Controls",
+            "2.2 Background Silence & Mid-Run Catch-Up"
+          ],
+          "sha256": "c0a521d629a59916487e7af20d8cc65eb958c8299891c6191326849153f6faca"
+        }
+      ],
+      "links": [
+        "protocol/agent-camera-follow"
+      ]
+    },
+    {
+      "id": "protocol/camera-follow-step-cues",
+      "kind": "protocol",
+      "area": "canvas",
+      "rankTier": 4,
+      "docStatus": "Locked",
+      "title": "Agent가 보는 카드와 클릭을 따라보기에서 표시하는 법",
+      "readWhen": "따라보기 중 읽는 방향, 클릭한 위치, 카드 둘레 또는 아래 떠 있는 그만 보기 표시를 고칠 때",
+      "aliases": [
+        "normalizeAgentFollowStep",
+        "data-agent-follow-target",
+        "scroll-card",
+        "agent-follow-pill"
+      ],
+      "summary": "따라보는 동안 활성 카드 한 장과 그 카드의 읽기·클릭 동작만 나타낸다.",
+      "body": [
+        "- `focus-card`는 이전 카드의 표시를 지우고 새 카드에 `data-agent-follow-target=\"true\"`를 단다. 프레이밍 여백은 56px, 읽을 수 있는 배율 0.55~1.15, 선호값 0.95다. `scroll-card`나 `click-target`의 대상이 바뀌면 그 카드에 먼저 맞춘다.",
+        "- 스크롤 방향은 `data-agent-follow-scroll=\"down|up\"`이고 지속 시간은 180~420ms다. 클릭은 `data-agent-follow-action=\"click\"`으로 클릭 대상을 살짝 짚는다. 동작 줄이기에서는 이동과 스크롤 전환이 0ms다.",
+        "- `#egd-agent-follow-pill`은 `role=\"status\"`, `aria-live=\"polite\"`로 현재 할 일과 ESC 해제를 알린다. `agent-follow-stop`은 키보드로 누를 수 있는 기본 버튼이다."
+      ],
+      "sources": [
+        {
+          "path": "apps/firefox-ui-demo/docs/design/EGDESK_AGENT_CAMERA_FOLLOW.md",
+          "headings": [
+            "3. Live Agent Step Event Stream Contract",
+            "Step Semantics",
+            "4. Floating Follow Pill & Visual Cues",
+            "6. Accessibility & Reduced Motion"
+          ],
+          "sha256": "c81ab38ddb3966d9e45c96ded9eaf624c82e24237eeb8aaa4ae8d61eaa58cda6"
+        }
+      ],
+      "links": [
+        "protocol/agent-camera-follow"
+      ]
+    },
+    {
+      "id": "protocol/camera-hierarchy-arc",
+      "kind": "protocol",
+      "area": "canvas",
+      "rankTier": 4,
+      "docStatus": "Locked",
+      "title": "다른 작업 카드로 갈 때 카메라가 오르는 높이",
+      "readWhen": "서로 다른 개념 프레임의 카드를 오갈 때 이동이 크게 튀거나, 형제 카드 사이 관계가 보이지 않을 때",
+      "aliases": [
+        "PREZI_HIERARCHY_LEVELS",
+        "apexZoomOverride",
+        "planPreziCameraArc",
+        "카메라 공통 조상"
+      ],
+      "summary": "두 대상의 공통 공간까지 올라갔다 내려오며 근거리에는 불필요한 줌을 넣지 않는다.",
+      "body": [
+        "- 책상은 0.35 미만(선호 0.28), 보드 0.35~0.58(0.46), 엔티티 프레임 0.58~0.84(0.72), 카드 0.84~1.35(1.0), 세부 영역 1.35 이상(1.55)이다. 다른 프레임의 형제 카드를 오갈 때는 가까운 공통 조상 보드의 선호 배율을 정점으로 쓴다.",
+        "- 정규화 시간 0~0.32에서 로그 배율로 물러나고, 0.32~0.68에서 완만한 이차 베지어로 이동하고, 0.68~1.0에 목적 프레임으로 들어가 정확히 멈춘다. 근거리 팬이나 제자리 확대는 두 배율의 작은 값보다 더 낮추지 않는다.",
+        "- 동작 줄이기는 0ms로 목적 위치에 도달한다. 계층선은 가로·세로 마주 보는 중점에 붙이고, 안쪽 카드에는 프레임 머리 레일에서 카드 상단으로 연결한다."
+      ],
+      "sources": [
+        {
+          "path": "apps/firefox-ui-demo/docs/design/EGDESK_AGENT_CAMERA_FOLLOW.md",
+          "headings": [
+            "5.1 Five-Level Spatial Hierarchy",
+            "5.2 Three-Phase Parabolic Camera Arc",
+            "5.3 Smooth Bezier SVG Hierarchy Connectors",
+            "6. Accessibility & Reduced Motion"
+          ],
+          "sha256": "6df6c7d0c064c5326bee6eb73791c0295f67d9e77a6ea628e0f0abc5a91c270d"
+        }
+      ],
+      "links": [
+        "protocol/agent-camera-follow",
+        "protocol/semantic-zoom"
+      ]
+    }
+  ]
+}

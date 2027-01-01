@@ -125,6 +125,7 @@ function renderWith(mod, opts = {}) {
     window: {},
     canvasLayer: dom.layer,
     getTargetRect: (_kind, id) => RECTS.get(id) || null,
+    getTargetName: opts.getTargetName,
     listTargets: () => [...RECTS.entries()].map(([id, rect]) => ({ kind: 'card', id, rect })),
     // stands in for the surface's openInlineLabelEditor, including the lane's one changed line (the host first, else the connectors layer)
     onLabelEdit: item => {
@@ -287,6 +288,38 @@ test('on: the pills container moves into a host inside Layer 2 above the chrome 
     }
   }
   on.ctrl.dispose(); off.ctrl.dispose();
+});
+
+test('짚은 관계만 양 끝의 최신 이름을 읽고, 공개할 수 없는 쪽이 생기면 이름을 지운다', () => {
+  for (const pillLayer of ['0', '1']) {
+    const names = new Map([['a', '요청'], ['b', '초안']]);
+    let reads = 0;
+    const r = renderWith(Connectors, { pillLayer, getTargetName({ id }) { reads++; return names.get(id) || ''; } });
+    const button = r.pills().get('conn-h').querySelector('.egd-desk-connector-label-btn');
+    const initial = button.getAttribute('title');
+    assert.equal(reads, 0);
+    button.dispatch('mouseenter');
+    assert.match(button.getAttribute('title'), /근거 자료.*인과.*요청 → 초안/u);
+    r.doc.activeElement = button;
+    button.dispatch('focus');
+    button.dispatch('mouseleave');
+    names.set('b', '최종안');
+    reads = 0;
+    r.ctrl.syncAll();
+    assert.equal(reads, 2);
+    assert.match(button.getAttribute('aria-label'), /요청 → 최종안/u);
+    assert.equal(r.ctrl.store.updateConnector('conn-h', { kind: 'reference', direction: 'bidirectional' }).ok, true);
+    r.ctrl.syncAll();
+    assert.match(button.getAttribute('aria-label'), /참조.*요청 ↔ 최종안/u);
+    names.delete('a');
+    r.ctrl.syncAll();
+    for (const attr of ['title', 'aria-label']) assert.doesNotMatch(button.getAttribute(attr), /요청|초안|최종안/u);
+    r.doc.activeElement = null;
+    button.dispatch('blur');
+    assert.equal(button.getAttribute('title'), initial);
+    assert.equal(button.getAttribute('aria-label'), null);
+    r.ctrl.dispose();
+  }
 });
 
 test('on: the host follows the camera, connect mode, the label edit field and its marks; switching off puts everything back in the base order', () => {

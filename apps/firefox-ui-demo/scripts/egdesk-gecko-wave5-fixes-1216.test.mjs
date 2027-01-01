@@ -782,7 +782,7 @@ test('W5-04, W5-05b, W5-08a CSS contracts live strictly inside VISQAFIX with app
   const firstEntryRight = rules.find((r) => r.selectors.some((s) => s.includes('.egd-side-dock-open:not(.egd-side-dock-collapsed, .egd-side-dock-left) #egd-first-entry-notice')));
   const firstEntryLeft = rules.find((r) => r.selectors.some((s) => s.includes('.egd-side-dock-open.egd-side-dock-left:not(.egd-side-dock-collapsed) #egd-first-entry-notice')));
   assert.ok(firstEntryRight && firstEntryLeft, 'W5-05b Side-Dock right & left lane centering declared for #egd-first-entry-notice');
-  const boardNoticeStack = rules.filter((r) => r.selectors.some((s) => s.includes(':has(#egd-first-entry-notice:not([hidden])) #egd-board-notice')));
+  const boardNoticeStack = rules.filter((r) => r.selectors.some((s) => s.includes(':has(> #egd-first-entry-notice:not([hidden])) #egd-board-notice')));
   assert.ok(boardNoticeStack.length >= 2, 'W5-05b #egd-board-notice vertical stack clearance declared for Side-Dock and <=1180px narrow viewports');
 
   // W5-08a: Ontology list filter bar subtle divider between conflict and tense filter groups

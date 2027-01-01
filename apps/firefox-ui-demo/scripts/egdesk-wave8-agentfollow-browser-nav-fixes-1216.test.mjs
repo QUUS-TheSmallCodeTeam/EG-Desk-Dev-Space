@@ -491,7 +491,7 @@ test('MID11-PIN2: boardNotice preserves exact interaction-wording close marker A
   const marker = "'aria-label': '안내 닫기', onclick: () => notice.remove()";
   assert.equal(surfaceJs.split(marker).length - 1, 1, 'verbatim interaction-wording marker exists once');
 
-  const noticesSrc = sliceBetween(surfaceJs, '  function boardDoneNotice(message) {', '  function activeBoardProjection() {');
+  const noticesSrc = sliceBetween(surfaceJs, '  function boardDoneNotice(message', '  function activeBoardProjection() {');
   const winListeners = [];
   const timers = new Map();
   let tid = 1;

@@ -183,6 +183,15 @@ export function browserSecurityKind(url, documentUrl = '') {
   if (/^about:(?:neterror|certerror|httpsonlyerror|blocked)(?:[?#]|$)/i.test(String(documentUrl || ''))) return 'site';
 `, `/** 'secure' | 'insecure' | 'local' | 'internal' | 'site' for an address. */
 export function browserSecurityKind(url) {
+`)
+    .replace(`  let protocol = '', hostname = '';
+  try { ({ protocol, hostname } = new URL(String(url || ''))); } catch { return 'site'; }
+`, `  let protocol = '';
+  try { protocol = new URL(String(url || '')).protocol; } catch { return 'site'; }
+`)
+    .replace(`  // Like Firefox itself: nothing leaves this computer, so there is nothing to warn about.
+  if (protocol === 'http:') return /^(?:127(?:\\.\\d+){3}|\\[::1\\]|(?:.+\\.)?localhost)$/.test(hostname) ? 'local' : 'insecure';
+`, `  if (protocol === 'http:') return 'insecure';
 `);
-  assert.equal(curChrome, baseFile('overlay/resources/EGDeskBrowserChrome.sys.mjs'), 'the view model differs from base only in D5-6 BROWSER_LOADING_LABEL, D2-7 local label and the failed-load page');
+  assert.equal(curChrome, baseFile('overlay/resources/EGDeskBrowserChrome.sys.mjs'), 'the view model differs from base only in D5-6 BROWSER_LOADING_LABEL, D2-7 local label, the failed-load page and pages this computer serves');
 });

@@ -313,7 +313,7 @@ test('P1-2, P1-4, P2-4: Wave 4 CSS fixes live inside VISQAFIX (> L17856), pass a
   // P1-2: #egd-agenda-switcher Side-Dock clearance + #egd-canvas-design-bar avoidance
   assert.match(bare, /:root\.egd-design-virtual\.egd-side-dock-open:not\(\.egd-side-dock-collapsed,\s*\.egd-side-dock-left\)\s+#egd-agenda-switcher\s*\{[\s\S]*?--egd-side-dock-right-offset[\s\S]*?max-width:/);
   assert.match(bare, /:root\.egd-design-virtual\.egd-side-dock-open\.egd-side-dock-left:not\(\.egd-side-dock-collapsed\)\s+#egd-agenda-switcher\s*\{[\s\S]*?--egd-side-dock-left-offset[\s\S]*?max-width:/);
-  assert.match(bare, /:root\.egd-design-virtual:has\(#egd-agenda-switcher:not\(\[hidden\]\)\)\s+#egd-canvas-design-bar\s*\{\s*display:\s*none;\s*\}/);
+  assert.match(bare, /:root\.egd-design-virtual:has\(> #egd-agenda-switcher:not\(\[hidden\]\)\)\s+#egd-canvas-design-bar\s*\{\s*display:\s*none;\s*\}/);
 
   // Mathematical check for P1-2 at 800x600 with 352px right Side-Dock & Preset Bag (x=14..78):
   const vw800 = 800, dockW800 = 352;

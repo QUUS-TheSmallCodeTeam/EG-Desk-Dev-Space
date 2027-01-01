@@ -7,6 +7,7 @@
 //   EGDESK_BRIDGE_URL                      : optional loopback bridge address, http://127.0.0.1:<port> (wins over the port)
 //   EGDESK_BRIDGE_PORT / EGDESK_BRIEF_PORT : optional loopback port override (default 39218)
 //   EGDESK_AGENT / EGDESK_BRIEF_AGENT      : default source agent badge (e.g. 'antigravity', 'claude-code')
+//   EGDESK_PROJECT_DESK                    : bind the dedicated T3 desk to a prepared local profile
 //
 // Never writes diagnostics to stdout (protocol stream only).
 
@@ -15,6 +16,7 @@ import { pathToFileURL } from 'node:url'
 import { attachStdioMcpBridge, MAX_LINE_BYTES } from './antigravity-card-mcp-stdio.mjs'
 import { endStdioProcessGracefully, gracefulExitOn } from './egdesk-graceful-exit.mjs' // 임시 이름 (round 20261215 EXITFIX), flag default off
 import { isLoopbackOrigin } from './egdesk-brief-mcp-core.mjs'
+import { parsePortEnv } from './egdesk-bridge-ports.mjs'
 import { createEgdeskMcpServer } from './egdesk-mcp-core.mjs'
 
 /** EGDESK_BRIDGE_URL, as the other EG-Desk MCP servers read it. The refusal does not repeat the address: it may hold a password. */
@@ -37,14 +39,30 @@ export function startEgdeskStdioMcp({ // 임시 이름
   timeoutMs = undefined,
   cardServer = null,
   cardReader = null,
+  beforeMessage = () => {},
+  getServerCode = null,
 } = {}) {
   const defaultAgent = env?.EGDESK_AGENT || env?.EGDESK_BRIEF_AGENT || 'external'
+  const address = baseUrl ?? (port === null ? envBridgeUrl(env) : null)
+  // A typo in an isolated desk must never select the person's default desk.
+  // Older installers use port 1 to check initialize/tools/list without a bridge.
+  const key = env?.EGDESK_BRIEF_PORT ? 'EGDESK_BRIEF_PORT' : 'EGDESK_BRIDGE_PORT'
+  const badPort = !address && (port !== null
+    ? !Number.isInteger(port) || port < 1024 || port > 65535
+    : env?.[key] !== undefined && env[key] !== '' && parsePortEnv(key, null, env, () => {}) === null)
+  const projectProbe = Object.hasOwn(env ?? {}, 'EGDESK_PROJECT_DESK') ? async origin => {
+    const { probeProjectDesk } = await import('../scripts/run-egdesk-project.mjs')
+    return probeProjectDesk(env, origin)
+  } : null
   const server = createEgdeskMcpServer({
-    baseUrl: baseUrl ?? (port === null ? envBridgeUrl(env) : null),
+    baseUrl: address,
+    invalidBridgePort: badPort,
     port,
     env,
     fetchImpl,
     defaultAgent,
+    projectProbe,
+    getServerCode,
     ...(maxResponseBytes !== undefined ? { maxResponseBytes } : {}),
     ...(timeoutMs !== undefined ? { timeoutMs } : {}),
     ...(cardServer ? { cardServer } : {}),
@@ -55,16 +73,21 @@ export function startEgdeskStdioMcp({ // 임시 이름
     output,
     maxLineBytes,
     abortOnEof: false,
-    forward: (message, opts) => server.handleMessage(message, opts),
+    forward: (message, opts) => {
+      if (!badPort && (message?.method === 'initialize' || message?.method === 'tools/call')) beforeMessage()
+      return server.handleMessage(message, opts)
+    },
   })
   return { server, bridge }
 }
 
 /** The whole process: serve on standard input and output until the input ends or a stop signal comes. Also run by `egdesk-dev-wiki desk` (the dev-wiki plugin). */
-export function runEgdeskStdioMcp() {
+export function runEgdeskStdioMcp(options) {
   let bridge = null
   try {
-    bridge = startEgdeskStdioMcp().bridge
+    const desk = startEgdeskStdioMcp(options)
+    bridge = desk.bridge
+    process.once('exit', desk.server.dispose)
   } catch (error) {
     process.stderr.write(`[egdesk-mcp-stdio] ${error.message}\n`)
     process.exitCode = 2

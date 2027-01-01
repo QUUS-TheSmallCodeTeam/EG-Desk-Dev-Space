@@ -542,6 +542,41 @@ test('An event line that only says its title again in English is not drawn; one 
   assert.match(find('row', moved).textContent, /File added, moved or removed: plan\.md/);
 });
 
+test('Command details show the result without command arguments, and malformed records never render as JSON', () => {
+  const { wikiEventDetail, wikiEventRow } = MapV2.ONTOLOGY_HUMAN_MAP_TEXT;
+  assert.equal(wikiEventDetail(JSON.stringify({ topic: 'command.completed', payload: { program: 'secret-program', exitCode: 0 },
+    work: { taskId: 'hidden-task' } })), '명령 실행이 끝났어요. 종료 코드 0');
+  assert.equal(wikiEventDetail('{"topic":"command.'), '');
+  assert.equal(wikiEventDetail('{"topic":"unknown","payload":{"id":"hidden"}}'), '');
+  assert.equal(wikiEventDetail('직접 쓴 사건 메모'), '직접 쓴 사건 메모');
+  assert.equal(wikiEventRow({ title: '웹 이동: 기록', sourceRef: 'https://books.example/sales?x=hidden#section' }).title, '웹 이동: https://books.example/sales');
+});
+
+test('Workflow history shows what happened, without raw event data or opaque identifiers', async (t) => {
+  const { runtime, find, click } = await mountWiki(t);
+  const cases = [
+    ['browser.navigated', { cardId: 'egd-browser-card-3', origin: 'https://books.example', path: '/sales' }, /웹 페이지를 열었어요/],
+    ['browser.loaded', { openerCardId: 'egd-browser-card-3', origin: 'https://books.example', path: '/catalog' }, /웹 페이지를 불러왔어요/],
+    ['file.changed', { rootId: 'private-root', relativePath: '기록/견적서.md' }, /견적서\.md.*변경/],
+    ['terminal.exit', { sessionId: 'private-session', exitCode: 2 }, /터미널.*종료.*2/],
+    ['user.action', { graphId: 'private-graph', taskId: 'private-task', gateId: 'private-gate' }, /계속 진행/],
+  ];
+  const entries = cases.map(([topic, payload, expected], i) => {
+    const { event } = runtime.ingestWorkflowEvent({ id: 'step-' + i, topic, payload, at: '2026-12-30T01:04:00.000Z' });
+    return [event.eventId || event.id, expected];
+  });
+  click('refresh');
+  await settle();
+  for (const [id, expected] of entries) {
+    click('inspect', id);
+    await settle();
+    const row = find('row', id);
+    assert.match(find('detail', id).textContent, expected);
+    assert.doesNotMatch([row.textContent, ...[...row.walk()].map(el => el.title)].join(' '),
+      /"topic"|"payload"|cardId|openerCardId|rootId|sessionId|taskId|gateId|graphId|egd-browser-|private-|terminal:\/\/|task:\/\/|file:\/\//);
+  }
+});
+
 test('Page and event with the same id have independent org-default badges, actions, and details', async (t) => {
   const { runtime, root, hooks, click } = await mountWiki(t);
   const { event } = runtime.ingestWorkflowEvent({ id: 'fixture', topic: 'file.changed', summary: '사건 내용',

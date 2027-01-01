@@ -5,6 +5,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync, readFileSync } from 'node:fs';
+import * as AgentDesk from '../overlay/resources/EGDeskAgentDesk.sys.mjs';
 import * as BoardMembership from '../overlay/resources/EGDeskBoardMembership.sys.mjs';
 import * as BriefingFlow from '../overlay/resources/EGDeskBriefingFlow.sys.mjs';
 import * as CanvasLayout from '../overlay/resources/EGDeskCanvasLayout.sys.mjs';
@@ -77,6 +78,7 @@ class El {
   set innerHTML(_) { assert.fail('nothing is written as markup'); } set outerHTML(_) { assert.fail('nothing is written as markup'); } insertAdjacentHTML() { assert.fail('nothing is written as markup'); }
   insertBefore(node, before) { node.remove?.(); if (node.nodeType === 3 && node.parentNode) node.parentNode.childNodes.splice(node.parentNode.childNodes.indexOf(node), 1); node.parentNode = this; const i = before ? this.childNodes.indexOf(before) : -1; this.childNodes.splice(i < 0 ? this.childNodes.length : i, 0, node); return node; }
   appendChild(node) { return this.insertBefore(node, null); }
+  after(node) { this.parentNode?.insertBefore(node, this.nextSibling); }
   append(...nodes) { for (const node of nodes) this.appendChild(typeof node === 'string' ? new Text(node) : node); }
   replaceChildren(...nodes) { for (const node of [...this.childNodes]) { if (node.remove) node.remove(); else { node.parentNode = null; this.childNodes.splice(this.childNodes.indexOf(node), 1); } } this.append(...nodes); }
   replaceWith(node) { const home = this.parentNode; home.insertBefore(node, this); this.remove(); }
@@ -159,7 +161,7 @@ const REAL = ['el', 'svgEl', 'deskIcon', 'cloneJson', 'persistentEntityGeometry'
   'buildCanvasDesignBar', 'installCanvasPlacementOps', 'markAgendaDirty', 'focusSwitcherCardTitle', 'canvasAnswerBriefingCardPrivateOrSensitive', 'installSpatialStoryline', 'snapW34', 'readSurfacePref', 'writeSurfacePref',
   'cardKindForPersistence', 'runtimeStateForCard', 'serializeCardState', 'canSaveLocalBoardView', 'serializeAgendaSnapshot', 'safeLocalBoardSnapshot', 'boardGroupsForMembers', 'boardConnectorsForMembers', 'boardEntityFramesForMembers', 'restoreBoardEntityFrames',
   'openBoardSnapshot', 'mountBoardMember', 'mountBoardMemberOrWidget', 'canRemapRestoredBoardMember', 'remapRestoredBoardMember', 'remapRestoredProjectionIds', 'allocateRestoredEntityId', 'retargetRestoredEntityId', 'bindViewToBoard', 'bindSavedBoardInPlace',
-  'bindActiveBoardProjection', 'selectBoardProjection', 'saveCurrentAgendaState', 'finishAgendaClose', 'clearCanvasEntitiesForRestore', 'serializeDeskSnapshot', 'restoreDeskSession', 'activeBoardProjection',
+  'bindActiveBoardProjection', 'selectBoardProjection', 'saveCurrentAgendaState', 'finishAgendaClose', 'whoMayStayFirst', 'clearCanvasEntitiesForRestore', 'serializeDeskSnapshot', 'restoreDeskSession', 'activeBoardProjection',
   'getCodexThreadById', 'getActiveCodexThread', 'getCodexThreadDraft', 'toggleHUD', 'drawerFocusLock', 'openCodexThreadFromRailSearch', 'goToChatCard', 'onOpenVisualBrief', 'setResourceUtilizationBriefFeedback', 'openResourceUtilizationBrief', 'resolveResourceUtilizationUrl', 'resolveResourceUtilizationBriefUrl'];
 const ICONS = between(source, '  const DESK_ICON_SHAPES = {', '  function deskIcon(');
 const BRIEF_NAMES = between(source, '  const resourceUtilizationState = {', '  function resolveResourceUtilizationUrl(') + between(source, "  const RESOURCE_UTILIZATION_BRIEF_LABEL = '", '  function setResourceUtilizationBriefFeedback(');
@@ -1420,6 +1422,21 @@ test('a storyline an Agent makes is kept beside those of the person, and the las
   assert.deepEqual(h.camera, []);
 });
 
+test('an Agent that names cards which are not on the Desk is told so, and what the person has on offer stays', () => {
+  for (const on of [true, false]) {
+    const h = desk({ on }), [a, b, c] = three(h);
+    h.frame('eframe:week', [c]);
+    const offered = h.api.command('choreograph', 'agenda-default', { title: '먼저 것', steps: [{ targetId: a.id }] });
+    assert.deepEqual([offered.ok, Object.hasOwn(offered.result, 'notFound')], [true, false], 'nothing to say when all of it is there');
+    const gone = h.api.command('choreograph', 'agenda-default', { title: '없는 것', steps: [{ targetId: 'card-gone' }, { targetId: 'card-gone' }, { targetId: a.id, targetKind: 'frame' }] });
+    assert.deepEqual([gone.ok, gone.status, gone.code, h.tour().title], [false, 404, 'DESK_TARGET_NOT_FOUND', '먼저 것'], `on: ${on}`);
+    assert.ok(gone.error.includes(`card-gone, ${a.id}.`), gone.error);
+    const part = h.api.command('choreograph', 'agenda-default', { title: '일부만', steps: [{ targetId: 'card-gone' }, { targetId: b.id }, { targetId: 'eframe:week' }] });
+    assert.deepEqual([part.ok, part.result.notFound, h.tour().title], [true, ['card-gone'], '일부만']);
+    assert.deepEqual(h.camera, []);
+  }
+});
+
 test('what an Agent made is offered under the id it was kept by; not kept, the answer and the person are told', () => {
   const h = desk(), [a, b] = three(h);
   make(h, [a], '사람 것');
@@ -2336,6 +2353,60 @@ test('memory: the two buttons hand over the view with its graph when it is on, a
   assert.match(ontology, /ontologyBriefRequest\(\{ mode: 'overview', hvm, graph \}/);
   assert.match(ontology, /ontologyBriefRequest\(\{ mode: 'subject', subjectId: targetSubjectId, hvm: listModel, graph \}/);
   assert.equal(ontology.match(/request\.open \|\| openBriefHandler/g).length, 2);
+});
+
+// ---- a widget an Agent laid ----
+
+test('a widget an Agent laid is still its own after the window was closed and opened, so it can take it back', () => {
+  const h = desk(), next = desk();
+  for (const { own, document, window, state, api } of [h, next]) own.agentDesk = AgentDesk.createAgentDesk({ document, window, state, el: api.el, clean: String, frames: () => [],
+    isCard: api.isDeskCanvasCard, isLarge: () => false, kindOf: api.cardKindForPersistence, geometry: api.persistentEntityGeometry });
+  const laid = [COMPARE, POINTS, 'chart', 'diagram', ASK].map((spec, i) => h.widget(spec, { x: 60 + i * 440, y: 80, width: 420, height: 260 })), person = h.widget('chart', SPOTS[2]);
+  for (const card of laid) assert.ok(h.own.agentDesk.mark(card, { agent: { name: 'claude-code', run: 'aaaa1111' }, why: '견적 비교' }));
+  assert.equal(next.api.restoreDeskSession(clone(h.api.serializeDeskSnapshot())), true);
+  const back = card => next.document.getElementById(card.id) || assert.fail('it is back');
+  for (const card of laid) assert.equal(back(card).querySelector('.egd-card-origin')?.textContent, 'AI가 놓음');
+  assert.equal(back(person).querySelector('.egd-card-origin'), null);
+  assert.deepEqual(laid.map(card => back(card)._agentMark), laid.map(card => card._agentMark));
+  assert.deepEqual([...laid, person].map(card => next.own.agentDesk.touched(back(card))), [...laid.map(() => null), AgentDesk.KEPT.person], 'nothing says that the person changed it, and the card of the person stays theirs');
+});
+
+// ---- a card that will not go ----
+
+test('a Board or a Desk that has to stay, because a card in it will not go, has lost none of its cards', async () => {
+  const h = desk(), cards = three(h), here = () => cards.map(card => card.isConnected);
+  h.save(cards, 'board-1');
+  let written = false;
+  cards[2]._beforeClose = async () => written; // a file card whose last words could not be written down: the local server is away
+  assert.equal(await h.api.finishAgendaClose({ saveFirst: true }), false);
+  assert.deepEqual([here(), h.notices.length], [[true, true, true], 1], 'the notice says that the Board was kept, and it was');
+  assert.equal(await h.api.clearCanvasEntitiesForRestore(), false);
+  assert.deepEqual(here(), [true, true, true], 'a point of the past that could not be drawn leaves the Desk as it is');
+  written = true;
+  assert.equal(await h.api.finishAgendaClose(), true);
+  assert.deepEqual(here(), [false, false, false]);
+});
+
+test('two files and a terminal in one Board: when the last of them has to stay, none of them has gone', async () => {
+  for (const close of ['finishAgendaClose', 'clearCanvasEntitiesForRestore']) {
+    const h = desk(), cards = three(h), here = () => cards.map(card => card.isConnected), told = [], may = { second: false, terminal: true };
+    h.save(cards, 'board-1');
+    // A file closes for good when it is told to. Asked first, it writes its words down and stays in use.
+    for (const [i, name] of ['first', 'second'].entries()) {
+      cards[i]._fileView = { hasInput: () => true };
+      cards[i]._mayClose = async () => { told.push(`${name}?`); return name === 'first' || may.second; };
+      cards[i]._beforeClose = async () => { told.push(`${name} closes`); return true; };
+    }
+    cards[2]._closeOwnedRuntime = async () => { told.push('terminal ends'); return may.terminal; };
+    assert.equal(await h.api[close](), false);
+    assert.deepEqual([told, here()], [['first?', 'second?'], [true, true, true]], `${close}: no file is closed and no terminal ended for a Board that stays`);
+    told.length = 0; may.second = true; may.terminal = false;
+    assert.equal(await h.api[close](), false);
+    assert.deepEqual([told, here()], [['first?', 'second?', 'terminal ends'], [true, true, true]], `${close}: a terminal that goes on running keeps the files, too`);
+    told.length = 0; may.terminal = true;
+    assert.notEqual(await h.api[close](), false);
+    assert.deepEqual([told, here()], [['first?', 'second?', 'terminal ends', 'first closes', 'second closes'], [false, false, false]], close);
+  }
 });
 
 // ---- the rules of the house ----

@@ -521,7 +521,7 @@ export function createTerminalZone(deps) {
         }
         detached = true;
         if (!terminalDisposed) {
-          boardNotice('실행 유지 중 · Dock의 터미널에서 다시 연결 (최대 10분)');
+          boardNotice('실행 유지 중 · ‘다른 카드와 도구’의 터미널에서 다시 연결 (최대 10분)');
           closeTerminalNow();
         }
       } catch { closeMessage.textContent = '실행 유지를 확인하지 못했습니다. 닫지 않았습니다.'; }

@@ -371,6 +371,7 @@ test('ON path: structured references for all 4 general card kinds (browser, file
     assert.equal(control.getAttribute('aria-label'), item.expectedAria);
     assert.equal(control.dataset.testid, RECEIPT_CARD_JUMP_LINK_TESTID);
     assert.equal(control.dataset.cardId, item.cardId);
+    assert.equal(control.dataset.egdLeads, `card:${item.cardId}`, 'pointed at, it shows that card on the Desk');
     assert.equal(control.dataset.cardKind, item.kind);
     assert.ok(control.className.includes('egd-codex-receipt-link'));
 

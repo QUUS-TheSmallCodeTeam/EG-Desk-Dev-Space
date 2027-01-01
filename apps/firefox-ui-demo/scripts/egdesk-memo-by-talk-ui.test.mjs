@@ -178,11 +178,11 @@ test('MEMOFIX focus: the talk-made memo is spawned with keepFocus (no activation
   assert.match(spawn, /MemoByTalk\.memoTalkFocusLost\(\{ before: had, after: document\.activeElement, body: document\.body \}\)\) had\.focus\(\{ preventScroll: true \}\)/);
   assert.doesNotMatch(section, /focusCanvasCard\(|setActiveEntity\(|\.select\(\)|removeAllRanges|addRange/);
   // spawnMemoCard: the shell is activated unless restoring or keepFocus; the person's own new memo (dock) passes neither
-  const memoSpawn = source.slice(source.indexOf('  function spawnMemoCard(options = {}) {'), source.indexOf('  function spawnMemoFromDock()'));
+  const memoSpawn = source.slice(source.indexOf('  function spawnMemoCard(options = {}) {'), source.indexOf('  function spawnMemoFromDock('));
   assert.match(memoSpawn, /activate: !options\.restore && options\.keepFocus !== true,/);
   assert.equal((source.match(/keepFocus/g) || []).length, (section.match(/keepFocus/g) || []).length + 1, 'keepFocus is read in one place outside the section');
-  const dock = source.slice(source.indexOf('  function spawnMemoFromDock()'), source.indexOf('  // ============ Settings Canvas Card'));
-  assert.match(dock, /const root = spawnMemoCard\(\{ point, target \}\);\n    focusCanvasCard\(root\);\n    revealPlacedCanvasCard\(root, placement, \{ kind: 'memo' \}\);\n    root\.querySelector\('\.egd-memo-text'\)\?\.focus\(\);/, 'the hand-made memo still takes focus and selection');
+  const dock = source.slice(source.indexOf('  function spawnMemoFromDock('), source.indexOf('  // ============ Settings Canvas Card'));
+  assert.match(dock, /const root = spawnMemoCard\(\{ point, target, freeAnchor: true \}\);\n    root\.querySelector\('\.egd-memo-text'\)\?\.focus\(\{ preventScroll: true \}\);/, 'the hand-made memo takes focus without scrolling the Desk');
   // the restore rule is pure
   const input = { isConnected: true, focus() {} };
   const body = { isConnected: true, focus() {} };

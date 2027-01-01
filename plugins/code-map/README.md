@@ -1,12 +1,14 @@
 # code-map (가칭)
 
-> 2026-11-29 결정: 백엔드는 러스트로 옮깁니다(owner). 여기 있는 Python 구현은 v0, 즉 기준 구현입니다. 온톨로지 연계와 러스트 이식 계획은 `apps/firefox-ui-demo/docs/AGENT_LLM_WIKI_DESIGN.md` §14에 있습니다.
-> 러스트 백엔드는 `apps/firefox-ui-demo/helper-rust/code-map/`에 있습니다(R0, 같은 지도 파일·명령·hook·MCP). 이 플러그인은 아직 Python v0를 부르고, 바이너리로 바꾸는 일은 R4입니다. `CODE_MAP_BIN=<바이너리>`를 주면 아래 시험이 러스트 바이너리로 돕니다.
+> 2026-11-29 결정: 백엔드는 러스트로 옮깁니다(owner). 여기 있는 Python 구현은 v0, 즉 기준 구현이자 바이너리가 없을 때의 폴백입니다. 온톨로지 연계와 러스트 이식 계획은 `apps/firefox-ui-demo/docs/AGENT_LLM_WIKI_DESIGN.md` §14에 있습니다.
+> R4 전환: `hooks/hooks.json`, `.mcp.json`, `.codex-mcp.json`은 POSIX 래퍼 `bin/code-map`을 부릅니다. 래퍼는 `CODE_MAP_BIN` -> 저장소/본 저장소의 `apps/firefox-ui-demo/helper-rust/code-map/target/{release,debug}/code-map` -> PATH의 `egdesk-code-map` 순서로 러스트 바이너리를 먼저 찾고, 없을 때만 `python3 bin/code_map.py`로 폴백합니다. 이미 러스트가 훑은 지도(`symbol_extractor = tree-sitter-1`)는 Python v0가 구조를 덮어쓰지 않도록 보호합니다. `CODE_MAP_BIN=<바이너리>`를 주면 아래 시험이 지정한 바이너리로 돕니다.
 
 git 저장소 하나의 지도를 SQLite에 담습니다. 지도에는 폴더, 파일, 심볼, import, 시험 관계가 있고, 사람과 에이전트가 경로에 남긴 메모가 있습니다. Claude Code와 Codex에는 두 길로 붙습니다.
 
 - **MCP 도구:** 에이전트가 필요할 때 꺼내 씁니다.
 - **hook:** 정해진 순간에 맞는 메모를 넣고, 편집 뒤에는 그 파일의 메모를 오래된 것으로 표시합니다. 모델이 도구를 부를지와 상관없이 동작합니다.
+
+저장소에서 러스트 실행 파일을 빌드한 뒤 루트에서 `node --test plugins/code-map/tests/installed-engines-r4.test.mjs`를 실행하면 설치된 Codex와 Claude Code를 점검합니다. 임시 홈과 로컬 시험 모델에서 질문에 붙은 메모를 확인하고, 파일 조회 도구를 쓴 뒤에만 함수 이름이 보이는지 확인합니다. 실행 파일이나 해당 CLI가 없으면 그 시험은 건너뜁니다.
 
 설계 배경은 `apps/firefox-ui-demo/docs/AGENT_LLM_WIKI_DESIGN.md` §12와 §13에 있습니다. 이 플러그인은 그 문서의 '세계 쪽 코드 지도' v0입니다.
 
@@ -111,7 +113,7 @@ Codex에서만 다른 점이 하나 있습니다. 플러그인 MCP 서버가 플
 플러그인 없이 설정만 넣어 쓸 수도 있습니다. 아래 명령이 이 checkout의 절대 경로로 된 설정 조각을 출력합니다.
 
 ```bash
-python3 plugins/code-map/bin/code_map.py codex-config
+plugins/code-map/bin/code-map codex-config
 ```
 
 출력은 두 덩어리입니다.
@@ -119,7 +121,9 @@ python3 plugins/code-map/bin/code_map.py codex-config
 - `[mcp_servers.code_map]` 항목: `~/.codex/config.toml`이나 신뢰한 저장소의 `.codex/config.toml`에 넣습니다.
 - hook: `~/.codex/hooks.json`이나 `<repo>/.codex/hooks.json`에 넣습니다. 편집 hook의 matcher는 `apply_patch|Edit|Write`입니다.
 
-Codex는 새 hook을 `/hooks`에서 한 번 검토하고 신뢰해야 실행합니다.
+이 명령으로 만든 설정은 MCP와 hook 모두 같은 실행 파일을 가리킵니다. Codex는 새 hook을 `/hooks`에서 한 번 검토하고 신뢰해야 실행합니다.
+
+개발 위키가 파일 메모를 저장할 때도 같은 실행 파일의 `wiki-note`를 씁니다. 메모를 읽은 뒤 다른 사람이 먼저 고쳤으면 저장을 거절합니다. 러스트 실행 파일이 없거나 해당 명령을 지원하지 않는 구버전이면 쓰기 전에 Python을 고릅니다. 한번 쓰기를 시도한 뒤에는 다른 구현으로 재시도하지 않습니다.
 
 ## 명령줄
 

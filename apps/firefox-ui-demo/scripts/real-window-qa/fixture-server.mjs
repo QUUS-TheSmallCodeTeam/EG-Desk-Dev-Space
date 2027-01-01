@@ -17,7 +17,7 @@ export function rewriteFixtureUrls(c, id, { dir, port = fixturePort() }) {
 }
 const probe = port => new Promise(res => { const r = http.get({ host: '127.0.0.1', port, path: '/__ping', timeout: 1500 }, m => { let b = ''; m.on('data', d => b += d); m.on('end', () => res(b.trim() === MARKER)) }); r.on('error', () => res(false)); r.on('timeout', () => { r.destroy(); res(false) }) })
 export async function startFixtureServer({ dir, port = fixturePort() }) {
-  if (await probe(port)) return { reused: true, port, stop: async () => {} }
+  if (port !== 0 && await probe(port)) return { reused: true, port, stop: async () => {} }
   const root = path.resolve(dir); fs.mkdirSync(root, { recursive: true })
   const srv = http.createServer((req, res) => {
     const p = decodeURIComponent((req.url || '/').split('?')[0].split('#')[0])
@@ -26,7 +26,7 @@ export async function startFixtureServer({ dir, port = fixturePort() }) {
     res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' }); res.end(fs.readFileSync(f))
   })
   await new Promise((ok, bad) => { srv.once('error', bad); srv.listen(port, '127.0.0.1', ok) })
-  return { reused: false, port, stop: () => new Promise(r => { srv.closeAllConnections?.(); srv.close(() => r()) }) }
+  return { reused: false, port: srv.address().port, stop: () => new Promise(r => { srv.closeAllConnections?.(); srv.close(() => r()) }) }
 }
 // run-case.mjs blocks its event loop in execFileSync, so the server must be a separate process: spawn this file in serve mode (reuse a running one).
 export async function spawnFixtureServer({ dir, port = fixturePort(), node = process.execPath }) {

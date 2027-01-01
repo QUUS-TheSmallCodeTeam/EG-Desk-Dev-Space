@@ -9,11 +9,11 @@ import { DatabaseSync } from 'node:sqlite'
 import { readConversation } from '../src/conversation.mjs'
 import { runAntigravityHook, runHook } from '../src/hooks.mjs'
 import { loadCatalog, rootKeyOf } from '../src/indexer.mjs'
-import { promptDigest } from '../src/prompt-trace.mjs'
+import { promptDigest, tracePreparation } from '../src/prompt-trace.mjs'
 import { capabilityDeliveryScope } from '../src/readers.mjs'
 import { openIndexDatabase, storagePaths } from '../src/schema.mjs'
-import { createDecisionLedger, MONTHLY_USD_CAP, RESERVE_TOKENS } from '../src/decision-ledger.mjs'
-import { decisionSummary, rankPicks } from '../src/selector-decision.mjs'
+import { createDecisionLedger, MONTHLY_USD_CAP, PRICE_PER_1M_USD, RESERVE_TOKENS } from '../src/decision-ledger.mjs'
+import { codexPromptMode, createDecider, decisionSummary, neededPages, rankPicks, SELECT_LIMITS } from '../src/selector-decision.mjs'
 import { openDevWikiStore } from '../src/store.mjs'
 import { bytesContain, decisionAnswers, decisionBridge, fakeSecrets, fixtureRepo, hookRunner, isolatedEnv, mcpClient, optionFor, tempDir, transcript, WRAPPER } from './helpers.mjs'
 
@@ -82,12 +82,14 @@ test('Codex 대화별 결정은 승인한 작업 폴더와 주 대화의 직접 
   assert.equal(check('status', {}, other).enabled, false)
   assert.equal(check('status', { CODEX_THREAD_ID: 'different' }).enabled, false)
   assert.equal(check('status', { EGDESK_DEV_WIKI_DECISION: 'off' }).enabled, false)
+  for (const name of ['CLAUDE_CODE_SESSION_ID', 'CLAUDE_SESSION_ID'])
+    assert.deepEqual(check('status', { [name]: 'claude-parent' }), { optedIn: true, enabled: false, source: 'off' }, name)
   for (const extra of [{ session_id: 'another' }, { agent_id: 'worker' }, { senderThreadId: 'agent' },
     { isAutomated: true }, { prompt: '> ' + QUERY }, { source: 'scheduled' }, { cwd: other }]) {
     await hook('UserPromptSubmit', { ...request, ...extra })
   }
   for (const extra of [{ EGDESK_DEV_WIKI_DECISION: 'off' }, { EGDESK_DEV_WIKI_READONLY: 'on' },
-    { CODEX_THREAD_ID: 'different' }, { CLAUDE_PROJECT_DIR: root }])
+    { CODEX_THREAD_ID: 'different' }, { CLAUDE_PROJECT_DIR: root }, { CLAUDE_CODE_SESSION_ID: 'claude-parent' }])
     await hookRunner({ ...shell, ...extra }, root).async('UserPromptSubmit', request)
   await hook('PreToolUse', { session_id: id, tool_name: 'Agent', tool_input: { prompt: QUERY } })
   assert.equal(bridge.hits.length, 0)
@@ -125,11 +127,42 @@ function personalTraceFixture() {
     } finally { db.close() }
   }
   const opt = enabled => access(db => db.setCodexPromptOptIn(id, enabled))
-  const traces = () => access(db => db.promptTraces(id, scope))
+  const traces = options => access(db => db.promptTraces(id, scope, options))
   const submit = (input = {}, extra = {}) => hookIn(env, root)('UserPromptSubmit',
     { session_id: id, prompt: QUERY, turn_id: 'one', ...input }, extra)
   return { env, root, id, scope, opt, traces, submit }
 }
+
+test('전달한 판은 최종 본문에 붙은 차례를 따르고 제목, 본문과 쪽 이름을 돌려주지 않는다', () => {
+  const first = { id:'other-first', title:'wrong to expose', rev:3, body:'private instruction', stale:false }
+  const second = { id:'another', title:'new selection', rev:5, body:'another private page', stale:true }
+  const capture = (pages, { sessionId='session', scope='root', text='notice\nvisible pages', included=2 } = {}) => {
+    let value
+    const prepare = tracePreparation({scope,sessionId,serial:9,turnId:'t',prompt:'request',selected:4})
+    prepare({recordPromptTrace:(_session,_scope,input) => { value = input }}, text, included,
+      {text:'visible pages',included:pages})
+    return value.editions
+  }
+  const marks = capture([second, first])
+  assert.deepEqual(marks.map(e => [e.rev,e.stale]), [[5,true],[3,false]])
+  assert.doesNotMatch(JSON.stringify(marks), /private|another|other-first|selection|expose/)
+  const [before, after] = capture([{ ...second, body:'updated' }, { ...first, rev:4 }])
+  assert.equal(before.pageHash, marks[0].pageHash)
+  assert.equal(after.pageHash, marks[1].pageHash)
+  assert.notEqual(before.editionHash, marks[0].editionHash)
+  assert.notEqual(after.editionHash, marks[1].editionHash)
+  for (const state of [{scope:'elsewhere'}, {sessionId:'other'}]) {
+    const [different] = capture([second, first], state)
+    assert.notEqual(different.pageHash, marks[0].pageHash)
+    assert.notEqual(different.editionHash, marks[0].editionHash)
+  }
+  for (const pages of [[second], [first,first], [first,{...second,rev:0}],
+    [first, {...second,provenance:{directive:{action:'replace'}}}]]) {
+    assert.equal(capture(pages), undefined)
+  }
+  assert.equal(capture([second,first],{text:'notice without pages'}),undefined)
+  assert.equal(capture([second,first],{included:0}),undefined)
+})
 
 function traceRollout(env, id) {
   env.CODEX_HOME = path.join(env.HOME, 'trace-home')
@@ -228,18 +261,29 @@ test('대화별 선별과 이번 출력의 첨부를 분리하고 최종 문맥 
   assert.equal(row.turnHash, promptDigest(scope, id, 'turn', 'one'))
   assert.equal(row.promptHash, promptDigest(scope, id, 'prompt', QUERY))
   assert.equal(row.textHash, promptDigest(scope, id, 'context', first))
+  assert.ok(!Object.hasOwn(row, 'editions'))
+  const [sent] = traces({ includeEditions: true })
+  const [edition] = sent.editions
+  assert.equal(sent.editions.length, 1)
+  assert.equal(edition.pageHash, promptDigest(scope, id, 'page', 'concept/ontology'))
+  assert.ok(first.includes('[concept/ontology, ' + edition.rev + '판]'))
+  assert.match(edition.editionHash, /^[a-f0-9]{64}$/)
+  assert.equal(typeof edition.stale, 'boolean')
+  assert.ok(!JSON.stringify(sent.editions).includes('concept/ontology'))
   const next = await submit({ turn_id: 'two' })
   assert.deepEqual(idsIn(next), [])
   const [second, original] = traces()
   assert.deepEqual(original, row)
   assert.deepEqual([second.selected, second.included], [1, 0])
+  assert.ok(!Object.hasOwn(traces({ includeEditions: true })[0], 'editions'))
   assert.equal(second.textHash, next ? promptDigest(scope, id, 'context', next) : null)
   assert.notEqual(second.turnHash, row.turnHash)
   assert.ok(second.serial > row.serial)
   const local = await submit({ turn_id: 'three', prompt: '작업을 잠시 중단해' })
   const [priority] = traces()
   assert.ok(local)
-  assert.equal(bridge.asked.length, 6)
+  // 둘째는 앞뒤까지 똑같은 말이라 앞에 받은 답을 다시 쓰고, 멈추라는 셋째 말은 모델에 묻지 않는다.
+  assert.equal(bridge.asked.length, 3)
   assert.deepEqual([priority.route, priority.pick_s1, priority.pick_s2, priority.classify_turn],
     ['local', 'none', 'none', 'none'])
   assert.equal(priority.textHash, promptDigest(scope, id, 'context', local))
@@ -317,6 +361,34 @@ test('독립 T3 배정은 두 설정 모두 공개 자료만 고르고 알림, �
   assert.deepEqual(routes(), { common: { assignment: { switchOff: 1, switchOn: 1, local: 2 } } })
   assert.equal(bridge.hits.length, 0)
   assert.deepEqual(ledgerRows(env), [])
+})
+
+test('결정 모델이 가장 맞다고 한 쪽은 T3로 맡긴 대화와 하위 작업자 모두에게 앞자리에서 전문으로 간다', async t => {
+  const { env, root } = routeFixture()
+  await hookIn(env, root)('SessionStart', { source: 'startup' })
+  const store = openDevWikiStore({ env })
+  store.decisionRouting('on')
+  const listed = store.listPages().filter(page => !page.pinned)
+  store.close()
+  // 목차에서 뒤에 있는 쪽을 가장 맞다고 답하고, 앞의 다섯 쪽은 덜 맞다고 답한다.
+  let top
+  const bridge = await decisionBridge(t, { answer: body => {
+    const offered = listed.filter(page => optionFor(body, page.title))
+    top = offered.findLast(page => page.id.startsWith('protocol/'))
+    const ranked = [[top, 0.5], ...offered.filter(page => page !== top).slice(0, 5).map((page, i) => [page, 0.1 - i / 100])]
+    return decisionAnswers(body, { weights: { ask_0: Object.fromEntries(ranked.map(([page, p]) => [optionFor(body, page.title), p])) } })
+  } })
+  const hook = hookIn({ ...env, EGDESK_BRIDGE_URL: bridge.env.EGDESK_BRIDGE_URL }, root)
+  const work = '보드에서 카드를 옮기고 온톨로지 창과 사이드 독을 고친다. 기억과 대화가 이어지는 규칙도 함께 본다.'
+  const assigned = await hook('UserPromptSubmit', { session_id: 'assigned',
+    prompt: '[T3 Code: the agent in T3 thread "mcp:fixture" sent this message, not the user.]\n\nAct as the implementation sub-agent for this task.\n\n' + work })
+  assert.equal(bridge.asked.length, 1)
+  assert.equal(idsIn(assigned)[0], top.id)
+  assert.ok(assigned.includes(top.body), '새 대화가 전문을 받는다')
+  await hook('PreToolUse', { session_id: 'parent', tool_name: 'spawn_agent', tool_input: { message: work, agent_type: 'worker' } })
+  const child = await hook('SubagentStart', { session_id: 'parent', agent_id: 'w1', agent_type: 'worker' })
+  assert.equal(bridge.asked.length, 2)
+  assert.ok(child.includes(top.body), '하위 작업자가 전문을 받는다')
 })
 
 test('결정 모델이 켜져 있어도 예약·인용·중계는 선별이나 확인 답으로 쓰지 않고 비용도 남기지 않는다', async t => {
@@ -454,21 +526,22 @@ test('켜지 않으면 브리지를 부르지 않고 1단계 결과가 글자까
   assert.deepEqual(ledgerRows(env), [])
 })
 
-test('켜면 목차 전체에서 16쪽을 추리고, 본문 앞 500자를 읽혀 5% 이상만 붙인다', async t => {
-  const bridge = await decisionBridge(t, { answer: choosing([ONTOLOGY, ZOOM, DECISION], { [ONTOLOGY]: 0.6, [ZOOM]: 0.05, [DECISION]: 0.049 }) })
+test('켜면 목차에서 10쪽을 추리고, 본문 앞 500자를 읽혀 필요 없다는 답보다 낮지 않은 쪽만 붙인다. 문서에서 옮겨 온 쪽도 제목은 모두 목차에 싣는다', async t => {
+  const bridge = await decisionBridge(t, { answer: choosing([ONTOLOGY, ZOOM, DECISION], { [ONTOLOGY]: 0.6, [ZOOM]: 0.2, [DECISION]: 0.08 }) })
   const { env, root, routes } = routeFixture()
   const text = await hookIn({ ...env, ...bridge.env }, root)('UserPromptSubmit', { prompt: QUERY })
   const [first, second] = [bridge.asked.find(body => body.questions.ask_0), bridge.asked.find(body => body.questions.pick_0)]
   const lines = Object.values(JSON.parse(first.input).pages)
-  assert.equal(lines.length, loadCatalog().pages.filter(page => !page.pinned).length, '늘 붙는 쪽을 뺀 목차 전부')
-  assert.ok(lines.every(line => / - /.test(line)))
+  const { pages } = loadCatalog(), core = pages.filter(page => !page.pinned && page.rankTier < 4).length
+  assert.ok(lines.slice(0, core).every(line => / - /.test(line)), `늘 붙는 쪽을 뺀 바탕 쪽 ${core}개는 언제 읽는지까지`)
+  assert.deepEqual(lines.slice(core).sort(), pages.filter(page => page.rankTier === 4).map(page => page.title).sort(), '옮겨 온 쪽은 낱말이 겹치지 않아도 제목을 모두')
   assert.equal(lines.some(line => line.includes('활성 구현 경로')), false)
   const criteria = Object.entries(second.questions.pick_0.criteria).filter(([name]) => name !== 'none')
-  assert.equal(criteria.length, 16)
+  assert.equal(criteria.length, SELECT_LIMITS.shortlist + 1, '버린 방법을 모은 쪽은 차례와 상관없이 하나 더 읽힌다')
   assert.ok(criteria.every(([, line]) => line.includes('\n') && line.length <= 1000))
   const ids = idsIn(text)
   assert.ok(ids.includes('concept/ontology'), ids.join())
-  assert.equal(ids.includes('protocol/decision-model'), false, '4.9%는 붙지 않는다')
+  assert.equal(ids.includes('protocol/decision-model'), false, '8%여도 필요 없다는 답(12%)보다 낮으면 붙지 않는다')
   assert.equal(ids.length, 2)
   const rows = ledgerRows(env)
   assert.deepEqual(rows.map(row => [row.kind, row.status, row.input_tokens, row.error_code]).sort(), [['classify_turn', 'settled', 1000, null], ['pick_s1', 'settled', 1000, null], ['pick_s2', 'settled', 1000, null]])
@@ -476,10 +549,11 @@ test('켜면 목차 전체에서 16쪽을 추리고, 본문 앞 500자를 읽혀
   // 목차, 본문, 반응 세 건을 정산해도 한 질문에서 관측한 각 단계는 한 번이다.
   assert.deepEqual(routes(), { common: { prompt: { switchOn: 1, attempted: 1, answered: 1, model: 1 } } })
   assert.deepEqual(ledgerRows(env), rows)
-  // 같은 말에 같은 목차: 앞부분이 글자까지 같아야 공급자의 캐시를 쓴다
+  // 말이 달라도 보내는 글의 앞부분인 목차는 글자까지 같다. 공급자가 캐시를 주면 그만큼 아낀다
   await hookIn({ ...env, ...bridge.env }, root)('UserPromptSubmit', { prompt: '온톨로지 경계 알려줘' })
   const again = bridge.asked.filter(body => body.questions.ask_0)[1]
   assert.equal(JSON.stringify(JSON.parse(again.input).pages), JSON.stringify(JSON.parse(first.input).pages))
+  assert.equal(Object.keys(JSON.parse(first.input))[0], 'pages')
   const counted = routes()
   assert.deepEqual(counted, { common: { prompt: { switchOn: 2, attempted: 2, answered: 2, model: 2 } } })
   assert.equal(ledgerRows(env).length, 6)
@@ -526,9 +600,17 @@ test('묶음이 여럿이면 none에 견준 비율로 합치고, 같은 점수�
   assert.ok(rankPicks([{ none: 0, pages: { a: 1, b: 0, c: 0, d: 0 } }], pages)[0].score > 0.999)
 })
 
-test('한 말에 답장이 여럿이면 답장마다 묻고, 하나에서라도 5%를 넘으면 붙인다', async t => {
+test('둘째 물음에서는 8% 이상이면서 아무 쪽도 필요 없다는 답보다 낮지 않은 쪽만 붙인다', () => {
+  const ids = ['a', 'b', 'c']
+  assert.deepEqual(neededPages([{ none: 0.001, pages: { a: 0.9, b: 0.08, c: 0.079 } }], ids), ['a', 'b'], '한 쪽이 크게 앞서도 8%인 쪽을 버리지 않는다')
+  assert.deepEqual(neededPages([{ none: 0.3, pages: { a: 0.5, b: 0.2, c: 0 } }], ids), ['a'])
+  assert.deepEqual(neededPages([{ none: 0.9, pages: { a: 0.1, b: 0, c: 0 } }, { none: 0.2, pages: { a: 0, b: 0.7, c: 0.1 } }], ids), ['b'], '답장마다 따로 견준다')
+  assert.deepEqual(neededPages([{ none: 1, pages: { a: 0, b: 0, c: 0 } }], ids), [])
+})
+
+test('한 말에 답장이 여럿이면 답장마다 묻고, 맨 앞에 인용 없이 쓴 부탁도 따로 물어 그 쪽을 붙인다', async t => {
   const bridge = await decisionBridge(t, { answer: body => (body.questions.pick_1
-    ? decisionAnswers(body, { weights: { pick_1: { [optionFor(body, ONTOLOGY)]: 0.06 } } })
+    ? decisionAnswers(body, { weights: { pick_1: { [optionFor(body, ONTOLOGY)]: 0.6 } } })
     : body.questions.ask_0 ? decisionAnswers(body, { weights: { ask_0: { [optionFor(body, ONTOLOGY)]: 0.4 } } }) : decisionAnswers(body)) })
   const { env, root } = fixtureRepo()
   const text = await hookIn({ ...env, ...bridge.env }, root)('UserPromptSubmit', { prompt: '> 문턱을 0.5로 할까요?\n그대로 둬요\n\n> 온톨로지에 적을까요?\n경계 절에 적어요' })
@@ -536,6 +618,48 @@ test('한 말에 답장이 여럿이면 답장마다 묻고, 하나에서라도 
   const second = bridge.asked.find(body => body.questions.pick_0)
   assert.deepEqual(Object.keys(second.questions), ['pick_0', 'pick_1'])
   assert.ok(second.questions.pick_1.instructions.endsWith('Reply: 경계 절에 적어요\nIt replies to: 온톨로지에 적을까요?'))
+  // 앞에 쓴 부탁은 인용 하나와 함께여도 제 몫이 있다. 전에는 답장이 하나뿐인 말로 보고 뭉뚱그려 물었다.
+  const lead = await hookIn({ ...env, ...bridge.env }, root)('UserPromptSubmit', { session_id: 'lead', prompt: '그 전에 온톨로지의 경계부터 알려 줘\n\n> 단추를 왼쪽에 뒀어요\n경계 절에 적어요' })
+  assert.deepEqual(idsIn(lead), ['concept/ontology'])
+  const asked = bridge.asked.filter(body => body.questions.pick_0).at(-1)
+  assert.ok(asked.questions.pick_0.instructions.includes('Reply: 그 전에 온톨로지의 경계부터 알려 줘\n'))
+  assert.equal(Object.keys(asked.questions.pick_0.criteria).length - 1, SELECT_LIMITS.shortlistReplies)
+})
+
+test('까닭을 묻는 말이면 까닭을 모은 쪽 셋을 목차의 차례와 상관없이 읽히고, 앞 500자 대신 이번 말과 맞는 대목을 싣는다', async t => {
+  const bridge = await decisionBridge(t, { answer: body => decisionAnswers(body) })
+  const { env, root } = fixtureRepo()
+  const read = async (session_id, prompt) => {
+    await hookIn({ ...env, ...bridge.env }, root)('UserPromptSubmit', { session_id, prompt })
+    return Object.entries(bridge.asked.filter(body => body.questions.pick_0).at(-1).questions.pick_0.criteria).filter(([name]) => name !== 'none').map(([, line]) => line)
+  }
+  const [features, upkeep, rejected] = ['개발 위키의 기능마다 무슨 일이', '위키에 기록하고 맞추고 나누는 기능은', '개발 위키가 버린 방법과']
+  const from = (lines, title) => lines.find(line => line.startsWith(title)) ?? ''
+  const why = await read('why', '맞장구만 쳤는데 왜 글이 끝났대')
+  assert.equal(why.length, SELECT_LIMITS.shortlist + 3)
+  assert.match(from(why, features), /\n.*맞장구까지 다른 이야기로 읽어/, '앞 500자에는 없는 기능의 줄')
+  assert.ok(from(why, upkeep) && from(why, rejected))
+  const plain = await read('plain', '규칙 안 지키면 그냥 더 세게 적어')
+  assert.match(from(plain, rejected), /\n.*글은 더 적어도 되풀이됐다/, '까닭을 묻지 않고 그렇게 하자고만 해도 버린 방법은 읽힌다')
+  assert.equal(from(plain, features) + from(plain, upkeep), '')
+})
+
+test('까닭을 모은 쪽이 스물로 늘어도 셋까지만 차례와 상관없이 읽혀, 한 번에 받는 열여섯을 넘겨 물음이 거절되지 않는다', async t => {
+  const chosen = ['고른 답 0', '고른 답 1', '고른 답 2'], bridge = await decisionBridge(t, { answer: body => choosing(chosen.filter(title => optionFor(body, title)), {})(body) })
+  const { env: own, root } = fixtureRepo(), env = { ...own, ...bridge.env }
+  await hookIn(env, root)('SessionStart', { source: 'startup' })
+  const store = openDevWikiStore({ env })
+  t.after(() => store.close())
+  const pages = store.listPages(), why = pages.find(page => page.title.startsWith('개발 위키의 기능마다 무슨 일이'))
+  const more = Array.from({ length: 20 }, (_, i) => ({ ...why, id: `ref/why-${i}`, title: `까닭 모음 ${i}` }))
+  const answers = chosen.map((title, i) => ({ ...why, id: `live/answer-${i}`, title, readWhen: '' }))
+  for (const [given, prompt, read] of [[[], '맞장구만 쳤는데 왜 글이 끝났대', SELECT_LIMITS.shortlist + SELECT_LIMITS.reasons],
+    [answers, '> 문턱을 0.5로 할까요?\n왜 그래야 하는데\n\n> 다음 일을 시작할까요?\n까닭부터 말해 줘', SELECT_LIMITS.shortlistReplies]]) {
+    await createDecider({ env, store }).pick({ pages: [...pages, ...more], answers: given, talk: readConversation({ prompt }) })
+    const lines = Object.entries(Object.values(bridge.asked.at(-1).questions)[0].criteria).filter(([name]) => name !== 'none').map(([, line]) => line)
+    assert.equal(lines.length, read, prompt)
+    assert.equal(chosen.filter(title => lines.some(line => line.startsWith(title))).length, given.length)
+  }
 })
 
 test('앞선 말과 직전 답을 함께 보내되, 비밀이 든 줄은 빼고 홈 경로는 가린다. 두 엔진의 기록을 모두 읽는다', async t => {
@@ -587,7 +711,9 @@ test('간접 발화는 다음 질문에 딸려 가지 않고 그 앞의 확인 �
   const latest = inputs.find(input => input.latestMessage === own)
   assert.deepEqual(latest?.earlierMessages, [earlier])
   assert.equal(latest.replyingTo, quote)
-  assert.doesNotMatch(JSON.stringify(bridge.asked), /비공개중계표본|예전질문표본|t3-thread:\/\/v2\/local\/sample/)
+  // 알림에 이어진 답도 사람이 화면에서 읽은 답이라 함께 보내지만, 위의 '네'가 보여 주듯 동의한 것으로 치지는 않는다.
+  assert.equal(latest.previousAnswer, '[위키 기록 확인] 예전질문표본을 남긴다.')
+  assert.doesNotMatch(JSON.stringify(bridge.asked), /비공개중계표본|t3-thread:\/\/v2\/local\/sample/)
 })
 
 test('비밀과 알림은 제외하고 앞 답이나 인용 없는 단독 인사는 비용 없이 로컬로 센다', async t => {
@@ -652,7 +778,7 @@ test('T3 알림 안의 정정은 모델과 앞선 말에서 빠지고, 사람이
     agent + '\n\n' + reported,
     'Delegated task finished. Read the result with task_status {"taskId":"worker"}',
     'Delegated tasks finished. Call task_status once per taskId in ["node:one","node:two"]',
-    'Delegated tasks finished. Call task_status once per taskId in ["node:one","node:two"]' + '\n\n' + reported,
+    'Delegated tasks finished. Call task_status once per taskId in ["node:one","node:two"]' + '\n\nDelegated task node:one [completed]:\n' + reported,
     'Context handoff (full_thread_summary):\nProvider context handoff. Thread: mcp:before\n' + reported,
     '[Historical user; user_message; thread=mcp:before; turn=3]\n' + reported,
   ]
@@ -785,6 +911,27 @@ test('늦으면 기다리지 않고 로컬로 돌아가고, 보냈을 수 있는
   assert.deepEqual(routes(), { common: { prompt: { switchOn: 1, attempted: 1, unconfirmed: 1, fallback: 1 } } })
 })
 
+test('훅은 시작한 때부터, 오래 떠 있는 MCP는 부른 때부터 결정 모델을 기다릴 시간을 잰다', async t => {
+  const waits = []
+  const server = http.createServer(async (req, res) => {
+    const parts = []
+    for await (const part of req) parts.push(part)
+    waits.push(JSON.parse(Buffer.concat(parts)).timeoutMs)
+    res.writeHead(503, { 'content-type': 'application/json' }).end('{"ok":false,"code":"server_error","dispatched":false}')
+  })
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
+  t.after(() => { server.closeAllConnections(); server.close() })
+  const { env, root } = routeFixture()
+  await hookIn(env, root)('SessionStart', { source: 'startup' })
+  const store = openDevWikiStore({ env })
+  t.after(() => store.close())
+  const on = { ...env, EGDESK_DEV_WIKI_DECISION: 'on', EGDESK_BRIDGE_URL: `http://127.0.0.1:${server.address().port}` }
+  // 위키를 여는 데 2초를 쓴 훅과, 시작한 때가 없는 MCP의 부름이다.
+  for (const started of [48_000, undefined])
+    await assert.rejects(createDecider({ env: on, store, now: () => 50_000, started }).pickForWork({ pages: store.listPages(), work: QUERY }), { code: 'server_error' })
+  assert.deepEqual(waits, [SELECT_LIMITS.workMs - 2000, SELECT_LIMITS.workMs])
+})
+
 test('결정 요약은 설정만 켰거나 전송 전에 거절된 경우 응답을 세지 않는다', t => {
   const db = openIndexDatabase(':memory:')
   t.after(() => db.close())
@@ -806,8 +953,8 @@ test('장부는 응답 용도, 거절, 미확인, 예약, 사용량이 찍힌 �
   const ledger = createDecisionLedger(db, () => now)
   const reserve = kind => ledger.reserve({ kind, estimate: 60 }).id
   reserve('pick_s1')
-  now += 61_000 // 다음 예약 때 끝맺지 못한 행을 어림값으로 바꾼다.
-  for (const kind of ['classify_turn', 'pick_s1', 'pick_s2', 'delegate']) ledger.settle(reserve(kind), { inputTokens: 1000 })
+  now += 61_000 // 다음 예약 때 끝맺지 못한 행은 예약액을 비용으로 남긴다.
+  for (const kind of ['classify_turn', 'pick_s1', 'pick_s2', 'delegate', 'search']) ledger.settle(reserve(kind), { inputTokens: 1000 })
   ledger.settle(reserve('delegate'), { code: 'not_configured', dispatched: false })
   ledger.settle(reserve('pick_s1'), { code: 'rate_limited', dispatched: true })
   ledger.settle(reserve('pick_s2'), { code: 'format', inputTokens: 2000 })
@@ -816,17 +963,21 @@ test('장부는 응답 용도, 거절, 미확인, 예약, 사용량이 찍힌 �
   reserve('classify_turn')
 
   const summary = ledger.summary()
-  assert.deepEqual(summary, {
-    month: '2026-10', requests: 11, ledgerRows: 11, usableResponses: 4, usableByPurpose: { turn: 1, page: 2, work: 1 },
+  const { lastResponse, lastOutcome, ...totals } = summary
+  assert.deepEqual([lastResponse.kind, lastOutcome.kind], ['unknown_kind', 'unknown_kind'])
+  assert.deepEqual(totals, {
+    month: '2026-10', requests: 12, ledgerRows: 12, usableResponses: 5, usableByPurpose: { turn: 1, page: 2, work: 1, search: 1 },
     denied: 2, unknown: 3, pending: 1, failed: 1,
-    inputTokens: 6000, estimatedTokens: 100, costUsd: 0.00061, fallbackCount: 4, lastFallbackReason: 'format',
+    inputTokens: 7000, cachedTokens: 0, estimatedTokens: 100, costUsd: 0.053129, fallbackCount: 4, lastFallbackReason: 'format',
   })
   const off = decisionSummary({}, { ledger, readOnly: false })
-  assert.deepEqual([off.switchOn, off.enabled, off.usableResponses], [false, false, 4])
+  assert.deepEqual([off.switchOn, off.enabled, off.usableResponses], [false, false, 5])
   now = Date.UTC(2026, 10, 1)
   const next = ledger.summary()
   assert.deepEqual([next.month, next.ledgerRows, next.usableResponses, next.unknown, next.pending, next.failed, next.denied, next.lastFallbackReason],
     ['2026-11', 0, 0, 0, 0, 0, 0, null])
+  ledger.settle(reserve('asked_before'), { inputTokens: 1000 })
+  assert.deepEqual(ledger.summary().usableByPurpose, { turn: 0, page: 0, work: 0, asked: 1 })
 })
 
 test('장부는 잘못된 사용량을 실측으로 세지 않고 중계와 예약의 추정치를 차례로 확인한다', t => {
@@ -834,6 +985,7 @@ test('장부는 잘못된 사용량을 실측으로 세지 않고 중계와 예�
   t.after(() => db.close())
   const ledger = createDecisionLedger(db, () => Date.UTC(2026, 9, 10))
   const read = db.prepare('SELECT status, input_tokens, estimated_tokens, cost_usd FROM decision_ledger WHERE request_id = ?')
+  const reserved = RESERVE_TOKENS * PRICE_PER_1M_USD / 1e6
   const settle = usage => {
     const { id } = ledger.reserve({ kind: 'delegate', estimate: 60 })
     ledger.settle(id, usage)
@@ -841,15 +993,15 @@ test('장부는 잘못된 사용량을 실측으로 세지 않고 중계와 예�
     return [row.status, row.input_tokens, row.estimated_tokens, row.cost_usd]
   }
   for (const value of [-1, 1.5, NaN, Infinity, Number.MAX_SAFE_INTEGER + 1, '10', null]) {
-    assert.deepEqual(settle({ inputTokens: value, estimated: value }), ['unmetered', 0, 60, 0.000006], String(value))
+    assert.deepEqual(settle({ inputTokens: value, estimated: value }), ['unmetered', 0, 60, reserved], String(value))
   }
-  assert.deepEqual(settle({ code: 'format', inputTokens: -1, estimated: 40 }), ['unmetered', 0, 40, 0.000004])
+  assert.deepEqual(settle({ code: 'format', inputTokens: -1, estimated: 40 }), ['unmetered', 0, 40, reserved])
   assert.deepEqual(settle({ code: 'format', inputTokens: 0, estimated: -1 }), ['settled', 0, 60, 0])
-  assert.deepEqual(settle({ code: 'timeout', estimated: 0 }), ['unmetered', 0, 0, 0])
+  assert.deepEqual(settle({ code: 'timeout', estimated: 0 }), ['unmetered', 0, 0, reserved])
   assert.deepEqual(settle({ code: 'format', dispatched: false, inputTokens: -1 }), ['denied', 0, 60, 0])
   assert.deepEqual(settle({ code: 'rate_limited', inputTokens: -1 }), ['denied', 0, 60, 0])
   const { inputTokens, estimatedTokens, costUsd, usableResponses, failed, denied } = ledger.summary()
-  assert.deepEqual([inputTokens, estimatedTokens, costUsd, usableResponses, failed, denied], [0, 460, 0.000046, 0, 1, 2])
+  assert.deepEqual([inputTokens, estimatedTokens, costUsd, usableResponses, failed, denied], [0, 460, 0.23593, 0, 1, 2])
   assert.equal(settle({ code: 'timeout', estimated: RESERVE_TOKENS + 1 })[2], RESERVE_TOKENS)
 })
 
@@ -865,8 +1017,8 @@ test('장부는 잘못된 예약을 거절하고 음수 사용량으로 다음 �
   assert.equal(db.prepare('SELECT count(*) AS n FROM decision_ledger WHERE estimated_tokens <> 0 OR cost_usd <> 0').get().n, 0)
   ledger.settle(reserve(60).id, { inputTokens: -1000, estimated: -1000, code: 'format' })
   const cap = tokens => ((RESERVE_TOKENS + tokens) * 0.1) / 1e6
-  assert.deepEqual(reserve(10, cap(59)), { code: 'budget_exceeded' })
-  const { id } = reserve(10, cap(60))
+  assert.deepEqual(reserve(10, cap(RESERVE_TOKENS - 1)), { code: 'budget_exceeded' })
+  const { id } = reserve(10, cap(RESERVE_TOKENS))
   assert.ok(id)
   // 예전 예약 행의 추정치까지 손상됐을 때는 예약량을 넘기거나 임의로 0으로 줄이지 않는다.
   db.prepare('UPDATE decision_ledger SET estimated_tokens = -1 WHERE request_id = ?').run(id)
@@ -920,6 +1072,37 @@ test('하위 작업자에게 맡긴 일은 1차만 묻고 4% 이상을 그 작�
   assert.deepEqual(routes(), { common: { delegation: { switchOn: 2, attempted: 1, answered: 1, model: 1, blocked: 1, fallback: 1 } } })
 })
 
+test('화면 일을 하는 방법은 맡긴 글과 낱말이 겹치지 않아도 후보에 들고, 일의 내용을 적은 쪽보다 낮은 값에도 붙는다', async t => {
+  const { title: SKILL } = loadCatalog().pages.find(page => page.id === 'protocol/design-skill')
+  const bridge = await decisionBridge(t, { answer: body => decisionAnswers(body, { weights: { ask_0: { [optionFor(body, SKILL)]: 0.02, [optionFor(body, DECISION)]: 0.02 } } }) })
+  const { env, root } = routeFixture()
+  const hook = hookIn({ ...env, ...bridge.env }, root)
+  await hook('PreToolUse', { tool_name: 'Agent', tool_input: { subagent_type: 'coder', prompt: '밤에는 테두리가 묻힌다. 구분되게 고친다.' } })
+  const came = idsIn(await hook('SubagentStart', { agent_id: 'w1', agent_type: 'coder' })).filter(id => !id.startsWith('rule/'))
+  assert.deepEqual(came, ['protocol/design-skill'])
+})
+
+test('wiki_search는 결정 모델에 한 번 물어 고른 쪽을 앞에 세우고, 막히면 로컬 차례를 그대로 준다', async t => {
+  const pinned = loadCatalog().pages.find(page => page.pinned)
+  const bridge = await decisionBridge(t, { answer: choosing([pinned.title]) })
+  const { env, root } = fixtureRepo()
+  const local = (await mcpClient(t, { env, cwd: root }).call('wiki_search', { query: QUERY, limit: 4 })).data
+  assert.equal('selectedBy' in local, false)
+  const mcp = mcpClient(t, { env: { ...env, ...bridge.env }, cwd: root })
+  const { data, text } = await mcp.call('wiki_search', { query: QUERY, limit: 4 })
+  const ids = value => value.results.map(page => page.id)
+  // 늘 붙는 쪽도 답이 될 수 있고, 로컬이 찾은 쪽은 그 뒤에 남는다.
+  assert.deepEqual([data.selectedBy, ids(data)], ['decide', [pinned.id, ...ids(local).filter(id => id !== pinned.id)].slice(0, 4)])
+  assert.deepEqual([bridge.asked.length, ledgerRows(env).map(row => row.kind), text.includes(bridge.key)], [1, ['search'], false])
+  // 지난 시각의 지시를 볼 때와 비밀값이 든 말은 보내지 않는다.
+  await mcp.call('wiki_search', { query: QUERY, directiveAsOf: '2026-01-01T00:00:00Z' })
+  const secret = await mcp.call('wiki_search', { query: `${QUERY} ${fakeSecrets().github}`, limit: 4 })
+  assert.deepEqual([secret.data.results, bridge.asked.length], [[], 1])
+  const capped = mcpClient(t, { env: { ...env, ...bridge.env, EGDESK_DEV_WIKI_MONTHLY_USD_CAP: '0' }, cwd: root })
+  const denied = (await capped.call('wiki_search', { query: QUERY, limit: 4 })).data
+  assert.deepEqual([denied.selectedBy, ids(denied), bridge.asked.length], ['fallback', ids(local), 1])
+})
+
 test('MCP의 wiki_bootstrap도 같은 길로 고르고, 읽기 전용이면 부르지 않는다. 응답과 디스크 어디에도 키가 없다', async t => {
   const bridge = await decisionBridge(t, { answer: choosing([ONTOLOGY], { [ONTOLOGY]: 0.6 }) })
   const { env, root } = fixtureRepo()
@@ -942,4 +1125,13 @@ test('MCP의 wiki_bootstrap도 같은 길로 고르고, 읽기 전용이면 부�
   const hook = hookRunner({ ...env, ...bridge.env }, root)
   assert.deepEqual(idsIn(await hook.async('UserPromptSubmit', { prompt: QUERY })), ['concept/ontology'])
   assert.equal(fs.readdirSync(env.HOME).length, 0)
+})
+
+test('Claude Code가 넣는 변수가 하나라도 있으면 Codex 대화별 동의를 쓰지 않는다', () => {
+  const store = { codexPromptOptIn: () => true }
+  assert.equal(codexPromptMode({ CODEX_THREAD_ID: 's1' }, store, 's1'), 'session')
+  for (const name of ['CLAUDE_CODE_SESSION_ID', 'CLAUDE_SESSION_ID', 'CLAUDE_PROJECT_DIR', 'CLAUDECODE'])
+    assert.equal(codexPromptMode({ CODEX_THREAD_ID: 's1', [name]: 'claude-parent' }, store, 's1'), 'off', name)
+  // 공용 설정을 명시했으면 지금처럼 그 값이 먼저다.
+  assert.equal(codexPromptMode({ CLAUDE_CODE_SESSION_ID: 'claude-parent', EGDESK_DEV_WIKI_DECISION: 'on' }, store, 's1'), 'environment')
 })

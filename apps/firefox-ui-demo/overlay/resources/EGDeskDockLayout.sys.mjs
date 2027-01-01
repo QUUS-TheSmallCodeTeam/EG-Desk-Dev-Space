@@ -1,6 +1,7 @@
-// Dock layout (approved desktop style): eight buttons on the Dock, and the
-// rest of what the Dock used to hold inside the [새 카드] menu. Pure data and
-// decisions only; eg-desk-surface.uc.js renders them.
+// Dock layout: the windows opened most, the two canvas tools and the close
+// button on the Dock, and everything else inside the [다른 카드와 도구] menu, where
+// each thing stands with its name. Pure data and decisions only;
+// eg-desk-surface.uc.js renders them.
 //
 // Keyboard movement follows the W3C ARIA Authoring Practices menu and radio
 // group patterns already adopted for this surface (reference-adoption-map
@@ -23,32 +24,34 @@ export const CARD_KIND_LABELS = Object.freeze({
   card: '카드',
 });
 
-/** Windows the Dock opens directly. */
+/** Windows the Dock opens directly. Each is drawn with its name. */
 export const DOCK_OPEN_ITEMS = freezeItems([
   { id: 'chat', label: CARD_KIND_LABELS.chat, icon: 'chat' },
-  { id: 'memo', label: CARD_KIND_LABELS.memo, icon: 'note' },
+  { id: 'memo', label: '새 메모', icon: 'note' },
   { id: 'browser', label: CARD_KIND_LABELS.browser, icon: 'browser' },
-  { id: 'terminal', label: CARD_KIND_LABELS.terminal, icon: 'terminal' },
 ]);
 
 /** Canvas tools that stay on the Dock. */
 export const DOCK_TOOL_ITEMS = freezeItems([
   { id: 'select', label: '선택', icon: 'pointer', active: true },
-  { id: 'hand', label: '이동', icon: 'move' },
+  { id: 'hand', label: '책상 이동', icon: 'move' },
 ]);
 
 /** The button that opens the menu below. */
-export const DOCK_NEW_CARD = Object.freeze({ id: 'create', label: '새 카드', icon: 'plus' });
+export const DOCK_NEW_CARD = Object.freeze({ id: 'create', label: '다른 카드와 도구', icon: 'plus' });
 
-/** Windows opened from the [새 카드] menu. */
+/** Windows opened from the [다른 카드와 도구] menu. The terminal is here, not on
+ *  the Dock: there it kept an empty place until it was offered, so that the
+ *  buttons beside it would not move. */
 export const DOCK_NEW_CARD_ITEMS = freezeItems([
   { id: 'shelf', label: CARD_KIND_LABELS.file, icon: 'file' },
+  { id: 'terminal', label: CARD_KIND_LABELS.terminal, icon: 'terminal' },
   { id: 'ide', label: '개발(IDE)', icon: 'ide' },
   { id: 'ontology', label: CARD_KIND_LABELS.ontology, icon: 'ontology' },
   { id: 'settings', label: CARD_KIND_LABELS.settings, icon: 'settings' },
 ]);
 
-/** Drawing tools, one icon row inside the [새 카드] menu. */
+/** Drawing tools, one icon row inside the [다른 카드와 도구] menu. */
 export const DOCK_DRAW_TOOLS = freezeItems([
   { id: 'pencil', label: '펜', icon: 'pencil' },
   { id: 'square', label: '사각형', icon: 'square' },
@@ -64,7 +67,7 @@ export const DOCK_CLOSE_ITEMS = freezeItems([
   { id: 'trash', label: '선택한 카드 닫기', icon: 'close' },
 ]);
 
-export const DOCK_BUTTON_LIMIT = 8;
+export const DOCK_BUTTON_LIMIT = 7;
 
 /** Ids of the buttons always on the Dock, left to right. */
 export function dockButtonIds() {
@@ -91,7 +94,7 @@ export function dockCloseState({ windows = 0, marks = 0 } = {}) {
   return { disabled: false, title: w === 1 ? '선택한 카드 닫기' : `선택한 카드 ${w}개 닫기` };
 }
 
-/** Wording of the marks toggle and of the [새 카드] button while marks are hidden. */
+/** Wording of the marks toggle and of the [다른 카드와 도구] button while marks are hidden. */
 export function dockAnnotationToggle({ hidden = false, count: total = 0 } = {}) {
   if (!hidden) return { label: '표식·메모 숨기기', detail: '', pressed: false, newCardTitle: DOCK_NEW_CARD.label };
   const n = count(total);
@@ -100,7 +103,7 @@ export function dockAnnotationToggle({ hidden = false, count: total = 0 } = {}) 
 }
 
 /**
- * Next focused item of the [새 카드] menu. Items are counted flat: `cards`
+ * Next focused item of the [다른 카드와 도구] menu. Items are counted flat: `cards`
  * rows, then `tools` icons on one row, then the marks toggle. Up/Down move
  * between rows (the tool row is one stop, entered on `activeTool` when given),
  * Left/Right move inside the tool row, both wrap. -1 means the key is not ours.

@@ -1,0 +1,608 @@
+{
+  "version": 6,
+  "about": "화면을 고칠 때 찾는 P1부터 P17까지의 원칙",
+  "pages": [
+    {
+      "id": "rule/design-p1-feedback-in-chat",
+      "kind": "rule",
+      "area": "design",
+      "rankTier": 4,
+      "docStatus": "Locked",
+      "title": "품질과 선호는 대화에서 고친다",
+      "readWhen": "모델·추론 깊이·자료 선호·프로젝트를 사용자에게 미리 고르게 하거나, 소속이 비었다고 입력 칸을 낼지 정할 때",
+      "aliases": [
+        "P1 품질 피드백",
+        "추론 강도 말로",
+        "빈 소속 칸",
+        "설정 없이 시작"
+      ],
+      "summary": "기본값으로 바로 일하고 사용자의 말로 품질과 맥락을 조정한다.",
+      "body": [
+        "- 모델, 추론 강도, 소속, 프로젝트, 자료 취향을 처음부터 여러 칸이나 드롭다운에 채우게 하지 않는다. 더 꼼꼼하게, 저쪽 건으로, 그 자료는 빼 달라는 말이 그 자리에서 품질과 맥락을 조정한다.",
+        "- 비어 있는 소속이나 프로젝트를 채워야 할 설정처럼 보여 주지 않는다. 정확히 어느 프로젝트에 보낼지에 따라 권한이나 결과가 달라지면 대화로 필요한 한 가지를 확인한다.",
+        "- 작업에 꼭 필요한 계정이나 권한 선택과 공간 물체를 손으로 옮기는 동작은 그대로 쓴다. 엔진·고급 도구를 직접 만지는 입구는 파고들 때 열어 둔다. 사용자가 대화로 준 품질 피드백을 일반적인 첫 실행 설정 창으로 확대하지 않는다."
+      ],
+      "sources": [
+        {
+          "path": "apps/firefox-ui-demo/docs/design/EGDESK_UIUX_PHILOSOPHY.md",
+          "headings": [
+            "P1. 대화로 품질을 말하고, 직접 설정하지 않는다"
+          ],
+          "sha256": "a09a0b5179f7b42f9bbe86cc036a93375ab129129ee68e0acd8a4be4df8587cd"
+        }
+      ],
+      "links": [
+        "vision/uiux-philosophy",
+        "protocol/progressive-disclosure"
+      ]
+    },
+    {
+      "id": "rule/design-p2-receipt-and-undo",
+      "kind": "rule",
+      "area": "design",
+      "rankTier": 4,
+      "docStatus": "Locked",
+      "title": "되돌릴 수 있는 일은 바로 하고 영수증을 남긴다",
+      "readWhen": "카드 배정, 요약, 기억 기록, 카드 이동을 할 때 확인 칩을 붙이거나 사용자가 나중에 되돌리는 길을 고칠 때",
+      "aliases": [
+        "P2 영수증",
+        "기록 닫기 칩",
+        "조용한 영수증",
+        "정정 연결"
+      ],
+      "summary": "사용자가 결과를 확인하고 대화로 고칠 수 있도록 한 줄짜리 기록과 되돌리기를 둔다.",
+      "body": [
+        "- 사용자가 시킨 일상적인 배정, 요약, 기록, 카드 이동은 되돌릴 수 있는 범위에서 바로 한다. 행동 전에 확인 창을 반복하지 않고, 답이나 카드 가까이에 접힌 한 줄 영수증을 두고 한 곳의 활동 기록에서 찾을 수 있게 한다.",
+        "- 기록이 틀렸다고 하면 대화로 정정을 받고 원본을 보존하면서 정정 링크를 잇는다. 되돌리는 동작은 항상 닿을 수 있어야 한다. 2026-12-24의 `EGDESK_MEMORY_QUIET` 화면은 답 아래 기록과 되돌리기를 한 줄에 두며 별도 닫기 칩을 두지 않는다.",
+        "- 사람이 두고 간 배치를 Agent가 바꾸면 무슨 물체가 움직였는지와 되돌릴 방법이 있어야 한다. 권한, 명시 금지와 외부 영향은 그 행동의 승인 원칙을 우선 적용한다."
+      ],
+      "sources": [
+        {
+          "path": "apps/firefox-ui-demo/docs/design/EGDESK_UIUX_PHILOSOPHY.md",
+          "headings": [
+            "P2. Agent가 먼저 하고, 사람은 결과를 보고 말로 고친다",
+            "(d) 지금 화면의 위반과 다음 할 일"
+          ],
+          "sha256": "adad6bb35d52fda1c26f31dca2fdcdbdd7db4ecf27a68d05b8957aeaae987802"
+        }
+      ],
+      "links": [
+        "vision/uiux-philosophy",
+        "rule/desk-experience"
+      ]
+    },
+    {
+      "id": "rule/design-p3-when-to-interrupt",
+      "kind": "rule",
+      "area": "design",
+      "rankTier": 4,
+      "docStatus": "Proposed",
+      "title": "이지데스크의 Agent가 사람에게 물어야 할 때와 보여 줘야 할 영향",
+      "readWhen": "이지데스크에서 초안과 외부 발송의 승인 차이, 결제와 되돌릴 수 없는 변경의 승인 화면, 정보 부족으로 질문이 필요한 경우를 판단할 때",
+      "aliases": [
+        "P3 승인 표",
+        "Notify Question Review",
+        "외부 발송 검토",
+        "고비용 승인 문턱"
+      ],
+      "summary": "승인이 필요한 일에는 당사자가 실제로 바뀔 것을 보고 결정하게 한다.",
+      "body": [
+        "- 읽기·탐색·초안·되돌릴 수 있는 변경은 바로 하고 한 줄 결과와 되돌리기를 남긴다. 추측하면 틀릴 때는 기본안과 함께 확인 질문 하나를 한다. 권한은 없지만 알려야 하면 알림만 보낸다.",
+        "- 메일·게시·공유는 실제 상대와 영향을 보여 주고 승인·직접 수정·말로 수정을 제공한다. 결제·주문은 항상 승인받고, 영구 삭제나 외부 데이터 쓰기는 대상과 범위를 먼저 보여 준다. 민감 사이트나 로그인 상태의 작업은 사람이 지켜보거나 이어받는 경로를 쓴다.",
+        "- 실패는 안전한 범위에서 조용히 재시도하고 결과에 영향이 생기면 알린다. 장시간·고비용의 기준과 반복 승인 문턱은 아직 제안이며, 계획 한 번 승인 플래그도 2026-12-24 기준 기본 켬을 보류했다."
+      ],
+      "sources": [
+        {
+          "path": "apps/firefox-ui-demo/docs/design/EGDESK_UIUX_PHILOSOPHY.md",
+          "headings": [
+            "P3. 이때만 묻는다",
+            "(d) 지금 화면의 위반과 다음 할 일",
+            "사용자 결정 대기 5건 (`Z-S1` `(다)`)"
+          ],
+          "sha256": "fc5f8d0f01a7df99f6282516e78736e7f8122b3286fc5047650878d905b392bf"
+        }
+      ],
+      "links": [
+        "vision/uiux-philosophy",
+        "protocol/situated-pov"
+      ]
+    },
+    {
+      "id": "rule/design-p4-explicit-forbid",
+      "kind": "rule",
+      "area": "design",
+      "rankTier": 4,
+      "docStatus": "Locked",
+      "title": "기록하지 말라는 말이 자동 기록보다 앞선다",
+      "readWhen": "사람이 카드나 기억을 건드리지 말라고 했을 때, 금지한 자료가 저장 이력이나 영수증에서 다시 나오는 문제를 고칠 때",
+      "aliases": [
+        "P4 명시 금지",
+        "기억 안 함 유령 행",
+        "금지 재노출",
+        "자동 기록 차단"
+      ],
+      "summary": "기록과 자동 동작에는 명시 금지를 먼저 적용하고, 금지된 값은 다른 표면에도 남기지 않는다.",
+      "body": [
+        "- 사람이 대화에서 이 내용을 기록하지 말라거나 이 물건을 건드리지 말라고 하면 되돌릴 수 있는 자동 흐름에도 먼저 적용한다. 자동 저장, 자동 실행과 그 물체의 자리 변경까지 같은 금지 범위에 들어간다.",
+        "- 금지를 판단하기 전에 원문 값을 별도 영수증이나 위키·창 로그에 쓰지 않는다. 민감 입력은 본문을 담지 않고, 금지된 값을 기억 안 함이라는 행으로 덧붙여 다시 보여 주지도 않는다.",
+        "- 금지는 대화로 받고 해제도 대화의 확인된 지시에서 받는다. 출처와 기억의 연결을 보여 주는 것은 금지된 값을 표시할 허락이 아니므로 표시 경로마다 같은 범위를 지킨다."
+      ],
+      "sources": [
+        {
+          "path": "apps/firefox-ui-demo/docs/design/EGDESK_UIUX_PHILOSOPHY.md",
+          "headings": [
+            "P4. 사람의 금지는 되돌릴 수 있어도 우선한다",
+            "기본 켜짐 / 항시 적용 완료 (실창 QA 통과)"
+          ],
+          "sha256": "2eded9b78b9fd475faa02d5f948dcfc757f2630f83ade77458eaae0d7bffe5ad"
+        }
+      ],
+      "links": [
+        "vision/uiux-philosophy",
+        "concept/ontology"
+      ]
+    },
+    {
+      "id": "rule/design-p5-quiet-chrome",
+      "kind": "rule",
+      "area": "design",
+      "rankTier": 4,
+      "docStatus": "Locked",
+      "title": "내용이 먼저 보이고 카드 머리의 도구는 물러난다",
+      "readWhen": "카드 머리와 읽기 내용의 위계, 자리를 밀지 않는 호버, 누를 수 없는 라벨을 캡슐로 둘지 판단할 때",
+      "aliases": [
+        "P5 카드 머리",
+        "캔버스 채팅 한 줄 머리",
+        "hover-only 크롬",
+        "40px 채팅 머리"
+      ],
+      "summary": "제목과 본문은 선명하게 두고, 보조 컨트롤은 자리를 고정한 채 필요할 때 드러낸다.",
+      "body": [
+        "- 제목, 본문, 웹페이지가 먼저 읽히게 한다. 같은 기능의 단추가 두 곳에 있으면 한 곳에 두고, 캡슐과 테두리 상자는 실제 누르는 것 또는 상태에만 쓴다. 설명용 이름은 글자 굵기와 잉크로 구분한다.",
+        "- 쉬는 머리와 제어부를 옅게 해도 자리를 고정한다. 포인터에 나타나는 조작은 키보드 초점이나 열린 메뉴에서도 닿아야 한다. 위험·권한 같은 사실은 휴식 상태에서도 확인 가능해야 한다.",
+        "- 캔버스 대화 카드 머리는 1줄 40px이 기본이다. 브라우저는 도메인과 보안 확인을 위해 제목과 URL 두 줄을 쓸 수 있다. `EGDESK_CHAT_HEADER_SINGLE_LINE`은 기본 켜짐이고 off·0·false·no·disabled로 해제한다."
+      ],
+      "sources": [
+        {
+          "path": "apps/firefox-ui-demo/docs/design/EGDESK_UIUX_PHILOSOPHY.md",
+          "headings": [
+            "P5. 내용이 주인공이고 크롬은 물러난다 (단 hover-only 남용 금지)",
+            "(d) 지금 화면의 위반과 다음 할 일",
+            "기본 켜짐 / 항시 적용 완료 (실창 QA 통과)"
+          ],
+          "sha256": "2a66511f1e3ad24de605790e6eb010a0d1530e2ae3c706fd6d2f30d5fa9880b3"
+        }
+      ],
+      "links": [
+        "vision/uiux-philosophy",
+        "rule/anti-slop-briefing"
+      ]
+    },
+    {
+      "id": "rule/design-p6-opaque-card-content",
+      "kind": "rule",
+      "area": "css",
+      "rankTier": 4,
+      "docStatus": "Locked",
+      "title": "카드 내용은 불투명하고 깊이는 위계가 있을 때 준다",
+      "readWhen": "채팅·메모·웹·파일 카드 뒤가 비치거나 안에 상자가 겹쳐 보이고, 그림자로 카드의 높이를 표현할 때",
+      "aliases": [
+        "P6 카드 재질",
+        "내용 층 유리 금지",
+        "불투명 카드 본문",
+        "카드 안 상자 중첩"
+      ],
+      "summary": "내용 면은 뒤에 놓인 카드에 영향을 받지 않게 하고 그림자는 초점·끌기·시트에 쓴다.",
+      "body": [
+        "- 채팅, 메모, 웹페이지, 파일의 내용 면은 불투명으로 둔다. 다른 카드 위에 놓이더라도 읽혀야 하므로 카드 본문에 유리, 블러, 반투명을 적용하지 않는다. 글자 자체에 깊이 효과를 주지 않는다.",
+        "- 깊이는 포커스 카드, 끄는 카드, 열린 시트가 한 단계 올라오는 의미로 쓰고 평소에는 평면에 가깝게 둔다. 겹을 겹으로 나눌 때는 상자 중첩 대신 여백, 1px 선 또는 면 톤을 쓴다.",
+        "- 유리의 허용 범위는 작은 컨트롤 층에 한정하고 이 저장소에서 허용된 선택자와 동결 구역은 CSS 기준을 따른다. 닫힌 서랍에 블러가 남거나 열린 카드 내용에서 바탕이 비치는 동작을 만들지 않는다."
+      ],
+      "sources": [
+        {
+          "path": "apps/firefox-ui-demo/docs/design/EGDESK_UIUX_PHILOSOPHY.md",
+          "headings": [
+            "P6. 카드는 공간의 물체다 (내용 층 유리 금지, 깊이는 위계에만)",
+            "기본 켜짐 / 항시 적용 완료 (실창 QA 통과)"
+          ],
+          "sha256": "9b1de264009b6570729960d55abbf6fd4a4dd29e201d99b704b479be4a27b483"
+        }
+      ],
+      "links": [
+        "vision/uiux-philosophy",
+        "rule/surface-css",
+        "protocol/virtual-design"
+      ]
+    },
+    {
+      "id": "rule/design-p7-show-real-state",
+      "kind": "rule",
+      "area": "design",
+      "rankTier": 4,
+      "docStatus": "Locked",
+      "title": "연결·권한·실패와 미측정을 실제 상태로 보인다",
+      "readWhen": "실패를 감추거나 권한 대신 다른 계정이 쓰일 때, 아직 못 잰 수치를 0으로 채우거나 LIVE 표시를 붙일 때",
+      "aliases": [
+        "P7 사실 표시",
+        "미측정을 0으로",
+        "가짜 LIVE 표시",
+        "413 자동저장"
+      ],
+      "summary": "미측정, 실패, 접근 제한과 대체 계정을 사용자가 성공과 구별할 수 있게 한다.",
+      "body": [
+        "- 값을 못 재면 미측정으로 다룬다. 자료를 못 읽었거나 연결이 끊겼으면 완료·정상 연결로 표시하지 않는다. 필요한 권한과 실제 쓰인 계정 또는 대체 경로는 사용자가 알아볼 이름으로 표시한다.",
+        "- 진행 막대, LIVE 점, 바뀌는 숫자는 실제 신호가 있을 때만 쓴다. 앞에서 물러나도 실패나 권한 같은 사실은 같은 자리에서 읽을 수 있게 둔다. 글로 풀어 쓴 안내보다 실패한 대상과 실제로 남은 것을 짧게 적는다.",
+        "- 안전하게 재시도할 수 있는 오류는 조용히 처리하고 결과가 달라지면 알린다. 자동 저장 본문 상한의 413은 기록이 남았다는 뜻이 아니므로 저장 실패가 보이게 한다."
+      ],
+      "sources": [
+        {
+          "path": "apps/firefox-ui-demo/docs/design/EGDESK_UIUX_PHILOSOPHY.md",
+          "headings": [
+            "P7. 사실은 숨기지 않는다 (연결, 권한, 오류)",
+            "기본 켜짐 / 항시 적용 완료 (실창 QA 통과)"
+          ],
+          "sha256": "adaf3d6dbdd78f85b52c4eb66470e8eec80ac38e654f1faf49ec3e028070b589"
+        }
+      ],
+      "links": [
+        "vision/uiux-philosophy",
+        "protocol/state-table"
+      ]
+    },
+    {
+      "id": "rule/design-p8-same-visible-work",
+      "kind": "rule",
+      "area": "design",
+      "rankTier": 4,
+      "docStatus": "Locked",
+      "title": "사용자가 보는 화면에서 일하고 과정은 접어 둔다",
+      "readWhen": "Agent가 브라우저와 캔버스에서 일할 때 활동 로그와 근거, 그리고 멈춤·인계를 어느 자리에 둘지 정할 때",
+      "aliases": [
+        "P8 같은 화면",
+        "실행 인계",
+        "접힌 활동 기록",
+        "같은 브라우저 상태"
+      ],
+      "summary": "사용자가 직접 보는 카드에서 작업하고, 단계와 근거는 필요할 때 펼친다.",
+      "body": [
+        "- Agent는 사용자가 확인할 수 있는 같은 브라우저와 같은 캔버스 상태를 대상으로 한다. 진행 중 당장 멈추거나 인계할 수 있어야 하고 대화의 멈춰 요청도 받아야 한다.",
+        "- 대화는 메신저처럼 읽히게 둔다. 자동화 단계, 기술 로그, 근거 묶음은 한 줄을 열어 들어가며, 작업을 지켜볼 준비가 없는데 카메라나 초점을 데려가지 않는다.",
+        "- 결론은 대화에서 이해할 수 있도록 마무리한다. 비교표, 실제 페이지, 설명할 관계가 있을 때 실물 카드로 펼친다. 카드 위에서 발생한 과정은 해당 카드와 활동 기록에 닿는 길을 둔다. 원래 사용자가 읽던 입력과 위치는 그대로 유지한다."
+      ],
+      "sources": [
+        {
+          "path": "apps/firefox-ui-demo/docs/design/EGDESK_UIUX_PHILOSOPHY.md",
+          "headings": [
+            "P8. 같은 화면에서 일하고, 과정은 파고들 때만 연다"
+          ],
+          "sha256": "a60efb6d15a785ce6cf80150f1e6453a5aaa51a6ed8d58d3f44a7ca9578db323"
+        }
+      ],
+      "links": [
+        "vision/uiux-philosophy",
+        "protocol/agent-camera-follow"
+      ]
+    },
+    {
+      "id": "rule/design-p9-spatial-evidence",
+      "kind": "rule",
+      "area": "canvas",
+      "rankTier": 4,
+      "docStatus": "Locked",
+      "title": "가까이 놓인 브라우저와 메모의 실제 연결",
+      "readWhen": "브라우저와 메모가 옆에 있다고 같은 보드의 일로 볼 수 있는지, 두 카드 사이에 선을 이을 근거가 있는지, 멀리서 카드의 내용과 연결을 어떻게 읽게 할지 정할 때",
+      "aliases": [
+        "P9 가까움은 단서",
+        "공간 배치 관계 증거",
+        "명시적 카드 연결",
+        "내용 윤곽 타일"
+      ],
+      "summary": "카드 배치로 내용을 훑고 관계는 원인·전달 또는 근거가 있는 연결에서 확인한다.",
+      "body": [
+        "- 공간 배치와 줌아웃에서 보이는 작업 묶음은 사용자가 어떤 카드부터 볼지 돕는다. 종류 라벨만 반복하지 않고 제목이나 내용 윤곽으로 무엇이 들어 있는지 보이게 한다.",
+        "- 객체의 거리나 겹침에서 보드 소속, 공유 권한 또는 작업 의존을 추정하지 않는다. 관계를 보여 줄 때는 대상 두 곳과 서로 어떻게 이어지는지를 직접 짚을 수 있는 명시적 연결을 쓴다.",
+        "- 터미널 같은 한 종류만 큰 색 블록으로 튀게 하지 않고 같은 위계에서 내용의 중요도가 먼저 보이게 한다. 강조하는 연결에는 실제 관계의 근거나 전달이 있어야 한다. 화살표를 읽을 때 시작과 도착을 알 수 있게 한다."
+      ],
+      "sources": [
+        {
+          "path": "apps/firefox-ui-demo/docs/design/EGDESK_UIUX_PHILOSOPHY.md",
+          "headings": [
+            "P9. 공간 배치는 이해의 단서이되 사실의 증거가 아니다"
+          ],
+          "sha256": "1460ef5ac8cf28fd38f926cf7b4fad7a5ff4a02e910ba6f705c4600dc72961e9"
+        }
+      ],
+      "links": [
+        "vision/uiux-philosophy",
+        "rule/desk-experience",
+        "protocol/semantic-zoom"
+      ]
+    },
+    {
+      "id": "rule/design-p10-in-place-feedback",
+      "kind": "rule",
+      "area": "design",
+      "rankTier": 4,
+      "docStatus": "Proposed",
+      "title": "바뀐 카드와 값이 있던 자리에서 바뀜을 보인다",
+      "readWhen": "대화로 바꾼 카드 위치나 소속이 어디서 보이는지, 영수증에서 카드를 여는 길과 화면 밖 바뀜 표시를 정할 때",
+      "aliases": [
+        "P10 바뀜 고리",
+        "TALKFX",
+        "STATESHAPE",
+        "바뀐 자리 표시"
+      ],
+      "summary": "바뀐 물체를 잠깐 짚고 영수증을 남겨 나중에 같은 곳으로 돌아갈 수 있게 한다.",
+      "body": [
+        "- 바뀐 값은 이전 값의 자리에 놓고 카드나 줄을 한 번 강조해 눈이 따라가게 한다. 팝업이나 화면 구석 토스트로 대체하지 않는다. 화면 밖이라면 가장자리 점이나 지도에서 방향이 드러나게 하고 사람 모르게 카메라를 옮기지 않는다.",
+        "- 대화 영수증은 무슨 물체가 바뀌었는지 찾는 기록이다. 그 줄에서 실제 물체로 갈 수 있게 한다. 동작 줄이기나 색 구분이 어려운 경우에도 무엇이 바뀌었는지 알려야 한다.",
+        "- 표시가 사라져도 결과와 사실은 남는다. 2초 안팎은 원문의 제안이다. 12월 2일 고리가 1.27~1.28초였다는 관측은 제품 공통 시간 표준으로 쓰지 않는다."
+      ],
+      "sources": [
+        {
+          "path": "apps/firefox-ui-demo/docs/design/EGDESK_UIUX_PHILOSOPHY.md",
+          "headings": [
+            "P10. 바뀐 것은 바뀐 그 자리에서 보인다",
+            "2026-12-02 오후 (round p, 실창 확인 포함)",
+            "사용자 결정 대기 5건 (`Z-S1` `(다)`)",
+            "우리 화면에서 잰 시간 (2026-12-02, 실제 창과 실제 모델)"
+          ],
+          "sha256": "c7d14cced9c6179c767ee692847754c5b9d42d8a206046baad8d975e9dc4d291"
+        }
+      ],
+      "links": [
+        "vision/uiux-philosophy",
+        "rule/desk-experience"
+      ]
+    },
+    {
+      "id": "rule/design-p11-explanatory-motion",
+      "kind": "rule",
+      "area": "design",
+      "rankTier": 4,
+      "docStatus": "Proposed",
+      "title": "움직임은 같은 물체가 어디로 갔는지 보여 준다",
+      "readWhen": "카드가 열리고 닫힐 때 스프링을 넣거나, 레이아웃 이동과 칠 전환의 시간을 정하거나, 동작 줄이기를 다룰 때",
+      "aliases": [
+        "P11 움직임",
+        "공간 이동 500ms",
+        "장식 스프링 금지",
+        "칠 전환 토큰"
+      ],
+      "summary": "이동은 출발과 도착을 연결하고 동작 줄이기에서도 정적인 결과는 남는다.",
+      "body": [
+        "- 움직임은 물체가 어디서 와서 어디로 갔는지 또는 앞뒤가 같은 대상인지 설명할 때 쓴다. 열린 방향으로 닫고 가까운 이동을 과장하지 않는다. 위치를 훑는 중에도 다음 입력을 받을 수 있어야 한다.",
+        "- 원문은 칠 변화에 기존 150~190ms 토큰, 공간 이동에 200~400ms와 500ms 상한을 제안한다. 튕김, 시차, 끝없이 반복하는 장식, 등장할 때마다 반복하는 페이드를 쓰지 않는다. 칠만 다루는 범위에서는 좌표와 크기를 바꾸지 않는다.",
+        "- 시스템과 앱의 동작 줄이기는 이동을 끄되 결과와 바뀜 표시를 정적으로 남긴다. 색이나 움직임만으로 사실을 전달하지 않는다. 공통 이동 시간 수치는 승인 대기다."
+      ],
+      "sources": [
+        {
+          "path": "apps/firefox-ui-demo/docs/design/EGDESK_UIUX_PHILOSOPHY.md",
+          "headings": [
+            "P11. 움직임은 설명일 때만 쓴다 (어디서 와서 어디로 갔는가)",
+            "사용자 결정 대기 5건 (`Z-S1` `(다)`)",
+            "(e) 범용 디자인 스킬을 쓰는 법"
+          ],
+          "sha256": "c5fd26f0174a60fc197b93a65ccfe34695e251fe25c8a20b9387e3d366378aea"
+        }
+      ],
+      "links": [
+        "vision/uiux-philosophy",
+        "protocol/virtual-design"
+      ]
+    },
+    {
+      "id": "rule/design-p12-speech-and-hand-parity",
+      "kind": "rule",
+      "area": "canvas",
+      "rankTier": 4,
+      "docStatus": "Locked",
+      "title": "손과 말로 한 일의 결과와 되돌리기를 맞춘다",
+      "readWhen": "카드를 보드에 넣는 끌기와 대화 요청이 다른 결과를 낼 때, 이 카드라는 말의 대상이나 배치 되돌리기 범위를 정할 때",
+      "aliases": [
+        "P12 말과 손",
+        "대화로 배치 되돌리기",
+        "대상 이름 영수증",
+        "카드 소속 동일 동작"
+      ],
+      "summary": "같은 변경을 같은 대상에 적용하고 결과, 영수증과 되돌리는 경로를 함께 맞춘다.",
+      "body": [
+        "- 카드 소속을 끌어 바꾸거나 말로 바꾸는 경우, 같은 카드와 보드를 가리키면 화면과 저장된 구성원 목록이 일치해야 한다. 사용자가 말한 이 카드, 방금 그거를 해석했으면 어떤 대상을 읽었는지 그 이름을 영수증에 남긴다.",
+        "- 끌기, 놓기, 크기 다루기 같은 직접 조작을 유지하고, 손으로 이미 한 일을 다시 확인 질문으로 만들지 않는다. 두 경로는 가능한 같은 되돌리기 동작을 쓴다.",
+        "- 배치 실행 취소의 대화 경로는 2026-12-08 기준 `EGDESK_TALK_UNDO_LAYOUT` 뒤(기본 꺼짐)다. 키보드는 뷰포트 또는 카드 머리에 초점이 있고 이력이 있을 때만 배치에 쓰며 입력 편집의 실행 취소는 보호한다."
+      ],
+      "sources": [
+        {
+          "path": "apps/firefox-ui-demo/docs/design/EGDESK_UIUX_PHILOSOPHY.md",
+          "headings": [
+            "P12. 말로 한 일과 손으로 한 일은 같은 물체에 같은 흔적을 남긴다",
+            "기본 꺼짐 플래그 뒤 구현 완료 (독립 검토·실창 QA 통과)"
+          ],
+          "sha256": "bf9f99e5d74f04118654d616c653f5d0027e0a8d83588b5f61190dac4f6ca832"
+        }
+      ],
+      "links": [
+        "vision/uiux-philosophy",
+        "rule/desk-experience"
+      ]
+    },
+    {
+      "id": "rule/design-p13-state-colors",
+      "kind": "rule",
+      "area": "design",
+      "rankTier": 4,
+      "docStatus": "Locked",
+      "title": "P13이 정한 카드 상태·색·글자 위계",
+      "readWhen": "카드에서 키보드 초점과 선택의 상대 강도, 강조색과 경고색의 역할, 글자 단계를 정할 때",
+      "aliases": [
+        "P13 다섯 상태",
+        "강조색 역할 규율",
+        "10px 글자 하한",
+        "typeScaleInteger"
+      ],
+      "summary": "쉼부터 진행까지 표시 순서와 색·글자 크기의 의미는 P13을 따른다.",
+      "body": [
+        "- 쉼, 포인터 올림, 키보드 초점, 선택, 진행 중 순서로 표시를 세운다. 포인터로 나오는 조작은 키보드 초점에서도 나오게 하고, 선택은 초점보다 강하며 진행 상태는 기존 선택 위에 얹는다.",
+        "- 강조색은 선택·초점, 경고색은 사람이 봐야 하는 것, 위험색은 실패와 되돌릴 수 없는 일에 쓴다. 링크·장식 면·진행·선택을 같은 강조색에 몰아넣지 않는다. 사실은 이름과 값으로 전달한다.",
+        "- 글자는 정수 단계에서 고르고 10px 아래나 반 픽셀을 늘리지 않는다. 밀도는 여백과 줄 수로 다루고 흔들리는 숫자는 고정 폭 숫자로 한다. 현행 카드별 CSS와 승인 대기 중인 통일안은 상태 표에서 따로 확인한다."
+      ],
+      "sources": [
+        {
+          "path": "apps/firefox-ui-demo/docs/design/EGDESK_UIUX_PHILOSOPHY.md",
+          "headings": [
+            "P13. 상태의 위계는 하나이고, 색과 글자 크기는 뜻 하나씩만 가진다",
+            "기본 켜짐 / 항시 적용 완료 (실창 QA 통과)"
+          ],
+          "sha256": "b33679c0b136b621bb9923579dffe9d25508d1dea2ce0fa94c799f5ef0f75f11"
+        }
+      ],
+      "links": [
+        "vision/uiux-philosophy",
+        "protocol/state-table",
+        "decision/card-state-unification-proposal",
+        "decision/primary-neutralization-proposal"
+      ]
+    },
+    {
+      "id": "rule/design-p14-wait-time-states",
+      "kind": "rule",
+      "area": "design",
+      "rankTier": 4,
+      "docStatus": "Proposed",
+      "title": "짧은 기다림, 빈 상태, 실패를 다른 모양으로 보인다",
+      "readWhen": "카드 로딩 스피너가 깜박이거나 기다리는 일을 어디에 표시할지, 아직 없음과 실패를 같은 빈 화면으로 보일지 고민할 때",
+      "aliases": [
+        "P14 응답 표시",
+        "1초 스피너",
+        "10초 멈춤",
+        "빈 상태 뼈대"
+      ],
+      "summary": "사용자가 기다리는 대상 곁에서 진행과 멈춤을 보여 주고 실패와 빈 상태를 구별한다.",
+      "body": [
+        "- 원문 제안은 누름·포인터 반응을 0.1초 안에 시작, 1초 안에 끝나면 결과만 표시, 1~10초면 해당 카드 안에서 진행을 표시, 10초 초과면 현재 하는 일 한 줄과 멈춤을 제공하는 것이다. 제품 공통 수치는 승인 대기다.",
+        "- 아직 없는 것, 불러오는 중, 못 가져온 것, 미측정을 각각 다르게 보인다. 올 내용의 자리를 잡아 도착 시 카드가 튀지 않게 하고, 실패하면 무엇을 못 했는지와 남은 상태를 표시한다.",
+        "- 짧은 전환에 스피너나 뼈대를 깜박이지 않고 화면 전체를 가리지 않는다. 빈 공간에 큰 그림으로 설명하지 않는다. 오래 걸리는 실제 Agent 동작은 화면을 간결하게 한다는 이유로 숨기지 않는다."
+      ],
+      "sources": [
+        {
+          "path": "apps/firefox-ui-demo/docs/design/EGDESK_UIUX_PHILOSOPHY.md",
+          "headings": [
+            "P14. 기다림에는 시간 예산이 있고, 빈 것, 불러오는 중, 실패는 모양이 다르다",
+            "사용자 결정 대기 5건 (`Z-S1` `(다)`)",
+            "우리 화면에서 잰 시간 (2026-12-02, 실제 창과 실제 모델)"
+          ],
+          "sha256": "224d0471a41d52e541bd1966fe60c918372217a7507c53840243c77f7da4b8d9"
+        }
+      ],
+      "links": [
+        "vision/uiux-philosophy",
+        "protocol/state-table"
+      ]
+    },
+    {
+      "id": "rule/design-p15-memory-provenance-jump",
+      "kind": "rule",
+      "area": "ontology",
+      "rankTier": 4,
+      "docStatus": "Locked",
+      "title": "영수증에서 기억으로, 기억에서 원래 출처로 간다",
+      "readWhen": "답 아래 기록이나 근거를 누르면 어디로 가야 할지, 기억을 고치거나 출처가 삭제된 상태를 다룰 때",
+      "aliases": [
+        "P15 기억 출처",
+        "기억 영수증 이동",
+        "MEMSOURCE2",
+        "EGDESK_MEMORY_SOURCE_LINK"
+      ],
+      "summary": "기억은 읽을 수 있는 값으로 보이고 답과 원래 출처 사이를 한 단계씩 이동할 수 있다.",
+      "body": [
+        "- 답과 영수증, 기억 항목, 출처가 서로 이어지고 각 자리에서 한 번에 이웃으로 간다. 영수증에는 무엇과 값이 담기고 기억에는 원문 출처와 정정 연결이 보인다. 출처가 지워졌다면 그 사실을 알리고, 답이 기억을 썼다면 그 답 아래에서 사용한 내용을 찾는다.",
+        "- 사람이 읽는 문장에 내부 ID, 점수, 벡터를 내보내지 않는다. 기억은 필요할 때 열고 대화로 정정한다. 사실에는 기준 시점과 출처를 붙인다. 확인한 새 관측과 옛 관측을 구별하고 판단할 수 없는 두 값은 충돌로 표시한다. 사람의 결정을 추론값으로 덮지 않는다.",
+        "- 2026-12-07 기준 양방향 복원은 `EGDESK_MEMORY_SOURCE_LINK` 등의 기본 꺼짐 경로를 포함한다. 이 원칙을 그래프 탭을 없애는 것으로 읽지 않는다."
+      ],
+      "sources": [
+        {
+          "path": "apps/firefox-ui-demo/docs/design/EGDESK_UIUX_PHILOSOPHY.md",
+          "headings": [
+            "P15. 기억은 읽을 수 있는 물건이고, 영수증에서 기억으로, 기억에서 출처로 길이 이어진다",
+            "기본 꺼짐 플래그 뒤 구현 완료 (독립 검토·실창 QA 통과)"
+          ],
+          "sha256": "bb2ece4b414bc433c430a262cb110cef7f9b6ce4257a7af0e90f89a3445b5c73"
+        }
+      ],
+      "links": [
+        "vision/uiux-philosophy",
+        "concept/ontology"
+      ]
+    },
+    {
+      "id": "rule/design-p16-agent-at-work",
+      "kind": "rule",
+      "area": "design",
+      "rankTier": 4,
+      "docStatus": "Locked",
+      "title": "지금 일하는 카드와 기록에서 담당 Agent를 보인다",
+      "readWhen": "여러 Agent가 카드에 일하거나 기다릴 때 누가 하는지 보이게 하거나, 영수증과 기억에서 주체를 표시할 때",
+      "aliases": [
+        "P16 현장 표시",
+        "agentOnsitePresence",
+        "EGDESK_MULTI_AGENT_CONFLICT",
+        "대기 대상 한 줄"
+      ],
+      "summary": "작업 대상에 담당 Agent와 지금 하는 일을 쓰고 쉬는 Agent는 물러난다.",
+      "body": [
+        "- 일하는 동안 대상 카드에 Agent 이름과 지금 하는 일 한 줄을 둔다. 기다리면 사람의 답 또는 다른 Agent처럼 대기 대상을 알리고, 같은 카드에 둘이 접근하면 그 카드에서 알 수 있게 한다.",
+        "- 영수증과 기억에는 이름으로 주체를 남긴다. 색만으로 다른 Agent를 구별하지 않고 경고·실패·선택의 의미색과 충돌하지 않게 한다. 쉴 때 고정 칩, 커서 장식, 떠다니는 캐릭터를 만들지 않는다.",
+        "- 다섯 카드의 현장 표시는 기본 켜짐으로 기록돼 있다. 2026-12-08 후속 표에서 같은 카드의 다중 Agent 충돌과 대기 대상은 `EGDESK_MULTI_AGENT_CONFLICT` 기본 꺼짐 경로로 구현됐다고 구별한다."
+      ],
+      "sources": [
+        {
+          "path": "apps/firefox-ui-demo/docs/design/EGDESK_UIUX_PHILOSOPHY.md",
+          "headings": [
+            "P16. 누가 했는지가 한 자리에 보인다 (여러 Agent의 일과 기억)",
+            "기본 꺼짐 플래그 뒤 구현 완료 (독립 검토·실창 QA 통과)"
+          ],
+          "sha256": "49b645e44501ecaee63f437a18a01394892bbc3036d560e5320f5c606337b1da"
+        }
+      ],
+      "links": [
+        "vision/uiux-philosophy",
+        "protocol/agent-camera-follow"
+      ]
+    },
+    {
+      "id": "rule/design-p17-visible-result",
+      "kind": "rule",
+      "area": "design",
+      "rankTier": 4,
+      "docStatus": "Locked",
+      "title": "설명 문단 없이 행동의 결과가 보이게 한다",
+      "readWhen": "첫 사용 말풍선이나 이제 할 수 있다는 문장을 붙일지, 누른 뒤 결과와 빈 상태가 설명 없이 이해되는지 고칠 때",
+      "aliases": [
+        "P17 결과 먼저",
+        "빈 보드 윤곽",
+        "온보딩 말풍선 금지",
+        "그 자리 결과"
+      ],
+      "summary": "누가 봐도 행동한 물체에서 결과를 읽고 설명이 필요한 사실만 글자로 남긴다.",
+      "body": [
+        "- 누르면 무슨 일이 나는지는 눌렀을 때 그 물체에 생긴 결과에서 알게 한다. 값은 원래 자리에서 바꾸고, 움직이는 물체는 어디로 갔는지 이어지게 한다. 빈 보드는 사용법 문단보다 빈 자리의 윤곽으로 표현한다.",
+        "- 첫 사용 설명 단락, 단계별 말풍선, 이제 할 수 있다는 안내 줄을 기본 화면에 덧붙이지 않는다. 오류, 권한, 이름, 값은 짧은 글자로 남긴다. 영수증은 나중에 찾는 기록이라 결과가 눈에 보인다는 이유로 없애지 않는다.",
+        "- 동작 줄이기에서는 정적인 변화로 같은 뜻을 주고 화면 낭독기에서도 결과가 전해지게 한다. 실제 화면에서 멈칫하거나 잘못 눌러도 결과를 이해하는지 확인한다."
+      ],
+      "sources": [
+        {
+          "path": "apps/firefox-ui-demo/docs/design/EGDESK_UIUX_PHILOSOPHY.md",
+          "headings": [
+            "P17. 설명하지 말고 결과를 보여 준다",
+            "검토 방법 (시뮬 리뷰)"
+          ],
+          "sha256": "bc7cd18600b03a1c1e8563acb7781df694b30325ffb293fdfd33cff581fdecfb"
+        }
+      ],
+      "links": [
+        "vision/uiux-philosophy",
+        "protocol/live-qa"
+      ]
+    }
+  ]
+}

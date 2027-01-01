@@ -7,4 +7,11 @@ BR=$(lsof -nP -t -iTCP:39218 -sTCP:LISTEN 2>/dev/null | head -1); AS=$(lsof -nP 
 cd "$D" && EGDESK_FIREFOX_PROFILE="${EGDESK_FIREFOX_PROFILE:?set EGDESK_FIREFOX_PROFILE to the EG-Desk Firefox profile directory}" EGDESK_CODEX_BIN="${EGDESK_CODEX_BIN:-/Applications/ChatGPT.app/Contents/Resources/codex-cli/bin/codex}" nohup scripts/run-codex-bridge.sh >> "$LOG" 2>&1 &
 for i in $(seq 1 40); do sleep 1; curl -s -m 2 http://127.0.0.1:39218/v1/state >/dev/null 2>&1 && break; done
 cd "$D" && (scripts/run-firefox-mcp-target.sh --automation about:blank > /tmp/egd-ff-restart.log 2>&1 &); for i in $(seq 1 40); do sleep 1; lsof -nP -iTCP:2828 -sTCP:LISTEN >/dev/null 2>&1 && break; done; sleep 5
-echo "restarted $(date +%H:%M:%S) $(grep -aE 'personal flags' "$LOG" | tail -1 | grep -oE '[0-9]+ set from settings')"
+settings=$(
+  if command -v rg >/dev/null 2>&1; then
+    rg --no-config --encoding none -aF -- 'personal flags' "$LOG"
+  else
+    LC_ALL=C grep -aF -- 'personal flags' "$LOG"
+  fi | tail -1 | LC_ALL=C grep -aoE '[0-9]+ set from settings'
+) || settings=''
+echo "restarted $(date +%H:%M:%S) $settings"

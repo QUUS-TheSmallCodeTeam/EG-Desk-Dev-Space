@@ -2,9 +2,717 @@
 // snapshot. The host supplies its DOM constructors, visible view model and
 // navigation callbacks. No bridge, storage, or global app state enters here.
 export function createOntologyReaderView({ el, svgEl }) {
+  // The checked settings a workspace can hold, in the order they are joined.
+  const settingRoles = ['codex', 'antigravity', 'claude'];
+
+  // Where the mouse last moved or pressed on a reader. The scene also moves below one that rests, when it
+  // is drawn again or a sheet slides back. What comes to lie under the pointer that way was not pointed at.
+  let lastSeen = null;
+  const slidUnder = e => Boolean(lastSeen) && Math.abs(e.screenX - lastSeen[0]) < 2 && Math.abs(e.screenY - lastSeen[1]) < 2;
+  const watchPointer = root => {
+    const note = e => { if (Number.isFinite(e.screenX)) lastSeen = [e.screenX, e.screenY]; };
+    for (const event of ['pointermove', 'pointerdown']) root.addEventListener(event, note, true);
+    return root;
+  };
+
+  // A time coordinate owns a pair of parallel planes. Geometry is shared by
+  // the live view, the saved copy, the controls and the edges. The camera
+  // offset is applied to both layers, never by exchanging the layers.
+  function readerSpace({ frame, model, frameFor, chosen, atRoot, state, tight = false, single = false }) {
+    const available = model.columns.map(frameFor).filter(f => f?.root);
+    const views = !single && available.includes(frame) ? available : [frame];
+    const index = views.indexOf(frame);
+    const left = index, right = views.length - index - 1;
+    const inset = count => count ? (tight ? 52 : 149) + (count - 1) * (tight ? 22 : 70) : tight ? 14 : 38;
+    const start = inset(left), end = 800 - inset(right);
+    const taper = (end - start) * (tight ? .068 : .124);
+    const pov = !atRoot && chosen?.layer === 'physical' ? 'physical'
+      : !atRoot && chosen?.layer === 'virtual' ? 'virtual'
+      : state.pov === 'physical' ? 'physical' : 'virtual';
+    const depth = tight ? 92 : 82;
+    const tilt = tight ? 13 : 27;
+    // A side sheet rises away from the active time. Its far corner stays in
+    // the drawing in either view, however many times lie on that side.
+    const margin = tight ? 18 : 31;
+    const rise = count => Math.min(tilt * count, margin - 5);
+    const back = (pov === 'physical' ? 0 : depth) + margin;
+    const height = tight ? 308 : 316;
+    const centre = (start + end) / 2;
+    const cells = views.map((record, i) => {
+      const offset = i - index, sign = Math.sign(offset);
+      const position = sign < 0 ? 'left' : sign > 0 ? 'right' : 'center';
+      const count = sign < 0 ? left : right;
+      const portion = count <= 1 ? 1 : Math.abs(offset) === 1 ? .56 : .44;
+      const width = (inset(count) - (tight ? 14 : 12)) * portion;
+      const side = sign < 0 ? start : end;
+      const near = (Math.abs(offset) > 1 ? 1 - portion : 0);
+      const point = (u, v, layer) => {
+        const y = back + (layer === 'physical' ? depth : 0) + height * v;
+        const edge = taper * (1 - v);
+        if (!offset) return [start + edge + u * (end - start - edge * 2), y];
+        const d = sign < 0 ? 1 - u : u;
+        const inner = side - sign * edge;
+        const t = near + d * portion;
+        return [inner + sign * ((width / portion + edge * .82) * t + 8), y - t * rise(count)];
+      };
+      const box = (u, v, w, h, layer) => [point(u - w / 2, v - h / 2, layer), point(u + w / 2, v - h / 2, layer),
+        point(u + w / 2, v + h / 2, layer), point(u - w / 2, v + h / 2, layer)];
+      return { record, position, point, box, offset, sign };
+    });
+    return { pov, cells, active: cells[index], centre, tight, depth, height, start, end };
+  }
+
+  const readerTight = plane => Boolean(plane.clientWidth && plane.clientWidth < 545);
+
+  function readerPoint([x, y]) {
+    return Math.round(x * 100) / 100 + ',' + Math.round(y * 100) / 100;
+  }
+
+  function readerSheetArt(space) {
+    const svg = svgEl('svg', { viewBox: '0 0 800 540', preserveAspectRatio: 'none', focusable: 'false',
+      'aria-hidden': 'true', class: 'egd-reader-perspective', width: '100%', height: '100%',
+      data: { testid: 'ontology-reader-perspective', pov: space.pov } });
+    for (const layer of ['physical', 'virtual']) {
+      for (const cell of space.cells) {
+        const { position, record } = cell;
+        const points = cell.box(.5, .5, 1, 1, layer).map(readerPoint).join(' ');
+        svg.appendChild(svgEl('polygon', { class: 'egd-reader-sheet', points,
+          data: { testid: 'ontology-reader-sheet', layer, position, slice: record.slice, ink: String(!!record.planned) } }));
+      }
+    }
+    return svg;
+  }
+
+  // The physical layer's name stands in the gutter beside its row. In a full
+  // row the names of the side times need that room beside the virtual row too.
+  function readerGutter(space, layer, section, dense) {
+    if (section) return 0;
+    if (layer === 'physical') return space.tight ? .12 : .09;
+    return dense && space.tight && space.cells.length > 1 ? .045 : 0;
+  }
+
+  // Leaning neighbours reach over each other's upright hit areas. A dense
+  // narrow row leaves them that much more room.
+  const readerFill = (space, dense) => !space.tight ? .875 : dense ? .93 : .965;
+
+  // Up to four direct children keep the seats they always had. A longer row
+  // is dense. It holds as many surfaces as stay 48px wide, which is four
+  // syllables at the smallest size, and the others wait in the next group.
+  function readerRows(space, scope, width) {
+    const rows = ['virtual', 'physical'].map(layer => {
+      const parts = scope.children.filter(p => p.layer === layer);
+      const [left, right] = [0, 1].map(u => space.active.point(u, .1, layer)[0]);
+      const span = (right - left) * width / 800 * (1 - 2 * readerGutter(space, layer, false, true));
+      const fit = Math.floor(span * readerFill(space, true) / 48);
+      return { layer, parts, room: parts.length > 4 ? Math.min(parts.length, Math.max(2, fit)) : parts.length };
+    }).filter(row => row.parts.length);
+    if (!rows.some(row => row.parts.length > 4)) return null;
+    const from = (row, page) => Math.min(page * row.room, row.parts.length - row.room);
+    const shows = (page, part) => rows.some(row => {
+      const i = row.parts.indexOf(part);
+      return i >= from(row, page) && i < from(row, page) + row.room;
+    });
+    const pageOf = part => {
+      const row = rows.find(r => r.parts.includes(part));
+      return row ? Math.floor(row.parts.indexOf(part) / row.room) : 0;
+    };
+    return { rows, from, shows, pageOf, pages: Math.max(...rows.map(r => Math.ceil(r.parts.length / r.room))) };
+  }
+
+  // Coordinates belong to the plane. A child branch takes a share of its
+  // parent's span, so unrelated occurrences never borrow each other's site.
+  function placeOnPlanes(space, marks, frame, section, scope = null, dense = null) {
+    const slots = new Map();
+    const parts = [...marks.keys()].filter(p => !marks.get(p).hidden);
+    const both = parts.some(p => p.layer === 'virtual') && parts.some(p => p.layer === 'physical');
+    for (const layer of ['virtual', 'physical']) {
+      const set = new Set(parts.filter(p => p.layer === layer));
+      const roots = [...set].filter(p => !set.has(frame.byKey.get(p.parentKey)));
+      const children = part => part.children.filter(p => set.has(p));
+      const depth = p => 1 + Math.max(0, ...children(p).map(depth));
+      const rows = Math.max(1, ...roots.map(depth));
+      // In the overlapping region keep the front virtual row above the
+      // rear physical row, even when opening a second row on just one side.
+      const physical = layer === 'physical';
+      let top = section ? .166 : .245, bottom = both ? .875 : .76;
+      // A lone row rests on the part of the physical plane that the virtual
+      // plane leaves in view, never on the plane in front of it.
+      let single = physical ? .875 : !both ? .54 : roots.length === 1 ? bottom : .45;
+      if (both && !section) {
+        [top, bottom] = physical ? [.54, .875] : [.125, .46];
+        single = bottom;
+      }
+      // Two full rows and the container each need 44px of a 304px card.
+      if (dense && both && space.tight) [top, bottom, single] = physical ? [.508, .888, .888] : [.115, .495, .43];
+      const gutter = readerGutter(space, layer, section, dense);
+      const weight = p => Math.max(1, children(p).length * (space.tight ? .675 : .8));
+      const fill = (group, start, span, level) => {
+        const total = group.reduce((sum, p) => sum + weight(p), 0);
+        for (const part of group) {
+          const portion = span * weight(part) / total;
+          const u = start + portion / 2;
+          const v = rows === 1 ? single : bottom - (bottom - top) * level / (rows - 1);
+          const wide = portion > .75;
+          // The site belongs to the occurrence, not to the length of its
+          // name. A long name wraps inside the same surface.
+          let cap = wide ? section ? .53 : .5 : .3;
+          if (space.tight) cap = wide ? .82 : .5;
+          const w = Math.min(portion * readerFill(space, dense), cap);
+          let h = rows >= 3 ? .183 : space.tight ? .222 : .18;
+          if (section) h = wide ? space.tight ? .176 : .2
+            : rows >= 3 && level === rows - 1 ? .224 : space.tight ? .3 : .28;
+          // The container shares its row with the way to the next group.
+          slots.set(part, part === scope && dense?.pages > 1
+            ? physical ? { layer, u: .39, v, w: .54, h, next: { u: .79, w: .18 } }
+              : { layer, u: .41, v, w: .62, h, next: { u: .86, w: .2 } }
+            : { layer, u, v, w, h });
+          fill(children(part), start, portion, level + 1);
+          start += portion;
+        }
+      };
+      fill(roots.sort((a,b) => weight(b) - weight(a)), gutter, 1 - 2 * gutter, 0);
+    }
+    return slots;
+  }
+
+  // Several devices stand side by side on one pair of planes. Each takes one
+  // share of the width, the same on both, so what runs on a device stands above
+  // that device alone. What does not fit beside its siblings at this width takes
+  // another line of the same share, and a part that holds others stays above them.
+  function placeHosts(space, marks, section, width) {
+    const hosts = section ? [...marks.keys()].filter(p => p.proof?.role === 'host') : [];
+    if (hosts.length < 2) return null;
+    const { tight, active } = space;
+    const inside = p => p.children.filter(q => marks.has(q));
+    const need = p => Math.max(1, inside(p).reduce((sum, q) => sum + need(q), 0));
+    const total = hosts.reduce((sum, host) => sum + 2 + need(host), 0);
+    // Beside its parts a device keeps a margin for the ways that go around them.
+    // Of three on a wide field the outer ones lean most, and it takes more to
+    // pass their upright corners.
+    const fill = readerFill(space), pad = tight || hosts.length < 3 ? .01 : .018;
+    const [left, right] = [0, 1].map(u => active.point(u, .08, 'virtual')[0]);
+    // A name and the clock below it read whole on 70px.
+    const room = 70 / ((right - left) * width / 800 * fill);
+    const seats = [];
+    const put = (part, start, span, line, lane) => {
+      seats.push({ part, start, span, line, lane });
+      return stack(inside(part), start, span, line + 1);
+    };
+    const stack = (group, start, span, line) => {
+      const sum = group.reduce((n, p) => n + need(p), 0);
+      if (sum * room <= span) return group.reduce((top, p) => {
+        const share = span * need(p) / sum;
+        start += share;
+        return Math.max(top, put(p, start - share, share, line));
+      }, line);
+      const lone = group.filter(p => !inside(p).length);
+      const fit = Math.max(1, Math.floor(span / room));
+      const per = Math.ceil(lone.length / Math.ceil(lone.length / fit));
+      const holders = group.filter(p => inside(p).length), mate = lone[0] || holders[0];
+      // From the second line on, the way to the container goes beside the share,
+      // on the side where no other part of its line stands. Either way keeps to
+      // this device's own share.
+      const lane = (side = 1) => {
+        const [u, edge] = [pad / 2, pad].map(gap => side < 0 ? start - gap : start + span + gap);
+        return { u, edge, side, mate };
+      };
+      for (let i = 0; i < lone.length; i += per, line++) {
+        const some = lone.slice(i, i + per), share = span / per;
+        for (const [j, p] of some.entries()) put(p, start + span / 2 + (j - some.length / 2) * share, share, line,
+          i ? lane(j < some.length - 1 ? -1 : 1) : null);
+      }
+      for (const p of holders) line = put(p, start, span, line, p === mate ? null : lane());
+      return line;
+    };
+    let start = 0;
+    const rows = Math.max(...hosts.map(host => {
+      const span = (2 + need(host)) / total;
+      start += span;
+      return put(host, start - span + pad, span - 2 * pad, -1);
+    }));
+    // However many lines there are, the last one ends inside the far edge.
+    const bottom = .875, top = Math.min(.166, .35 / (rows - .6));
+    const step = rows > 1 ? (bottom - top) / (rows - 1) : 1;
+    const slots = new Map(seats.map(({ part, start, span, line, lane }) => {
+      const holds = line < 1;
+      return [part, { layer: part.layer, u: start + span / 2, v: bottom - step * Math.max(0, line), lane,
+        w: Math.min(span * fill, holds || inside(part).length ? 1 : tight ? .5 : .3),
+        h: Math.min(line < 0 ? 1 : step * .8, holds ? tight ? .176 : .2 : tight ? .3 : .28) }];
+    }));
+    return { slots, rows };
+  }
+
+  function readerBounds(points) {
+    const xs = points.map(([x]) => x), ys = points.map(([,y]) => y);
+    const l = Math.min(...xs), r = Math.max(...xs), t = Math.min(...ys), b = Math.max(...ys);
+    return { x: (l + r) / 2, y: (t + b) / 2, w: r - l, h: b - t };
+  }
+
+  function readerOutline(points) {
+    // Round the projected corners, rather than skewing each object by the
+    // same amount. The left and right edges converge at different angles.
+    const inset = (a, b) => {
+      const k = Math.min(.23, 8 / (Math.hypot(b[0] - a[0], b[1] - a[1]) || 1));
+      return readerPoint(a.map((n, i) => n + (b[i] - n) * k));
+    };
+    return points.map((p, i) => (i ? 'L' : 'M') + inset(p, points[(i + 3) % 4]) +
+      'Q' + readerPoint(p) + ' ' + inset(p, points[(i + 1) % 4])).join('') + 'Z';
+  }
+
+  // A piece is a leaning box, so it takes the width of its site halfway up.
+  // The bounds of both slanted edges would reach over a neighbour. A narrow
+  // field stretches the drawing vertically, where the same lean looks steeper.
+  function projectPiece(points, tight) {
+    const [a, b, c, d] = points, h = d[1] - a[1];
+    const angle = Math.atan2(d[0] - a[0] + c[0] - b[0], h * 2);
+    return { x: (a[0] + b[0] + c[0] + d[0]) / 4, y: (a[1] + d[1]) / 2,
+      w: (b[0] - a[0] + c[0] - d[0]) / 2, h, skew: angle * (tight ? .12 : .56) };
+  }
+
+  // A piece, its drag origin and its next seat all read this one projection.
+  function seatPiece(node, { x, y, w, h, skew }) {
+    node.style.setProperty?.('--x', (x - w / 2) / 8 + '%');
+    node.style.setProperty?.('--y', (y - h / 2) / 5.4 + '%');
+    node.style.setProperty?.('--w', w / 8 + '%');
+    node.style.setProperty?.('--h', h / 5.4 + '%');
+    node.style.setProperty?.('--pov-skew', skew + 'rad');
+  }
+
+  function seatBox(node, { x, y, w, h }) {
+    node.style.left = x / 8 + '%';
+    node.style.top = y / 5.4 + '%';
+    node.style.width = w / 8 + '%';
+    node.style.height = h / 5.4 + '%';
+  }
+
+  function positionOccurrence(mark, points, section, tight) {
+    const { x, y, w, h } = readerBounds(points);
+    const { node, seat } = mark;
+    mark.projected = section ? projectPiece(points, tight) : { x, y, w, h };
+    if (section) seatPiece(node, mark.projected);
+    else {
+      seatBox(node, mark.projected);
+      mark.projected.outline = readerOutline(points.map(([a,b]) => [a - x, b - y]));
+      if (seat) {
+        seat.parentNode.setAttribute('transform', 'translate(' + x + ' ' + y + ')');
+        for (const path of seat.children) path.setAttribute('d', mark.projected.outline);
+      }
+    }
+  }
+
+  // Each layer's name stands on its own plane at the inner left edge. The
+  // virtual name uses the gap between the two rows, the physical name the
+  // strip below the front plane. A connector to an earlier time leaves the
+  // row along its middle, so neither name may stand on that line.
+  function readerLayerName(space, layer, both) {
+    const { tight, depth, height } = space;
+    const v = layer === 'physical' ? 1 - (depth - (tight ? 23 : 15)) / height
+      : both ? tight ? .65 : .63 : .945;
+    const [x, y] = space.active.point(0, v, layer);
+    // The rear plane is narrower at the same height. Clear its side time too.
+    return [x + (tight ? 9 : 13), y];
+  }
+
+  // A straight line to a further piece would run across the names of the pieces between.
+  // It passes through the nearest gap beside them, as long as both ends reach over it.
+  function readerLane(a, b, pieces, x) {
+    const top = Math.min(a.y, b.y), foot = Math.max(a.y, b.y);
+    const between = pieces.filter(o => o !== a && o !== b && o.y > top && o.y < foot);
+    const clear = at => between.every(o => Math.abs(at - o.x) > o.w / 2);
+    if (clear(x)) return x;
+    const from = Math.max(a.x - a.w / 2, b.x - b.w / 2), till = Math.min(a.x + a.w / 2, b.x + b.w / 2);
+    return between.flatMap(o => [-1, 1].map(side => {
+      const edge = o.x + side * o.w / 2;
+      const room = between.filter(p => p !== o).map(p => side * (p.x - edge) - p.w / 2).filter(gap => gap >= 0);
+      return edge + side * Math.min(16, ...room) / 2;
+    })).filter(at => at > from && at < till && clear(at)).sort((p, q) => Math.abs(p - x) - Math.abs(q - x))[0] ?? x;
+  }
+
+  // What the record says became of a thing on its way to another time: it is
+  // the same one, it was set up anew, or another one took its place.
+  function readerWay(T, steps) {
+    const kinds = [...new Set(steps.map(({ link }) => link.kind))];
+    const told = kinds.length > 1 ? kinds.filter(kind => kind !== 'continues_as') : kinds;
+    return { way: told.some(kind => kind === 'replaced_by' || kind === 'migrates_to') ? 'swap'
+      : told.includes('reconfigured_as') ? 'changed' : 'same', word: told.map(kind => T.link[kind]).join(' · ') };
+  }
+
+  function projectReaderSpace({ T, frame, model, frameFor, state, chosen, atRoot, journeyBetween,
+    plane, table, marks, button, moveTo, dispatch, svg, scope = null, section = false, onLayout, onReach, labels = [] }) {
+    let space, slots, current, small, dense = null, page = 0, measured = false, settled = '', lifted = 0;
+    const wings = [], neighbors = [], drawn = [], anchors = new Map();
+    // Separating the layers raises the virtual one by 45 of the 800 units.
+    // The stylesheet moves its sheets, pieces and names by the same distance.
+    const raised = ([x, y], layer) => [x, layer === 'virtual' ? y - 45 * lifted : y];
+    const draw = (parent, node) => {
+      parent.appendChild(node);
+      drawn.push(node);
+      return node;
+    };
+    const win = plane.ownerDocument?.defaultView;
+    // One piece at another time, the name of that time or the name of a layer: what is joined to it answers here.
+    const reach = (target, find) => {
+      const point = () => {
+        const { lines = [], parts = [...new Set(lines.map(edge => edge.part))] } = find();
+        if (!parts.length) return;
+        light(current, lines);
+        onReach?.(parts);
+      };
+      const leave = () => onReach ? onReach(null) : light(current);
+      let over = false;
+      const enter = () => { if (!over) point(); over = true; };
+      target.addEventListener('pointerenter', e => { if (!slidUnder(e)) enter(); });
+      target.addEventListener('pointermove', enter);
+      target.addEventListener('pointerleave', () => { over = false; leave(); });
+      target.addEventListener('focus', point);
+      target.addEventListener('blur', leave);
+    };
+    const joinedTo = wing => ({ lines: wing ? neighbors.filter(edge => wing.part ? edge.wing === wing : (edge.wing?.record || edge.record) === wing.record) : [] });
+    // A layer runs through every time. What lies on it here comes forward with what became of it there.
+    for (const { node, layer } of labels) if (layer) reach(node, () => ({
+      lines: neighbors.filter(edge => edge.axis === 'time' && [edge.part, edge.wing?.part].every(part => !part || part.layer === layer)),
+      parts: [...marks].filter(([part, mark]) => part.layer === layer && !mark.hidden).map(([part]) => part),
+    }));
+    const wingFor = (cell, anchor, part, word = '') => {
+      const { record, position, offset } = cell;
+      // These are view-local indices, never reusable object identifiers.
+      const key = 'wing:' + offset + ':' + (part ? wings.length : 'time');
+      const time = record.cancelled ? T.cancelled : record.planned ? T.slices.future : T.slices[record.slice];
+      // A part can carry an older reading than the record that holds it.
+      const clock = part?.proof?.clock || record.time || record.date;
+      const where = [time, clock, part?.label, word].filter(Boolean).join(' · ');
+      const go = () => moveTo(record, part ? 'part:' + part.itemKey : 'position', record.slice,
+        part ? { part, anchor, layer: part.layer } : null);
+      const target = button('wing', key, go,
+        { 'aria-label': where, title: where, data: { testid: 'ontology-reader-wing', readerKey: key,
+          position, slice: record.slice, kind: part ? 'part' : 'time', ...(word ? { wayWord: word } : {}) } },
+        el('span', {}, part?.label || time));
+      draw(plane, target);
+      const facet = part && draw(svg, svgEl('polygon', { class: 'egd-reader-far-part',
+        data: { testid: 'ontology-reader-far-part', slice: record.slice, layer: part.layer } }));
+      const wing = { record, target, facet, part, anchor, offset };
+      wings.push(wing);
+      reach(target, () => joinedTo(wing));
+      // On a narrow sheet the name has no room and its button is gone. The shape itself answers there.
+      if (facet) {
+        reach(facet, () => joinedTo(wing));
+        facet.addEventListener('click', e => { e.stopPropagation(); go(); });
+      }
+      return wing;
+    };
+    const joint = (part, peer, axis, wing, way) => {
+      const path = draw(svg, svgEl('path', { class: 'egd-reader-joint', fill: 'none',
+        data: { testid: 'ontology-reader-joint-path', axis, ink: String(!!(frame.planned || wing?.record.planned)), ...(way ? { way } : {}) } }));
+      const ports = [0, 1].map(() => draw(svg, svgEl('circle', { r: 3.4, class: 'egd-reader-port', data: { axis } })));
+      const sign = way && way !== 'same' ? draw(svg, svgEl('path', { class: way === 'swap' ? 'egd-reader-way-ends' : 'egd-reader-way-ring',
+        data: { testid: 'ontology-reader-way', way } })) : null;
+      neighbors.push({ part, peer, axis, wing, path, ports, sign, way });
+    };
+    // Recorded at this time and not at the next one: its line stops on this side.
+    const stub = (part, record) => neighbors.push({ part, record, axis: 'time', ports: [],
+      path: draw(svg, svgEl('path', { class: 'egd-reader-stub', fill: 'none', data: { testid: 'ontology-reader-stub', slice: record.slice } })) });
+    for (const [part, { node, hidden }] of marks) {
+      if (hidden || !part.children.length || part === frame.root) continue;
+      const expanded = part.itemKey === state.scopeKey;
+      node.setAttribute('aria-expanded', String(expanded));
+      // Two unrelated controls expand here. Only the check keeps a grip.
+      node.dataset.expandable = 'true';
+      if (!expanded) node.appendChild(el('span', { class: 'egd-reader-pips', 'aria-hidden': 'true' },
+        ...part.children.map(() => el('span', {}))));
+    }
+    // The other children wait behind one control. It stands beside the
+    // container that holds them, and a relation to one of them ends there.
+    const next = scope && scope.children.length > 4 && button('bunch', 'bunch', () => {
+      const to = (page + 1) % dense.pages;
+      // A selection that would leave the planes returns to the container.
+      const kept = chosen === scope || dense.shows(to, chosen);
+      dispatch({ bunch: { scope: scope.itemKey, page: to }, ...(kept ? {} : { partKey: scope.itemKey }) }, 'bunch');
+    }, {}, el('span', { class: 'egd-reader-bunch-rest' }), el('span', { class: 'egd-reader-bunch-page' }));
+    if (next) {
+      // Focus arrives before the first measurement. Only a scene that was
+      // already turned can receive it here.
+      next.hidden = state.bunch?.scope !== scope.itemKey;
+      plane.appendChild(next);
+    }
+    // Decide which children stand on the planes at this width. A scene is
+    // drawn before it is laid out, and has no width to decide by until then.
+    const gather = () => {
+      if (!next || !plane.clientWidth) return;
+      dense = readerRows(space, scope, plane.clientWidth);
+      const paged = dense?.pages > 1;
+      const kids = scope.children;
+      if (paged) {
+        const active = plane.ownerDocument?.activeElement;
+        const wanted = kids.find(p => marks.get(p).node === active) || (chosen !== scope && chosen) ||
+          (measured && kids.find(p => !marks.get(p).hidden));
+        page = Math.min(measured ? page : state.bunch?.scope === scope.itemKey ? state.bunch.page : 0, dense.pages - 1);
+        if (wanted && !dense.shows(page, wanted)) page = dense.pageOf(wanted);
+        const hidden = kids.filter(p => !dense.shows(page, p)).length;
+        next.children[0].textContent = '+' + hidden;
+        next.children[1].textContent = (page + 1) + '/' + dense.pages;
+        const name = ['다음 구성 보기', ...dense.rows.filter(row => row.room < row.parts.length).map(row => {
+          const first = dense.from(row, page);
+          return T.layer[row.layer] + ' ' + row.parts.length + '개 중 ' + (first + 1) + '~' + (first + row.room) + '번째';
+        })].join(' · ');
+        next.setAttribute('aria-label', name);
+        next.setAttribute('title', name);
+      } else page = 0;
+      state.bunch = paged ? { scope: scope.itemKey, page } : null;
+      next.hidden = !paged;
+      for (const part of kids) {
+        const mark = marks.get(part);
+        mark.hidden = mark.node.hidden = Boolean(paged && !dense.shows(page, part));
+        mark.away = mark.hidden ? next : null;
+        if (mark.seat) mark.seat.parentNode.style.display = mark.hidden ? 'none' : '';
+      }
+      if (dense) table.dataset.dense = 'true';
+      else delete table.dataset.dense;
+      measured = true;
+    };
+    const build = () => {
+      for (const node of drawn.splice(0)) node.remove();
+      wings.length = neighbors.length = 0;
+      const subjects = [...marks.keys()].filter(part => !marks.get(part).hidden);
+      const seen = new Set();
+      for (const part of subjects) {
+        const adjacent = readerNeighbours(T, frame, part);
+        seen.add(part);
+        for (const [peer, facts] of adjacent) {
+          if (seen.has(peer) || !marks.has(peer) || marks.get(peer).hidden) continue;
+          if (part.layer === peer.layer && !section && facts.every(f => f.kind === 'contains')) continue;
+          joint(part, peer, part.layer === peer.layer ? 'local' : 'layer');
+        }
+      }
+      for (const cell of space.cells) {
+        if (!cell.offset) continue;
+        wingFor(cell);
+        const linked = [];
+        for (const p of subjects) {
+          const result = journeyBetween(frame, p, cell.record);
+          if (result.peer) linked.push({ p, peer: result.peer, ...readerWay(T, result.steps) });
+          else if (result.absent) stub(p, cell.record);
+        }
+        linked.sort((a, b) => Number(b.p === chosen) - Number(a.p === chosen));
+        // On either sheet they stand in the order of their counterparts here, so no line crosses another.
+        const height = ({ p }) => slots.get(p)?.v ?? 0;
+        const sample = linked.slice(0, 5).sort((a, b) => Number(a.peer.layer === 'physical') - Number(b.peer.layer === 'physical') || height(a) - height(b));
+        for (const { p, peer, way, word } of sample) joint(p, peer, 'time', wingFor(cell, p, peer, word), way);
+      }
+    };
+    // Pointing at another time lights the lines that lead there, and no others.
+    const light = (value, lines = null) => {
+      current = value;
+      for (const edge of neighbors) {
+        const bright = String(lines ? lines.includes(edge) : !!value && (edge.part === value || edge.peer === value));
+        for (const n of [edge.path, edge.sign, ...edge.ports, edge.wing?.target, edge.wing?.facet]) if (n) n.dataset.bright = bright;
+      }
+    };
+    const setWay = (edge, route) => {
+      edge.path.setAttribute('d', 'M' + route.map(readerPoint).join('L'));
+      for (const [i, port] of edge.ports.entries()) {
+        const [x, y] = i ? route[route.length - 1] : route[0];
+        port.setAttribute('cx', String(x));
+        port.setAttribute('cy', String(y));
+      }
+      if (edge.sign) signWay(edge, route);
+    };
+    // The same thing keeps one line. A new set-up puts a ring on it. Where another one
+    // took its place the line stops and begins again, just before the edge of this time.
+    const signWay = ({ path, sign, way }, route) => {
+      const legs = route.slice(1).map((to, i) => ({ from: route[i], to, long: Math.hypot(to[0] - route[i][0], to[1] - route[i][1]) }));
+      const i = legs[0].long >= 44 ? 0 : legs.reduce((best, leg, k) => leg.long > legs[best].long ? k : best, 0);
+      const { from, to, long } = legs[i];
+      if (!long) { sign.setAttribute('d', ''); return; }
+      const at = i ? long / 2 : long - 18, dx = (to[0] - from[0]) / long, dy = (to[1] - from[1]) / long;
+      const on = (along, off = 0) => [from[0] + dx * along - dy * off, from[1] + dy * along + dx * off];
+      if (way === 'changed') {
+        const [near, far] = [on(at - 5), on(at + 5)].map(readerPoint);
+        sign.setAttribute('d', 'M' + near + 'A5,5 0 1 1 ' + far + 'A5,5 0 1 1 ' + near + 'Z');
+        return;
+      }
+      sign.setAttribute('d', [at - 5, at + 5].map(d => 'M' + readerPoint(on(d, -7)) + 'L' + readerPoint(on(d, 7))).join(''));
+      path.setAttribute('d', [[...route.slice(0, i + 1), on(at - 5)], [on(at + 5), ...route.slice(i + 1)]]
+        .map(part => 'M' + part.map(readerPoint).join('L')).join(''));
+    };
+    const seat = () => {
+      anchors.clear();
+      for (const [part, { layer, u, v, w, h, next: beside }] of slots) {
+        const points = space.active.box(u, v, w, h, layer);
+        const mark = marks.get(part);
+        positionOccurrence(mark, points, section, space.tight);
+        anchors.set(part, mark.projected);
+        if (beside) seatBox(next, readerBounds(space.active.box(beside.u, v, beside.w, h, layer)));
+      }
+      const layers = new Set([...slots.values()].map(slot => slot.layer));
+      for (const { node, layer, parts } of labels) {
+        let x, y;
+        if (layer) [x, y] = readerLayerName(space, layer, layers.size > 1);
+        else {
+          // One name for several siblings follows the seats it describes,
+          // clear of a seat that rises when it is picked.
+          const seats = parts.map(p => anchors.get(p)).filter(Boolean);
+          if (!seats.length) continue;
+          x = (Math.min(...seats.map(s => s.x - s.w / 2)) + Math.max(...seats.map(s => s.x + s.w / 2))) / 2;
+          y = Math.max(space.tight ? 62 : 40, Math.min(...seats.map(s => s.y - s.h / 2)) - (space.tight ? 34 : 18));
+        }
+        node.style.left = x / 8 + '%';
+        node.style.top = y / 5.4 + '%';
+      }
+    };
+    // A straight way from a further line would pass behind the pieces between
+    // and seem to end at one of them. It joins the first line's own way instead.
+    const besides = (part, holder, standing) => {
+      const { v, lane } = slots.get(part), a = standing(part), b = standing(holder), m = standing(lane.mate);
+      const { side } = lane, at = (u, v) => raised(space.active.point(u, v, part.layer), part.layer);
+      const [top, foot, edge] = [at(lane.u, v), at(lane.u, slots.get(holder).v), at(lane.edge, v)];
+      const along = y => top[0] + (foot[0] - top[0]) * (y - top[1]) / (foot[1] - top[1]);
+      // The lane leans with the plane and the pieces on the lines below stand
+      // upright. It moves clear of their corners, never past the device's share.
+      const off = holder.children.map(standing).filter(p => p && p.y > a.y + 1).flatMap(p =>
+        [-1, 1].map(end => 2 + p.w / 2 + side * (p.x - along(p.y + end * p.h / 2))));
+      const shift = side * Math.min(Math.abs(edge[0] - top[0]), Math.max(0, ...off));
+      const y2 = b.y - b.h / 2, mid = (m.y + m.h / 2 + y2) / 2;
+      return [[a.x + side * a.w / 2, a.y], [top[0] + shift, a.y], [along(mid) + shift, mid], [b.x, mid], [b.x, y2]];
+    };
+    // Everything that connects the pieces ends where the raised layer is
+    // painted, at rest and at every step while it is being pulled.
+    const connect = () => {
+      // The time names keep their height on screen, clear of the dial. The
+      // linked parts share what is left of the raised sheet below them.
+      const clear = 45 * lifted / space.height, share = 1 - clear / .76;
+      const byCell = new Map();
+      for (const wing of wings) {
+        if (!wing.part) continue;
+        if (!byCell.has(wing.record)) byCell.set(wing.record, []);
+        byCell.get(wing.record).push(wing);
+      }
+      for (const wing of wings) {
+        const cell = space.cells.find(c => c.record === wing.record);
+        const { target, facet, part } = wing;
+        const layer = part?.layer || 'virtual';
+        const group = byCell.get(wing.record) || [];
+        const slot = group.indexOf(wing);
+        // Of two narrow times on one side, both names stand at one height.
+        const inner = !part && Math.abs(cell.offset) === 1 && space.cells.some(c => c.offset === 2 * cell.offset);
+        const v = clear + (part ? .17 + .76 * share * (slot + .5) / group.length : inner && space.tight ? .055 : .075);
+        wing.v = v;
+        const framePoints = cell.box(.5, v, .81, Math.min(.18, .69 * share / (group.length || 1)), layer)
+          .map(point => raised(point, layer));
+        if (!part && space.cells.some(c => Math.abs(c.offset) === 2 && c.sign === cell.sign)) {
+          target.dataset.rank = inner ? 'inner' : 'outer';
+        }
+        if (facet) facet.setAttribute('points', framePoints.map(readerPoint).join(' '));
+        const box = readerBounds(framePoints);
+        const [a, b] = framePoints;
+        // The card's edge can hold a wide target back from its own sheet.
+        target.style.setProperty?.('--wing-x', box.x / 8 + '%');
+        target.style.top = box.y / 5.4 + '%';
+        target.style.width = Math.max(0, (b[0] - a[0]) / 8) + '%';
+        target.style.setProperty?.('--wing-slant', Math.atan2(b[1] - a[1], b[0] - a[0]) + 'rad');
+        wing.box = box;
+      }
+      const stands = new Map([...anchors].map(([part, box]) => [part, box && { ...box, y: raised([box.x, box.y], part.layer)[1] }]));
+      const standing = part => stands.get(part), pieces = [...stands.values()].filter(Boolean);
+      for (const edge of neighbors) {
+        const a = standing(edge.part), b = edge.wing?.box || standing(edge.peer);
+        if (a && edge.record) {
+          const { sign } = space.cells.find(c => c.record === edge.record);
+          const { v } = slots.get(edge.part), x = a.x + sign * a.w / 2;
+          const [side] = space.active.point(sign > 0 ? 1 : 0, v, edge.part.layer);
+          // It ends before the edge of this time, and before the next piece on its row.
+          const next = pieces.filter(b => Math.abs(b.y - a.y) < (a.h + b.h) / 2 && sign * (b.x - a.x) > 0)
+            .map(b => sign * (b.x - x) - b.w / 2);
+          const end = x + sign * Math.max(5, Math.min(28, ...[Math.abs(side - x), ...next].map(room => room * .6)));
+          edge.path.setAttribute('d', 'M' + readerPoint([x, a.y]) + 'L' + readerPoint([end, a.y])
+            + 'M' + readerPoint([end, a.y - 7]) + 'L' + readerPoint([end, a.y + 7]));
+          continue;
+        }
+        if (!a || !b) continue;
+        if (edge.wing) {
+          const wing = edge.wing;
+          const cell = space.cells.find(c => c.record === wing.record);
+          const dx = cell.sign;
+          const v = Math.max(.08, Math.min(.94, slots.get(edge.part).v));
+          const end = dx > 0 ? 1 : 0;
+          const first = raised(space.active.point(end, v, edge.part.layer), edge.part.layer);
+          const last = raised(cell.point(1 - end, wing.v, edge.peer.layer), edge.peer.layer);
+          setWay(edge, [[a.x + dx * a.w / 2, a.y], first, last, [b.x - dx * b.w / 2, b.y]]);
+        } else {
+          const sign = b.y >= a.y ? 1 : -1, y = a.y + sign * a.h / 2, y2 = b.y - sign * b.h / 2;
+          const mid = (y + y2) / 2;
+          const upper = [edge.part, edge.peer].find(p => slots.get(p).lane &&
+            [edge.part, edge.peer].some(q => q.itemKey === p.parentKey));
+          const lane = readerLane(a, b, pieces, a.x), [from, to] = lane === a.x ? [a.x, b.x] : [lane, lane];
+          if (upper) setWay(edge, besides(upper, upper === edge.part ? edge.peer : edge.part, standing));
+          else setWay(edge, Math.abs(b.y - a.y) < (a.h + b.h) * .4 ?
+            [[a.x + Math.sign(b.x - a.x) * a.w / 2, a.y], [b.x - Math.sign(b.x - a.x) * b.w / 2, b.y]] :
+            [[from, y], [from, mid], [to, mid], [to, y2]]);
+        }
+      }
+    };
+    const resize = () => {
+      // A hidden card reports no width. Keep the scene it was showing.
+      if (settled && !plane.clientWidth) return;
+      const tight = readerTight(plane);
+      const turned = tight !== small;
+      if (turned) space = readerSpace({ frame, model, frameFor, chosen, atRoot, state, tight });
+      small = tight;
+      gather();
+      const columns = placeHosts(space, marks, section, plane.clientWidth || 800);
+      const shown = [page, ...(dense?.rows.map(row => row.room) || []),
+        ...(columns ? [...columns.slots.values()].flatMap(({ u, v }) => [u, v]) : [])].join();
+      if (!turned && shown === settled) return;
+      slots = columns ? columns.slots : placeOnPlanes(space, marks, frame, section, scope, dense);
+      if (columns) table.style.setProperty?.('--cut-rows', String(columns.rows));
+      if (shown !== settled) {
+        build();
+        if (current !== undefined) light(current);
+      }
+      settled = shown;
+      plane.dataset.spatial = tight ? 'small' : 'wide';
+      plane.dataset.pov = space.pov;
+      const sheets = Array.from(svg.children).filter(n => n.dataset?.testid === 'ontology-reader-sheet');
+      for (const [i, n] of sheets.entries()) {
+        const cell = space.cells[i % space.cells.length];
+        n.setAttribute('points', cell.box(.5, .5, 1, 1, n.dataset.layer).map(readerPoint).join(' '));
+      }
+      seat();
+      connect();
+      onLayout?.();
+    };
+    resize();
+    if (win?.ResizeObserver) {
+      const observer = new win.ResizeObserver(() => {
+        if (plane.isConnected) resize();
+        else observer.disconnect();
+      });
+      observer.observe(plane);
+    }
+    return { light, resize, lift(amount) {
+      if (lifted === amount) return;
+      lifted = amount;
+      connect();
+    },
+    /** The name of a time elsewhere on the table answers like the one beside the scene. */
+    times(target, record) { reach(target, () => joinedTo(wings.find(wing => !wing.part && wing.record === record))); } };
+  }
+
   // The frame, not a vocabulary of objects, provides the surfaces. Keep
   // occurrences separate even when they share an observation and a label.
-  function readerScenePlan(frame, selected) {
+  function readerScenePlan(frame, selected, scope) {
+    if (scope) {
+      // Keep the selected occurrence as the local reference. The previous
+      // parent lives in the trail. Every direct child gets a place, including
+      // physical children that were behind the case in the overview.
+      const visible = [scope, ...scope.children];
+      const lower = scope.layer === 'physical';
+      const marks = visible.map(part => ({
+        part, role: part === scope ? (lower ? 'shell' : 'sky') : 'object',
+      }));
+      return { shape: 'layers', ink: frame.planned, frame, scope, marks,
+        layers: new Set(visible.map(p => p.layer)), hardware: [], extra: [],
+        host: lower ? scope : null, system: lower ? null : scope };
+    }
     const all = frame.parts;
     const branch = new Set();
     for (let p = selected; p && !branch.has(p); p = frame.byKey.get(p.parentKey)) branch.add(p);
@@ -73,8 +781,258 @@ export function createOntologyReaderView({ el, svgEl }) {
       layers, hardware, extra, frame, multipleHosts: mixed.length > 1 };
   }
 
-  // A folded edge gives a flat layer depth. Both the intended and measured
-  // contours use this exact local path, including when a label is repeated.
+  // Only occurrences that survived the projection of this frame can be
+  // neighbours. A common label, concept, or place in another frame says
+  // nothing about either endpoint here. Keep the recorded direction even
+  // when arriving at an edge from its target.
+  function readerNeighbours(T, frame, part) {
+    const around = new Map();
+    const visible = p => p && frame.byKey.get(p.itemKey) === p;
+    if (!visible(part)) return around;
+    const connect = (from, to, kind) => {
+      if (from === to || !visible(from) || !visible(to) || (from !== part && to !== part)) return;
+      const label = kind === 'contains' ? '구성' : T.link[kind];
+      if (!label) return;
+      const peer = part === from ? to : from;
+      if (!around.has(peer)) around.set(peer, []);
+      const facts = around.get(peer);
+      if (!facts.some(r => r.from === from && r.kind === kind)) facts.push({ from, to, kind, label });
+    };
+    for (const source of frame.byKey.values()) {
+      const parent = frame.byKey.get(source.parentKey);
+      // The tree also includes legacy "composed_of" rows. Its parent
+      // identifies a location only. Executing there needs a separate edge.
+      if (parent?.children.includes(source)) connect(parent, source, 'contains');
+      for (const edge of source.links) {
+        if (!['runs_on', 'implemented_by', 'refers_to', 'connected_to', 'depends_on', 'instance_of'].includes(edge.kind)) continue;
+        connect(source, frame.byKey.get(edge.key), edge.kind);
+      }
+    }
+    return around;
+  }
+
+  // The two faces are measured in the same plane. Canvas zoom, opening the
+  // case and separating the strata can all move the paint independently
+  // of the hit areas. Do not move the hit areas under the pointer.
+  function layReaderTies(plane, marks, ties, names = []) {
+    if (!ties.length || !plane.isConnected || !plane.clientWidth || !plane.getClientRects?.().length) return;
+    const box = plane.getBoundingClientRect();
+    if (!box.width || !box.height) return;
+    const scale = plane.clientWidth / box.width;
+    const rect = node => {
+      const b = node?.getBoundingClientRect?.();
+      if (!b?.width || !b.height) return null;
+      const left = (b.left - box.left) * scale, top = (b.top - box.top) * scale;
+      const w = b.width * scale, h = b.height * scale;
+      return { x: left + w / 2, y: top + h / 2, w, h };
+    };
+    const sides = new Map();
+    for (const [part, mark] of marks) {
+      const face = mark.away ? rect(mark.away)
+        : rect(mark.seat?.querySelector?.('.egd-reader-layer-face')) || rect(mark.node);
+      if (face) sides.set(part, face);
+    }
+    const clamp = (n, a, b) => Math.min(b, Math.max(a, n));
+    const port = (face, peer, vertical) => {
+      const sign = Math.sign(vertical ? peer.y - face.y : peer.x - face.x) || 1;
+      if (vertical) {
+        const margin = face.w * .38;
+        return [face.x + clamp(peer.x - face.x, -margin, margin), face.y + sign * (face.h / 2 - 2)];
+      }
+      return [face.x + sign * (face.w / 2 - 5), face.y];
+    };
+    const laid = new Set();
+    for (const tie of ties) {
+      const {from, to, path, head} = tie;
+      const a = sides.get(from), b = sides.get(to);
+      path.setAttribute('d', '');
+      head?.setAttribute('d', '');
+      tie.at = null;
+      if (!a || !b) continue;
+      const vertical = Math.abs(b.y - a.y) >= (a.h + b.h) * .4;
+      let [x,y] = port(a,b,vertical), [u,v] = port(b,a,vertical);
+      const lane = vertical ? readerLane(a, b, [...sides.values()], (x + u) / 2) : null;
+      if (vertical && lane !== (x + u) / 2) x = u = lane;
+      // An arrow rests its tip on the edge of the piece, and its line ends inside it.
+      const [p, q] = vertical ? [0, Math.sign(v - y) || 1] : [Math.sign(u - x) || 1, 0];
+      const tip = [u - p * 5, v - q * 5];
+      if (head) [u, v] = [tip[0] - p * 6, tip[1] - q * 6];
+      const mx = (x + u) / 2, my = (y + v) / 2;
+      const bend = vertical ? x+' '+my+' '+u+' '+my : mx+' '+y+' '+mx+' '+v;
+      const d = 'M'+x+' '+y+' C'+bend+' '+u+' '+v;
+      // Several parts can wait in the same group. One thread leads there.
+      if (laid.has(d)) continue;
+      laid.add(d);
+      path.setAttribute('d', d);
+      tie.at = { x: mx, y: my, long: Math.abs(vertical ? v - y : u - x), vertical };
+      head?.setAttribute('d', 'M' + tip.join(' ') + 'L' + (tip[0] - p * 8 - q * 4.5) + ' ' + (tip[1] - q * 8 - p * 4.5)
+        + 'L' + (tip[0] - p * 8 + q * 4.5) + ' ' + (tip[1] - q * 8 + p * 4.5) + 'Z');
+    }
+    // A word stands beside its line, clear of the pieces, of the names on the planes and of the other
+    // words. The same word on three lines or more is read once, where there is most room for it.
+    const taken = [...sides.values(), ...names.map(rect).filter(Boolean)];
+    const crossed = box => taken.reduce((sum, o) => sum + Math.max(0, (box.w + o.w) / 2 - Math.abs(box.x - o.x)) *
+      Math.max(0, (box.h + o.h) / 2 - Math.abs(box.y - o.y)), 0);
+    const told = new Set();
+    for (const tie of ties) tie.word.hidden = true;
+    for (const tie of ties) {
+      if (!tie.at || told.has(tie)) continue;
+      const alike = ties.filter(o => o.at && o.word.textContent === tie.word.textContent && (o.from === tie.from || o.to === tie.to));
+      const group = alike.length > 2 ? alike : [tie];
+      for (const one of group) told.add(one);
+      let best = null;
+      for (const one of group) {
+        one.word.hidden = false;
+        const w = one.word.offsetWidth || 0, h = one.word.offsetHeight || 0, { x, y, long, vertical } = one.at;
+        one.word.hidden = true;
+        // The middle of the line first, and then further along it.
+        for (const share of [0, -.2, .2, -.36, .36]) for (const side of [1, -1]) {
+          const box = vertical ? { x: x + side * (w / 2 + 9), y: y + share * long, w, h } : { x: x + share * long, y: y - side * (h / 2 + 5), w, h };
+          const over = crossed(box);
+          if (!best || over < best.over - .5) best = { over, box, one };
+        }
+      }
+      taken.push(best.box);
+      best.one.word.hidden = false;
+      best.one.word.style.left = best.box.x + 'px';
+      best.one.word.style.top = best.box.y + 'px';
+    }
+  }
+
+  function relateReaderLayers({ T, frame, plan, table, plane, marks, chosen, atRoot, open, light, labels = [], strata = [], section = false }) {
+    if (!marks.size) return null;
+    const wires = svgEl('svg', { class: 'egd-reader-ties', width:'100%', height:'100%', focusable:'false' });
+    const bonds = el('div', { class: 'egd-reader-bonds', 'aria-hidden':'true' }, wires);
+    if (!section) plane.appendChild(bonds);
+    const adjacent = new Map();
+    const names = p => marks.get(p)?.name || p.label;
+    for (const [p, mark] of marks) {
+      const near = readerNeighbours(T, frame, p);
+      const describe = [];
+      for (const [peer, facts] of near) {
+        const target = marks.get(peer);
+        if (!target || (open && target.spot.role === 'stand')) { near.delete(peer); continue; }
+        for (const r of facts) describe.push(names(r.from) + ' · ' + r.label + ' · ' + names(r.to));
+      }
+      if (describe.length) mark.node.setAttribute('aria-description', describe.join('. '));
+      adjacent.set(p, near);
+    }
+    const resting = atRoot ? (frame.capture && marks.size === 2 ? plan.host : null) : chosen;
+    const win = table.ownerDocument?.defaultView;
+    let active, hover, focus, away = null, shown = null, timer = 0, ties = [];
+    const route = () => {
+      const waiting = [...marks.values()].find(mark => mark.away)?.away;
+      if (waiting) waiting.dataset.relate = ties.some(t => marks.get(t.from).away || marks.get(t.to).away) ? 'peer' : '';
+      layReaderTies(plane, marks, ties, labels);
+    };
+    const byKeys = p => {
+      try { return Boolean(marks.get(p)?.node.matches?.(':focus-visible')); } catch { return false; }
+    };
+    // `away` holds the pieces that are joined to another time, while that time is pointed at.
+    const show = p => {
+      if (timer) win.clearTimeout(timer);
+      timer = 0;
+      // The rest steps back only while something is pointed at. A piece that is merely chosen leaves the scene as it is.
+      if (away || hover || (focus && byKeys(focus))) table.dataset.pointing = 'true';
+      else delete table.dataset.pointing;
+      if (active === p && shown === away) return;
+      active = p;
+      shown = away;
+      if (!away) light?.(p);
+      const near = away ? null : adjacent.get(p);
+      ties = [];
+      wires.textContent = '';
+      bonds.textContent = '';
+      bonds.appendChild(wires);
+      if (near?.size || away) table.dataset.relating = 'true';
+      else delete table.dataset.relating;
+      // One sheet lies over the other. The name and the sheet of its layer tell which one a piece lies on.
+      const on = new Set((away || (p ? [p] : [])).map(part => part.layer)), told = strata.length > 1 && on.size === 1;
+      for (const { layer, node, sheets } of strata) for (const n of [node, ...sheets]) {
+        if (told && (away || n === node || n.dataset.position === 'center')) n.dataset.holds = String(on.has(layer));
+        else delete n.dataset.holds;
+      }
+      for (const [part, mark] of marks) {
+        const facts = near?.get(part);
+        const mode = away ? (away.includes(part) ? 'peer' : '') : part === p ? 'focus' : facts ? 'peer' : '';
+        for (const element of [mark.node,mark.seat]) {
+          if (!element) continue;
+          if (mode) element.dataset.relate = mode;
+          else delete element.dataset.relate;
+          if (facts) element.dataset.kinds = [...new Set(facts.map(f => f.kind))].join(' ');
+          else delete element.dataset.kinds;
+        }
+        if (!facts || section) continue;
+        // Explicit edges carry more information than their shared location.
+        const specific = facts.filter(f => f.kind !== 'contains');
+        const {from,to,kind} = specific[0] || facts[0];
+        const direction = from === p ? 'out' : 'in';
+        const path = svgEl('path', { class:'egd-reader-tie', fill:'none',
+          data: { testid:'ontology-reader-tie', kind, direction } });
+        wires.appendChild(path);
+        // Holding a part has no way to run. The other relations are told from one piece to the other.
+        const head = kind === 'contains' ? null : svgEl('path', { class: 'egd-reader-tie-head', data: { testid: 'ontology-reader-tie-head' } });
+        if (head) wires.appendChild(head);
+        const word = el('span', { class: 'egd-reader-relation-word', data: { testid: 'ontology-reader-relation-word' } },
+          [...new Set((specific.length ? specific : facts).map(f => f.label))].join(' · '));
+        bonds.appendChild(word);
+        ties.push({from, to, path, head, word});
+      }
+      route();
+    };
+    // On the way from one piece to the next the pointer crosses the table. What it showed waits for it a moment.
+    const settle = () => {
+      const back = () => show(hover || focus || resting);
+      if (!win?.setTimeout) { back(); return; }
+      win.clearTimeout(timer);
+      timer = win.setTimeout(back, 80);
+    };
+    for (const [p,{node}] of marks) {
+      const enter = e => {
+        if (hover === p || e.pointerType === 'touch') return;
+        hover = p;
+        // A name at another time that was redrawn under the pointer never says that it was left.
+        away = null;
+        show(p);
+      };
+      node.addEventListener('pointerenter', e => { if (!slidUnder(e)) enter(e); });
+      node.addEventListener('pointermove', enter);
+      node.addEventListener('pointerleave', () => {
+        if (hover !== p) return;
+        hover = null;
+        settle();
+      });
+      node.addEventListener('focus', () => { focus = p; away = null; show(p); });
+      node.addEventListener('blur', () => {
+        if (focus !== p) return;
+        focus = null;
+        settle();
+      });
+    }
+    show(resting);
+    if (win?.ResizeObserver) {
+      const observer = new win.ResizeObserver(() => {
+        if (!table.isConnected) { observer.disconnect(); return; }
+        route();
+      });
+      observer.observe(plane);
+      observer.observe(table);
+      for (const name of ['transitionend','animationend']) table.addEventListener(name, route);
+    }
+    return { across(parts) {
+      away = parts?.length ? parts : null;
+      if (away) show(null);
+      else settle();
+    },
+    /** The plan was laid on the measured sheet or taken off it. What was pointed at before that is over at once. */
+    rest() {
+      focus = away = null;
+      show(hover || resting);
+    } };
+  }
+
+  // Flat previews have no camera. The active plane and its comparison
+  // use the projected outline from positionOccurrence.
   function layerPath({ w, h }) {
     const x = Math.round(w / 2), y = Math.round(h / 2);
     const bevel = Math.min(28, Math.round(h * .24));
@@ -90,29 +1048,30 @@ export function createOntologyReaderView({ el, svgEl }) {
       transform: 'translate(0 ' + (depth + offset) + ')' }));
   }
 
-  function readerSceneArt(plan) {
+  function readerSceneArt(plan, seats) {
     const surfaces = [];
     for (const layer of ['physical', 'virtual']) {
       const entries = plan.marks.filter(m => m.part.layer === layer);
       if (!entries.length) continue;
       const parts = [];
-      const lower = layer === 'physical';
-      const edge = (m, offset = 0) => svgEl('path', { d: layerPath(m),
+      const edge = (d, offset = 0) => svgEl('path', { d,
         class: offset ? 'egd-reader-layer-edge' : 'egd-reader-layer-face',
         ...(offset ? { transform: 'translate(0 ' + offset + ')' } : {}) });
       for (const m of entries) {
         const base = m.role === 'shell';
         const index = plan.marks.indexOf(m);
         const depth = 6 + Math.min(9, m.part.children.length * 3);
-        parts.push(svgEl('g', { class: 'egd-reader-occurrence', transform: 'translate(' + m.x + ' ' + m.y + ')',
-          data: { role: m.role } },
-        svgEl('g', { class: base ? 'egd-reader-plan-base' : 'egd-reader-layer-leaf',
+        const d = plan.scope ? '' : layerPath(m);
+        const seat = svgEl('g', { class: base ? 'egd-reader-plan-base' : 'egd-reader-layer-leaf',
           data: { ...(base ? {} : { prop: index }), layer } },
-          ...contactShadow(layerPath(m), depth), edge(m, depth), edge(m))));
+          ...contactShadow(d, depth), edge(d, depth), edge(d));
+        seats.set(m.part, seat);
+        parts.push(svgEl('g', { class: 'egd-reader-occurrence', data: { role: m.role },
+          ...(!plan.scope ? { transform: 'translate(' + m.x + ' ' + m.y + ')' } : {}) }, seat));
       }
       surfaces.push(svgEl('g', { class: 'egd-reader-stratum', data: { layer } }, ...parts));
     }
-    return svgEl('svg', { viewBox: '0 0 800 540', 'aria-hidden': 'true', focusable: 'false',
+    return svgEl('svg', { viewBox: '0 0 800 540', preserveAspectRatio: 'none', 'aria-hidden': 'true', focusable: 'false',
       class: 'egd-reader-art', width: '100%', height: '100%' }, ...surfaces);
   }
 
@@ -379,6 +1338,35 @@ export function createOntologyReaderView({ el, svgEl }) {
       line('cards', ...rows), tag('postscript', T.placeNote));
   }
 
+  // The device a recorded part stands on. Two devices can hold parts of the
+  // same name and role, so only the path of parents tells them apart.
+  function hostOf(f, part) {
+    const seen = new Set();
+    for (let p = part; p && !seen.has(p); p = f.byKey.get(p.parentKey)) {
+      if (p.proof?.role === 'host') return p;
+      seen.add(p);
+    }
+    return null;
+  }
+
+  // Every role stands once on each device, and every part on exactly one of
+  // them. Anything less certain stays out of the section, as it always did.
+  function hostParts(f) {
+    const devices = new Map(f.parts.filter(p => p.proof?.role === 'host').map(host => [host, new Set()]));
+    if (devices.size < 2) return null;
+    for (const p of f.parts) {
+      const role = p.proof?.role, host = hostOf(f, p), roles = devices.get(host);
+      if (!role || !roles || roles.has(role) || f.byKey.get(p.itemKey) !== p) return null;
+      if (p === host ? p.layer !== 'physical' || p.parentKey !== f.root.itemKey : p.layer !== 'virtual') return null;
+      if (p.links?.some(link => link.kind === 'runs_on' && f.byKey.has(link.key) &&
+          hostOf(f, f.byKey.get(link.key)) !== host)) return null;
+      roles.add(role);
+    }
+    // A role names no single part here. The parts themselves are the keys, so
+    // nothing that looks for a role can take the first device for the other.
+    return Object.assign(new Map(f.parts.map(p => [p, p])), { multiHost: true });
+  }
+
   // One shape per recorded occurrence. Geometry is only a viewing preference.
   // No relationship can be created, verified or written by moving a shape.
   function sectionParts(f) {
@@ -392,16 +1380,31 @@ export function createOntologyReaderView({ el, svgEl }) {
     const roles = new Map();
     for (const p of items) {
       const role = p.proof?.role;
-      if (!role || roles.has(role)) return null;
+      if (!role) return null;
+      if (roles.has(role)) return workspace ? hostParts(f) : null;
       roles.set(role, p);
     }
     return roles;
   }
 
+  // Beside another device, a part also says which one it stands on.
+  function titleIn(T, f, part, label = part.label) {
+    if (!sectionParts(f)?.multiHost) return label;
+    const host = hostOf(f, part), numbered = p => p.placeOrdinal ? T.numberAt(p.label, p.placeOrdinal) : p.label;
+    return !host ? label : host === part ? numbered(part) : label + ' · ' + numbered(host);
+  }
+
+  // Histories and handles follow one device through time. With several devices
+  // in a record, neither its settings nor its checks have one owner.
+  function soleParts(f) {
+    const roles = sectionParts(f);
+    return roles?.multiHost ? null : roles;
+  }
+
   // Compare timestamps, never infer that a configuration produced a reply.
   // The reader and its export share only the currently visible projection.
   function readerHistory(frame, turnTopic) {
-    const eligible = f => f && (f.slice === 'past' || f.slice === 'present') && !f.example && sectionParts(f);
+    const eligible = f => f && (f.slice === 'past' || f.slice === 'present') && !f.example && soleParts(f);
     const roles = frame?.presentation === 'workspace' && turnTopic?.reader && eligible(frame);
     const anchor = roles && roles.get('activation'), listed = roles && roles.get('list');
     const instant = p => {
@@ -442,7 +1445,7 @@ export function createOntologyReaderView({ el, svgEl }) {
     let found = null, tie = false;
     for (const f of model.timeline) {
       if (!Number.isFinite(f.at) || f.at > row.at || f.presentation !== 'workspace' || f.example ||
-          !['past', 'present'].includes(f.slice) || f.root?.conceptId !== origin.root.conceptId || !sectionParts(f) ||
+          !['past', 'present'].includes(f.slice) || f.root?.conceptId !== origin.root.conceptId || !soleParts(f) ||
           model.byKey.get(f.key) !== f) continue;
       if (f.parts.some(p => p.proof?.simulation || p.proof?.wasPlan)) continue;
       if (!found || f.at > found.at) { found = f; tie = false; }
@@ -503,7 +1506,7 @@ export function createOntologyReaderView({ el, svgEl }) {
     if (origin === target) return true;
     const host = f => {
       if (!f || f.presentation !== 'workspace' || f.example) return null;
-      const item = sectionParts(f)?.get('host');
+      const item = soleParts(f)?.get('host');
       const proof = item?.proof;
       return item?.layer === 'physical' && item.parentKey === f.root.itemKey && item.conceptId &&
         proof.verified === true && !proof.simulation && !proof.wasPlan && !proof.stale ? item : null;
@@ -533,7 +1536,7 @@ export function createOntologyReaderView({ el, svgEl }) {
       if (p.layer !== 'virtual') return '';
       if (x.role === 'os') return 'os';
       if (!x.engine) return '';
-      if (x.settings && ['codex', 'antigravity'].includes(x.role) && T.providers[x.role] === x.engine) return 'setting';
+      if (x.settings && settingRoles.includes(x.role) && T.providers[x.role] === x.engine) return 'setting';
       return x.declaration && !x.role ? 'declaration' : '';
     };
     const type = kind(a.record, a.part);
@@ -1136,7 +2139,7 @@ export function createOntologyReaderView({ el, svgEl }) {
       return b && b.width > 0 && b.height > 0 && event.clientX >= b.left && event.clientX <= b.right
         && event.clientY >= b.top && event.clientY <= b.bottom;
     };
-    const codex = model.byKey.get(state.frameKey)?.parts.find(p => p.proof?.role === 'codex');
+    const settings = model.byKey.get(state.frameKey)?.parts.filter(p => settingRoles.includes(p.proof?.role)) || [];
     const take = key => {
       if (selected.length >= 2) return change(true, selected, keyOf(key), 'full', joined);
       const slot = selected.some(p => p.slot === 0) ? 1 : 0;
@@ -1199,7 +2202,8 @@ export function createOntologyReaderView({ el, svgEl }) {
           // In a dock the sticky folder covers part of the timeline. A drop
           // inside the folder must not activate a target behind its paper.
           if (!hit(holder, e)) {
-            if (codex && hit(focusTargets.get('part:' + codex.itemKey), e)) return change(true, remove(key), id, 'engine');
+            const setting = settings.find(p => hit(focusTargets.get('part:' + p.itemKey), e));
+            if (setting) return change(true, remove(key), id, setting.proof.role);
             if (hit(focusTargets.get('dial'), e) || hit(panel, e)) return change(true, remove(key), id, 'time');
           }
           const dx = e.clientX - base.x, dy = e.clientY - base.y;
@@ -1226,7 +2230,7 @@ export function createOntologyReaderView({ el, svgEl }) {
         tag('bundle-limit', T.bundleLimit),
       ] : [])));
     }
-    const feedback = notice === 'time' ? T.bundleMoment : notice === 'engine' ? T.bundleEngine :
+    const feedback = notice === 'time' ? T.bundleMoment : settingRoles.includes(notice) ? T.bundleEngine(T.providers[notice]) :
       notice === 'full' ? T.bundleFull : joined ? '' : selected.length === 2 ? T.bundlePair :
         selected.length ? T.bundleHelp : T.bundlePrompt;
     const info = el('div', { class: 'egd-reader-bundle-note', role: 'status', 'aria-atomic': 'true' }, feedback);
@@ -1358,24 +2362,35 @@ export function createOntologyReaderView({ el, svgEl }) {
     const stops = new Map();
     const times = model.timeline;
     const now = times.indexOf(frame);
-    const host = roles.get('host'), setting = roles.get('codex'), other = roles.get('antigravity');
+    const host = roles.get('host');
     const destinations = new Map();
     if (host && now >= 0 && host.proof.verified && host.parentKey === frame.root.itemKey) {
       const choices = [];
       times.forEach((record, index) => {
         if (index === now || record.presentation !== 'workspace' || record.root?.conceptId !== frame.root.conceptId) return;
-        const part = sectionParts(record)?.get('host');
+        const part = soleParts(record)?.get('host');
         if (!part || part.parentKey !== record.root.itemKey || !part.proof.verified ||
             part.layer !== 'physical' || !part.conceptId || part.conceptId !== host.conceptId) return;
         choices.push({ record, part, index });
       });
       if (choices.length) destinations.set(host, choices);
     }
-    if (setting && other && setting.parentKey === other.parentKey &&
-        pinIdentity(model, {record: frame, part: setting}, {record: frame, part: other}, T)?.state === 'distinct') {
-      destinations.set(setting, [{ record: frame, part: other }]);
+    // Peers keep the order of the plane, so an arrow moves the way it points.
+    // Either end of a lone pair opens the same comparison. Only the first gets
+    // a handle. Among three, each one can reach both of the others.
+    const settings = [...roles.values()].filter(p => settingRoles.includes(p.proof.role));
+    const rank = p => settingRoles.indexOf(p.proof.role);
+    for (const setting of settings) {
+      const peers = settings.filter(p => p !== setting && p.parentKey === setting.parentKey &&
+        pinIdentity(model, {record: frame, part: setting}, {record: frame, part: p}, T)?.state === 'distinct');
+      if (peers.length > 1 || (peers.length && rank(setting) < rank(peers[0]))) {
+        destinations.set(setting, peers.map(part => ({ record: frame, part })));
+      }
     }
     if (!destinations.size) return null;
+    // The wording names one peer. Put the peers of this source in its place.
+    const dropHint = source => source === host ? T.traceTimeDrop : T.traceSettingDrop.replace(T.providers.antigravity,
+      destinations.get(source).map(t => t.part.proof.engine).join(' 또는 '));
     const carry = el('span', { class: 'egd-reader-trace-carry', 'aria-hidden': 'true',
       data: { testid: 'ontology-reader-trace-carry' } });
     carry.hidden = true;
@@ -1417,8 +2432,9 @@ export function createOntologyReaderView({ el, svgEl }) {
       carry.dataset.snapped = String(!!target);
       placeTrace(carry.parentNode, carry, target?.node || held.temporary, pointer);
       hint.hidden = false;
-      const message = !target ? (held.source === host ? T.traceTimeDrop : T.traceSettingDrop)
-        : held.source === host ? T.traceAt(target.record.time || target.record.date) : T.traceSetting;
+      const message = !target ? dropHint(held.source)
+        : held.source === host ? T.traceAt(target.record.time || target.record.date)
+        : held.targets.length > 1 ? T.traceAt(target.part.proof.engine) : T.traceSetting;
       // Avoid re-announcing the same live region on every pointer pixel.
       if (hint.textContent !== message) hint.textContent = message;
     };
@@ -1456,8 +2472,10 @@ export function createOntologyReaderView({ el, svgEl }) {
     };
     const find = (x,y) => {
       if (held.source !== host) {
-        const t = held.targets[0], r = t.node.getBoundingClientRect();
-        return x >= r.left && x <= r.right && y >= r.top && y <= r.bottom ? t : null;
+        return held.targets.find(t => {
+          const r = t.node.getBoundingClientRect();
+          return x >= r.left && x <= r.right && y >= r.top && y <= r.bottom;
+        });
       }
       const r = trace.track.getBoundingClientRect();
       if (!r.width || Math.abs(y - (r.top + r.height / 2)) > Math.max(22, r.height / 2)) return null;
@@ -1496,7 +2514,7 @@ export function createOntologyReaderView({ el, svgEl }) {
       if (!destinations.has(part)) return;
       const label = part === host ? T.traceClock : T.traceTypes;
       const handle = el('span', { class: 'egd-reader-trace-handle', 'aria-hidden': 'true',
-        title: label + ' · ' + (part === host ? T.traceTimeDrop : T.traceSettingDrop),
+        title: label + ' · ' + dropHint(part),
         data: { testid: 'ontology-reader-trace-handle', source: part.proof.role,
           used: String(tried[part.proof.role]), keycue: T.traceKey } });
       handle.appendChild(el('span', { class: 'egd-reader-trace-cue',
@@ -1548,20 +2566,118 @@ export function createOntologyReaderView({ el, svgEl }) {
     return trace;
   }
 
-  function renderReaderSection({ T, frame, chosen, atRoot, model, moveTo, state, motion, dispatch, button, activity, history, openHistory,
-    tag, line, evidence, focusTargets, tray, over, pin, holds, pins, roles, timeBar, compare, pinNotice }) {
+  const own = (words, key) => typeof key === 'string' && Object.hasOwn(words, key) ? words[key] : '';
+  // A plan without a status was not compared. Say nothing about it. That is
+  // not the same as a comparison that has not observed the part yet.
+  const planFindings = {
+    matched: '실측 기록과 일치해요.',
+    verified_absent: '실측에서 없는 것으로 확인했어요.',
+    unobserved: '실측에서 아직 확인하지 못했어요. 없다는 뜻은 아니에요.',
+  };
+  const conflictNames = {
+    claim_vs_claim: '문서끼리 엇갈려요',
+    claim_vs_observation: '문서와 관측이 엇갈려요',
+    observation_vs_observation: '관측끼리 엇갈려요',
+  };
+
+  // Both sides of each disagreement in the reader's own words. A saved page
+  // keeps the clock of its capture, so read these times at that same offset.
+  function readerConflicts(T, part) {
+    const p = part.proof;
+    if (!p || p.wasPlan || p.stale || p.simulation || !Array.isArray(p.conflicts)) return [];
+    const minute = at => Math.floor(Date.parse(at) / 60000) * 60000;
+    const offset = Date.parse(String(p.clock).slice(0, 16).replaceAll('.', '-').replace(' ', 'T') + 'Z') - minute(p.at);
+    const describe = (side, words) => {
+      const { source, state, observedAt } = side ?? {};
+      const name = own(T.proofSource, source), found = own(words, state), at = minute(observedAt) + offset;
+      return name && found && Number.isFinite(at) ? [name, p.aspect + ' ' + found,
+        new Date(at).toISOString().slice(0, 16).replaceAll('-', '.').replace('T', ' ')].join(' · ') : '';
+    };
+    return p.conflicts.flatMap(pair => {
+      const { kind, left, right } = pair ?? {};
+      const title = own(conflictNames, kind);
+      const sides = title ? [describe(left, kind === 'observation_vs_observation' ? T.outcome : T.assertion),
+        describe(right, kind === 'claim_vs_claim' ? T.assertion : T.outcome)] : [];
+      return sides.length && sides.every(Boolean) ? [{ kind, title, sides }] : [];
+    });
+  }
+
+  // What each of the listed parts has to say beyond its own reading. Sibling
+  // observations of one target all carry the claims that disagree about it,
+  // so a list of parts names such a pair at its first place only. One source
+  // reads a target once. Its second, differently named part is another target.
+  // The same documents can also disagree about another scope, such as the
+  // workspace and a session. The source line leaves out only a device's own.
+  function findings(T, parts) {
+    const told = new Map();
+    return parts.map(part => {
+      const p = part.proof, rows = [];
+      const status = p?.wasPlan && own(planFindings, p.planStatus);
+      if (status) rows.push(el('div', { class: 'egd-reader-finding',
+        data: { testid: 'ontology-reader-finding', planStatus: p.planStatus } }, status));
+      for (const { kind, title, sides } of readerConflicts(T, part)) {
+        if (kind === 'claim_vs_claim') {
+          const [source, place] = p.source.split(' · ');
+          const scope = Object.values(T.scope).includes(place) ? place : T.scope.device;
+          const key = JSON.stringify([part.conceptId, part.layer, scope, p.engine, p.version, p.hookList, p.declaration, p.settings, sides]);
+          const seen = told.get(key);
+          const repeated = seen && (!seen.has(source) || seen.get(source) === part.label);
+          told.set(key, (seen || new Map()).set(source, part.label));
+          if (repeated) continue;
+        }
+        rows.push(el('div', { class: 'egd-reader-finding egd-reader-conflict',
+          data: { testid: 'ontology-reader-conflict', kind } }, el('strong', {}, title), ...sides.map(text => el('span', {}, text))));
+      }
+      return rows;
+    });
+  }
+
+  // The same facts in the few words a piece has room for. The first half of
+  // a verdict can give way on a crowded plane, the second half never does.
+  function readerVerdict(T, part) {
+    const p = part.proof, words = [], data = {};
+    if (p && !p.stale && !p.simulation) {
+      if (p.wasPlan) {
+        if (own(planFindings, p.planStatus)) data.planStatus = p.planStatus;
+        if (p.planStatus === 'verified_absent') words.push(['실측에 ', T.outcome.no]);
+      } else if (p.state === 'no' || p.state === 'unknown') {
+        data.observed = p.state === 'no' ? 'absent' : 'unsure';
+        words.push(['', p.state === 'unknown' && Number.isInteger(p.observedCount)
+          ? T.readCount(p.observedCount, p.expectedCount) : T.outcome[p.state]]);
+      }
+      if (readerConflicts(T, part).length) {
+        data.conflict = 'true';
+        words.push(['기록 ', '엇갈림']);
+      }
+    }
+    const [lead] = words.length === 1 ? words[0] : [];
+    return { data, label: words.map(pair => pair.join('')).join(' · '),
+      node: words.length ? el('span', { class: 'egd-reader-verdict' },
+        ...(lead ? [el('span', { class: 'egd-reader-verdict-lead' }, lead)] : []), words.map(([, text]) => text).join(' · ')) : null };
+  }
+
+  function renderReaderSection({ T, frame, chosen, atRoot, model, frameFor, journeyBetween, moveTo, state, motion, dispatch, descend, enterPart, button, activity, history, openHistory,
+    tag, line, evidence, focusTargets, tray, over, pin, holds, pins, roles, timeBar, compare, pinNotice, found }) {
     const workspace = frame.presentation === 'workspace';
     const turn = frame.presentation === 'turn';
     const timeline = model.timeline;
     const hasDial = timeline.length > 1 && timeline.includes(frame);
-    const pairKeys = workspace ? ['codex', 'antigravity'] : turn ? ['receipt', 'citation'] : [];
-    const pair = pairKeys.map(key => roles.get(key));
-    const canJoin = pair.length === 2 && pair.every(p => p?.proof?.verified)
-      && pair[0].parentKey === pair[1].parentKey && (!turn || pair[0].parentKey === frame.root.itemKey);
+    // With several devices every piece is found by its own occurrence, and what
+    // compares, joins or stacks the parts of a single device stays off.
+    const multiHost = !!roles.multiHost;
+    const hasRole = role => [...roles.values()].some(p => p.proof.role === role);
+    const devices = [...roles.values()].filter(p => p.proof.role === 'host').length;
+    // Join every verified setting in the same container, two or three alike.
+    // One that was not verified or sits elsewhere stays beside the joined ones.
+    const pairKeys = multiHost ? [] : workspace ? settingRoles : turn ? ['receipt', 'citation'] : [];
+    const present = pairKeys.map(key => roles.get(key)).filter(Boolean);
+    const pair = present.filter(p => p.proof.verified && (!turn || p.parentKey === frame.root.itemKey)
+      && present.some(q => q !== p && q.proof.verified && q.parentKey === p.parentKey));
+    const canJoin = pair.length > 1;
     const joined = canJoin && state.joined;
     const approval = roles.get('approval'), activation = roles.get('activation');
     const listItem = roles.get('list');
-    const checks = !!(workspace && listItem && approval && activation
+    const checks = !!(workspace && !multiHost && listItem && approval && activation
       && [approval, activation].every(p => p.parentKey === listItem.itemKey
         && p.proof.engine === listItem.proof.engine && p.proof.at && p.proof.at === listItem.proof.at));
     const layered = checks && !joined && !!state.checkLayered;
@@ -1573,10 +2689,12 @@ export function createOntologyReaderView({ el, svgEl }) {
     };
     const offsets = new Map(state.locations);
     const shifted = offsets.size > 0;
-    const active = roles.get(chosen?.proof?.role) || (workspace ? roles.get('list') : null) || chosen;
+    const active = (multiHost ? roles.get(chosen) : roles.get(chosen?.proof?.role) || (workspace ? roles.get('list') : null)) || chosen;
     const pieceKey = p => 'part:' + p.itemKey;
-    const reset = () => dispatch({ locations: [], joined: false, checkLayered: false, partKey: null }, 'position');
-    const match = () => dispatch({ joined: !joined, checkLayered: false, locations: [], touched: true, partKey: null }, 'match');
+    // Putting pieces back or matching two of them stays on the opened level.
+    // Only the trail and Escape leave it.
+    const reset = () => dispatch({ locations: [], joined: false, checkLayered: false, partKey: state.scopeKey, pov: 'virtual' }, 'position');
+    const match = () => dispatch({ joined: !joined, checkLayered: false, locations: [], touched: true, partKey: state.scopeKey }, 'match');
     const overlayChecks = (on, selected) => {
       const aligned = new Map(offsets);
       // The snapshot owns the two measurements. Overlap changes only their placement.
@@ -1588,7 +2706,9 @@ export function createOntologyReaderView({ el, svgEl }) {
       dispatch({ locations: [...aligned], checkLayered: on, joined: false, touched: true,
         motion: on ? 'layer' : '', partKey: selected.itemKey }, pieceKey(selected));
     };
-    const partName = p => p.proof?.role === 'approval' ? T.sessionSetting(p.proof.engine, T.admission) : p.label;
+    // Devices of one model are told apart by their number in this record.
+    const nameOf = p => multiHost && p.placeOrdinal ? T.numberAt(p.label, p.placeOrdinal) : p.label;
+    const partName = p => p.proof?.role === 'approval' ? T.sessionSetting(p.proof.engine, T.admission) : nameOf(p);
     const detail = (p) => {
       const proof = p?.proof;
       if (!proof) return frame.scope || frame.preview || frame.status;
@@ -1601,23 +2721,26 @@ export function createOntologyReaderView({ el, svgEl }) {
     const label = p => {
       const proof = p.proof;
       switch (proof.role) {
-        case 'codex': case 'antigravity': return [proof.engine, proof.verified ? T.hookRegistered : proof.result];
+        case 'codex': case 'antigravity': case 'claude': return [proof.engine, proof.verified ? T.hookRegistered : proof.result];
         case 'approval': return [T.admission, count(p)];
         case 'activation': return [T.active, count(p)];
         case 'list': return [T.listMark(proof.engine), count(p) || proof.result];
         case 'receipt': return [T.receiptLabel, proof.clock.split(' ').pop()];
         case 'citation': return [T.citationLabel, proof.clock.split(' ').pop()];
-        case 'host': return [p.label, T.layer.physical];
+        case 'host': return [nameOf(p), T.layer.physical];
         case 'os': return [p.label, T.layer.virtual];
         default: return [p.label, proof.result];
       }
     };
-    const header = tag('scope', atRoot ? frame.scope || frame.preview || T.inventory : partName(active));
-    const caption = tag('fact', atRoot && workspace ? (roles.has('list') ? T.hookStageOnly :
-      roles.has('os') ? T.manifestScope : T.versionOnly) : detail(active));
-    if (joined && atRoot && workspace) {
+    const device = multiHost && !atRoot && hostOf(frame, active);
+    const header = tag('scope', !atRoot ? partName(active) : multiHost ? '기기 ' + frame.root.children.length + '대'
+      : frame.scope || frame.preview || T.inventory);
+    const caption = tag('fact', atRoot && workspace ? (hasRole('list') ? T.hookStageOnly :
+      hasRole('os') ? T.manifestScope : T.versionOnly)
+      : [device && device !== active && nameOf(device), detail(active)].filter(Boolean).join(' · '));
+    if (joined && workspace && (atRoot || chosen.itemKey === state.scopeKey)) {
       header.textContent = T.pairTitle(...pair.map(p => p.proof.engine));
-      caption.textContent = T.sameLayer;
+      caption.textContent = pair.length > 2 ? T.sameLayers : T.sameLayer;
     }
     const status = el('div', { class: 'egd-cut-status', role: 'status', tabindex: '-1',
       data: { testid: 'ontology-reader-position', readerKey: 'position' } }, header, caption);
@@ -1628,18 +2751,22 @@ export function createOntologyReaderView({ el, svgEl }) {
         slice: frame.slice, presentation: frame.presentation, dial: String(hasDial),
         joined: String(joined), shifted: String(shifted), carry: 'false', compare: '', preview: 'false',
         checks: String(checks), layered: String(layered), checkSnap: 'false', motion,
+        ...(devices > 1 ? { hosts: String(devices) } : {}),
       } });
     const plane = el('div', { class: 'egd-cut-field', data: { testid: 'ontology-reader-field',
-      listed: String(roles.has('list')), hint: String(workspace && roles.has('list') && !state.touched && !joined) } });
-    const parts = new Map();
-    const trace = workspace && !joined && !layered && (!pins.length || state.traceInline) && !state.folderOpen && !state.historyVisit
+      listed: String(hasRole('list')), hint: String(workspace && roles.has('list') && !state.touched && !joined) } });
+    const parts = new Map(), marks = new Map();
+    const trace = workspace && !multiHost && !joined && !layered && (!pins.length || state.traceInline) && !state.folderOpen && !state.historyVisit
       ? traceHandles({ T, frame, model, roles, parts, panel, dispatch, tried: state.traceTried,
         guide: focusTargets.get('trace-guide') }) : null;
     const connector = svgEl('svg', { class: 'egd-cut-links', 'aria-hidden': 'true', width: '100%', height: '100%' });
     const ties = [];
-    const captionFor = (group, name) => {
-      const p = group.get(name), parent = frame.byKey.get(p?.parentKey);
-      return parent && parent !== frame.root ? T.within(parent.label) : T.layer[p?.layer] || '';
+    const captionFor = p => {
+      const parent = frame.byKey.get(p.parentKey);
+      if (!parent || parent === frame.root) return T.layer[p.layer] || '';
+      const path = [];
+      for (let q = parent; q && q !== frame.root; q = multiHost && frame.byKey.get(q.parentKey)) path.unshift(nameOf(q));
+      return T.within(path.join(' · '));
     };
     const within = (p, parent) => {
       for (let item = p; item; item = frame.byKey.get(item.parentKey)) if (item === parent) return true;
@@ -1650,7 +2777,7 @@ export function createOntologyReaderView({ el, svgEl }) {
     const draw = () => {
       const rect = box(plane);
       if (!rect?.width || !rect.height) return;
-      for (const { parent, child, path, text } of ties) {
+      for (const { parent, child, path } of ties) {
         const a = box(parent), b = box(child);
         if (!a || !b) continue;
         const tx = b.left - rect.left + b.width / 2, ty = b.top - rect.top + b.height / 2;
@@ -1661,31 +2788,51 @@ export function createOntologyReaderView({ el, svgEl }) {
         const gap = Math.hypot(Math.max(0, Math.abs(x-tx) - b.width/2), Math.max(0, Math.abs(y-ty) - b.height/2));
         const separated = gap > 12 && (shifted || panel.dataset.carry === 'true');
         path.setAttribute('d', separated ? 'M' + x + ' ' + y + ' Q' + x + ' ' + ty + ' ' + tx + ' ' + ty : '');
-        text.setAttribute('x', String((x + tx) / 2));
-        text.setAttribute('y', String((y + ty) / 2));
-        text.setAttribute('opacity', separated && gap >= 64 ? '1' : '0');
       }
+    };
+    // The stylesheet seats a joined Codex and Antigravity by role. In any other
+    // row a role has no fixed place, so its place in the row decides. Three
+    // share the width beside the hook list, or the middle when there is none.
+    const crowded = present.length > 2;
+    const row = joined && workspace && (crowded || roles.has('claude'))
+      ? [...pair, ...present.filter(p => !pair.includes(p))] : [];
+    const seatWidth = crowded ? 'min(var(--paper-w), (100% - 2 * var(--stack-x) - var(--stack-w)) / 3)' : 'var(--paper-w)';
+    const seatLeft = i => !crowded ? (i ? 'var(--right-paper)' : 'var(--left-paper)')
+      : roles.has('list') ? 'calc(100% - var(--stack-x) - ' + (3 - i) + ' * ' + seatWidth + ')'
+      : 'calc(50% + ' + (i - 1.5) + ' * ' + seatWidth + ')';
+    const seatInRow = (node, p) => {
+      const i = row.indexOf(p);
+      if (i < 0) return;
+      const apart = i >= pair.length;
+      const seat = { '--x': apart ? 'calc(' + seatLeft(i) + ' + 1%)' : seatLeft(i),
+        '--y': 'calc(var(--shelf) - var(--paper-h))', '--w': apart ? 'calc(' + seatWidth + ' - 1%)' : seatWidth,
+        '--h': 'var(--paper-h)', '--cut-order': '3' };
+      for (const [name, value] of Object.entries(seat)) node.style.setProperty?.(name, value);
+      node.style.borderRadius = apart ? '10px' : !i ? '12px 0 0 12px' : i === pair.length - 1 ? '0 12px 12px 0' : '0';
     };
     const layout = (node, xy) => {
       node.style.setProperty?.('--dx', (xy?.[0] || 0) + '%');
       node.style.setProperty?.('--dy', (xy?.[1] || 0) + '%');
     };
     const groupFor = p => [...parts.keys()].filter(q => within(q, p));
+    const gapBetween = (a, b) => Math.max(a.left - b.right, b.left - a.right);
     const startMove = p => {
       const rect = box(plane);
       if (!rect?.width || !rect.height) return null;
       const moving = groupFor(p);
       const bounds = moving.map(q => box(parts.get(q)));
-      const other = canJoin && pair.includes(p) ? pair.find(q => q !== p) : null;
-      return { rect, moving, minX: rect.left - Math.min(...bounds.map(b => b.left)) + 3,
+      const others = canJoin && pair.includes(p) ? pair.filter(q => q !== p) : [];
+      const from = box(parts.get(p));
+      return { rect, moving, gaps: new Map(others.map(q => [q, gapBetween(from, box(parts.get(q)))])),
+        minX: rect.left - Math.min(...bounds.map(b => b.left)) + 3,
         maxX: rect.right - Math.max(...bounds.map(b => b.right)) - 3,
         minY: rect.top - Math.min(...bounds.map(b => b.top)) + 3,
         maxY: rect.bottom - Math.max(...bounds.map(b => b.bottom)) - 3,
-        p, other, next: new Map(offsets), hovered: false, snap: false, checkSnap: false };
+        p, others, next: new Map(offsets), hovered: false, snap: false, checkSnap: false };
     };
     const moveGroup = (base, dx, dy) => {
       if (!base) return;
-      const { moving, rect, p, other } = base;
+      const { moving, rect, p, others, gaps } = base;
       const x = 100 * clamp(dx, base.minX, base.maxX) / rect.width;
       const y = 100 * clamp(dy, base.minY, base.maxY) / rect.height;
       for (const q of moving) {
@@ -1700,10 +2847,15 @@ export function createOntologyReaderView({ el, svgEl }) {
         const yOverlap = Math.max(0, Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top));
         base.checkSnap = xOverlap * yOverlap > .5 * Math.min(a.width * a.height, b.width * b.height);
       }
-      if (other) {
-        const a = box(parts.get(p)), b = box(parts.get(other));
-        base.snap = Math.max(a.left - b.right, b.left - a.right) <= Math.min(28, rect.width * .08)
-          && Math.max(a.top - b.bottom, b.top - a.bottom) < 0 && Math.abs(dx) > 6;
+      if (others.length) {
+        const a = box(parts.get(p));
+        base.snap = Math.abs(dx) > 6 && others.some(q => {
+          const b = box(parts.get(q)), gap = gapBetween(a, b);
+          // On a narrow card the settings already stand closer together than the
+          // snap reaches. Only a move towards another setting joins the two.
+          return gap <= Math.min(28, rect.width * .08) && Math.max(a.top - b.bottom, b.top - a.bottom) < 0
+            && (joined || gap < gaps.get(q));
+        });
       }
     };
     const message = header.textContent, fact = caption.textContent, dropHint = tray.textContent;
@@ -1726,6 +2878,14 @@ export function createOntologyReaderView({ el, svgEl }) {
       caption.textContent = fact;
       draw();
     };
+    // The seat this occurrence takes once it is the selection on the planes.
+    const seatWhen = p => {
+      const tight = readerTight(plane);
+      const space = readerSpace({ frame, model, frameFor, chosen: p, atRoot: false, state, tight });
+      const seats = new Map([...parts.keys()].map(q => [q, {}]));
+      const { u, v, w, h, layer } = placeOnPlanes(space, seats, frame, true).get(p);
+      return { tight, projected: projectPiece(space.active.box(u, v, w, h, layer), tight) };
+    };
     function makePiece(p, record = frame) {
       const { role, clock, verified } = p.proof;
       const [name, extra] = label(p);
@@ -1736,28 +2896,33 @@ export function createOntologyReaderView({ el, svgEl }) {
       const sameListing = (role === 'approval' || role === 'activation') && parent?.role === 'list'
         && parent.verified && parent.at === p.proof.at && Number.isInteger(p.proof.observedCount);
       const showClock = record.presentation === 'workspace' && verified && clock && record.time && clock !== record.time && !sameListing;
+      const conflict = readerConflicts(T, p).length ? '기록 엇갈림' : '';
       const content = [line('piece-face', tag('piece-name', name),
         ...(extra ? [tag('piece-meta', extra)] : []),
-        ...(showClock ? [tag('piece-clock', T.pieceCheckedAt(clock, record.time))] : []))].filter(Boolean);
-      const attrs = { class: 'egd-reader-part egd-cut-piece', data: { role, layer: p.layer, observed: stateTag } };
+        ...(showClock ? [tag('piece-clock', T.pieceCheckedAt(clock, record.time))] : []),
+        ...(conflict ? [tag('piece-conflict', conflict)] : []))].filter(Boolean);
+      const attrs = { class: 'egd-reader-part egd-cut-piece', data: { role, layer: p.layer, observed: stateTag,
+        ...(conflict ? { conflict: 'true' } : {}) } };
       if (record !== frame) return el('span', attrs, ...content);
       const key = pieceKey(p);
       const overlay = checks && p === activation;
       const pick = () => {
         if (trace?.select(frame, p)) return;
         if (overlay) overlayChecks(!layered, p);
-        else dispatch({ partKey: p === chosen && !atRoot ? null : p.itemKey, checkLayered: false }, key);
+        else if (!enterPart(p, key)) dispatch({ partKey: p === chosen && !atRoot ? state.scopeKey : p.itemKey, checkLayered: false }, key);
       };
       const node = button('part', key, pick, {
         ...attrs, data: { ...attrs.data, testid: 'ontology-reader-part', readerKey: key },
-        'aria-label': [partName(p), count(p), detail(p), captionFor(roles, role),
+        'aria-label': [partName(p), count(p), detail(p), conflict, captionFor(p),
           trace?.supports(p) && (role === 'host' ? T.traceClock : T.traceTypes), trace?.supports(p) && T.traceLift,
           overlay && (layered ? T.checkUnstack : T.checkStack)].filter(Boolean).join(' · '),
         ...(overlay ? { 'aria-expanded': String(layered) } : {}),
-        title: [partName(p), detail(p)].filter(Boolean).join(' · '), 'aria-pressed': String(p === chosen),
+        title: [partName(p), detail(p), conflict].filter(Boolean).join(' · '), 'aria-pressed': String(p === chosen),
       }, ...content);
       parts.set(p, node);
       trace?.install(p, node);
+      if (trace?.supports(p)) node.dataset.traceable = 'true';
+      seatInRow(node, p);
       layout(node, offsets.get(p.itemKey));
       const commit = base => {
         if (base.pin) pin(p);
@@ -1765,17 +2930,24 @@ export function createOntologyReaderView({ el, svgEl }) {
         else {
           const apart = layered && (p === activation || p === approval);
           if (apart && !base.snap) {
-            // CSS changes the activation chip's anchor when separating. Read
-            // both anchors at the same zoom so the chip stays under the hand.
-            const chip = parts.get(activation);
-            const before = box(chip);
+            // Separating returns the scene to its two planes, in a field of
+            // another height. Seat the lifted chip where that scene will
+            // project it, then carry over the distance to the hand.
+            layout(node, [0, 0]);
+            const before = box(node);
+            const seat = seatWhen(p);
             panel.dataset.layered = 'false';
-            const after = box(chip);
-            const [x, y] = base.next.get(activation.itemKey) || [0, 0];
-            base.next.set(activation.itemKey, [x + 100 * (before.left - after.left) / base.rect.width,
-              y + 100 * (before.top - after.top) / base.rect.height]);
+            plane.dataset.spatial = seat.tight ? 'small' : 'wide';
+            seatPiece(node, seat.projected);
+            const after = box(node), field = box(plane);
+            const [x, y] = base.next.get(p.itemKey);
+            const center = (b, side, span) => b[side] + b[span] / 2;
+            base.next.set(p.itemKey, [
+              x * (base.rect.width / field.width) + 100 * (center(before, 'left', 'width') - center(after, 'left', 'width')) / field.width,
+              y * (base.rect.height / field.height) + 100 * (center(before, 'top', 'height') - center(after, 'top', 'height')) / field.height,
+            ]);
           }
-          dispatch({ locations: base.snap ? [] : [...base.next], partKey: base.snap ? null : p.itemKey,
+          dispatch({ locations: base.snap ? [] : [...base.next], partKey: base.snap ? state.scopeKey : p.itemKey,
             joined: Boolean(base.snap), checkLayered: layered && !base.snap && !apart, touched: true }, key);
         }
       };
@@ -1798,10 +2970,14 @@ export function createOntologyReaderView({ el, svgEl }) {
         if (!base || (carrying && carrying !== start)) return;
         if (!carrying) {
           trace?.end();
-          // Reuse the role's responsive geometry without copying a button or its content.
+          // Reuse the piece's own seat without copying a button or its content.
+          // Off the planes the role's responsive geometry still applies.
           carrying = start;
           start.origin = el('span', { class: 'egd-cut-piece egd-cut-origin', 'aria-hidden': 'true',
             data: { role, testid: 'ontology-reader-drag-origin' } });
+          const { projected } = marks.get(p) || {};
+          if (projected) seatPiece(start.origin, projected);
+          else seatInRow(start.origin, p);
           layout(start.origin, offsets.get(p.itemKey));
           plane.appendChild(start.origin);
           if (holds(p)) tray.textContent = T.holding;
@@ -1815,7 +2991,7 @@ export function createOntologyReaderView({ el, svgEl }) {
         tray.dataset.over = String(Boolean(canPin && onTray));
         panel.dataset.snap = String(Boolean(base.snap && !onTray));
         panel.dataset.checkSnap = String(Boolean(base.checkSnap && !onTray));
-        const hint = onTray ? tray.textContent : base.checkSnap ? T.checkStack : base.snap ? T.compareTouch : captionFor(roles, role);
+        const hint = onTray ? tray.textContent : base.checkSnap ? T.checkStack : base.snap ? T.compareTouch : captionFor(p);
         if (caption.textContent !== hint) caption.textContent = hint;
         draw();
       }, (start, cancel, e) => {
@@ -1832,9 +3008,24 @@ export function createOntologyReaderView({ el, svgEl }) {
       return node;
     }
 
+    const space = readerSpace({ frame, model, frameFor, chosen, atRoot, state });
+    const sheets = !joined && !layered && readerSheetArt(space);
+    if (sheets) plane.appendChild(sheets);
     plane.appendChild(connector);
     for (const p of roles.values()) plane.appendChild(makePiece(p));
-    if (workspace && roles.has('host') && roles.has('os')) plane.dataset.layered = 'true';
+    if (sheets) {
+      for (const [part, node] of parts) marks.set(part, { node, name: partName(part) });
+      let relations = null;
+      const { light, resize } = projectReaderSpace({ T, frame, model, frameFor, state, chosen, atRoot, journeyBetween, plane,
+        table: panel, marks, button, moveTo, dispatch, svg: sheets, section: true, onLayout: draw, onReach: parts => relations?.across(parts) });
+      if (focusTargets) {
+        let layouts = focusTargets.get('scene-layout');
+        if (!layouts) focusTargets.set('scene-layout', layouts = []);
+        layouts.push(resize);
+      }
+      relations = relateReaderLayers({ T, frame, table: panel, plane, marks, chosen, atRoot, light, section: true });
+    }
+    if (workspace && hasRole('host') && hasRole('os')) plane.dataset.layered = 'true';
     let empty;
     if (checks && !joined) {
       if (layered) plane.appendChild(el('div', { class: 'egd-reader-check-result', role: 'status',
@@ -1850,26 +3041,29 @@ export function createOntologyReaderView({ el, svgEl }) {
       const parent = parts.get(frame.byKey.get(p.parentKey));
       if (!parent) continue;
       const path = svgEl('path', { fill: 'none', stroke: 'currentColor', 'stroke-width': '1.6' });
-      const text = svgEl('text', { 'text-anchor': 'middle', fill: 'currentColor', opacity: '0' }, p.relation);
       connector.appendChild(path);
-      connector.appendChild(text);
-      ties.push({ parent, child: node, path, text });
+      ties.push({ parent, child: node, path });
     }
     if (joined) {
       const lines = [];
       if (workspace) {
-        if (pair.every(p => p.proof?.settings)) lines.push(T.bothDeclared);
+        const all = pair.length > 2;
+        if (pair.every(p => p.proof?.settings)) lines.push(all ? T.allDeclared : T.bothDeclared);
         const os = roles.get('os');
-        if (os && pair.every(p => p.parentKey === os.itemKey)) lines.push(T.bothInside(os.label));
+        if (os && pair.every(p => p.parentKey === os.itemKey)) lines.push((all ? T.allInside : T.bothInside)(os.label));
         const list = roles.get('list');
         if (list && list.proof.engine === pair[0].proof.engine && list.parentKey === pair[0].parentKey) {
           const verified = [list, ...list.children].filter(p => p.proof?.verified && p.proof.engine === list.proof.engine);
           if (verified.length) {
             const stages = verified.map(p => p === list ? T.listed : label(p)[0]).join(' · ');
             lines.push(T.onlyHere(list.proof.engine, stages));
-            lines.push(T.unseenHere(pair[1].proof.engine));
-            plane.appendChild(el('div', { class: 'egd-cut-unseen', data: { testid: 'ontology-reader-unseen' },
-              'aria-hidden': 'true' }, tag('piece-name', stages), tag('piece-meta', T.noStages)));
+            for (const p of pair.slice(1)) lines.push(T.unseenHere(p.proof.engine));
+            // Three settings fill the row. The gap goes above those it is about.
+            plane.appendChild(el('div', { class: 'egd-cut-unseen', data: { testid: 'ontology-reader-unseen' }, 'aria-hidden': 'true',
+              ...(crowded ? { style: { left: 'calc(' + seatLeft(1) + ' + 6px)', right: 'auto',
+                width: 'calc(' + (pair.length - 1) + ' * ' + seatWidth + ' - 6px)',
+                top: 'var(--check-top, calc(var(--shelf) - var(--paper-h) - 15% - 3px))', height: 'var(--check-height, 15%)' } } : {}),
+            }, tag('piece-name', stages), tag('piece-meta', T.noStages)));
           }
         }
       } else {
@@ -1909,7 +3103,10 @@ export function createOntologyReaderView({ el, svgEl }) {
         panel.dataset.preview = String(next !== frame);
         if (next === frame) return;
         const nextParts = sectionParts(next);
-        temporary = el('div', { class: 'egd-cut-field egd-cut-preview', 'aria-hidden': 'true',
+        // The slots of this preview hold one part of each role. Several devices
+        // have more, so their time is named until it is opened.
+        temporary = multiHost || nextParts?.multiHost ? el('div', { class: 'egd-reader-temporary', 'aria-hidden': 'true',
+          data: { testid: 'ontology-reader-temporary', slice: next.slice } }, tag('scope', next.status)) : el('div', { class: 'egd-cut-field egd-cut-preview', 'aria-hidden': 'true',
           data: { testid: 'ontology-reader-temporary', slice: next.slice, listed: String(!!nextParts?.has('list')) } },
           ...(nextParts ? [...nextParts.values()].map(p => makePiece(p, next)) : [tag('scope', next.status)]));
         panel.appendChild(temporary);
@@ -1935,6 +3132,7 @@ export function createOntologyReaderView({ el, svgEl }) {
       if (carrying) clearCarry();
       else if (layered && state.folderOpen) dispatch({ folderOpen: !!(state.slipKey || state.receiptWarning) }, 'folder');
       else if (layered) overlayChecks(false, activation);
+      else if (state.scopeKey && !joined && !shifted) descend(chosen.parentKey, pieceKey(chosen));
       else reset();
     });
     const folder = layered && activity ? activityFolder({ T, summary: activity, button, tag, line, dispatch, state,
@@ -1943,7 +3141,7 @@ export function createOntologyReaderView({ el, svgEl }) {
       model, frame, dial, destinations }) : null;
     const comparison = compare(state.traceInline);
     const inline = comparison?.dataset?.testid === 'ontology-reader-trace-result';
-    const spread = line('spread', panel, rail, folder, comparison, inline ? null : pinNotice());
+    const spread = line('spread', panel, rail, found, folder, comparison, inline ? null : pinNotice());
     if (trace) spread.appendChild(trace.carry);
     if (inline) {
       const target = pins[1];
@@ -1973,7 +3171,7 @@ export function createOntologyReaderView({ el, svgEl }) {
       const a = frame.byKey.get(Object.getOwnPropertyDescriptor(row, 'planned')?.value);
       const b = observed.byKey.get(Object.getOwnPropertyDescriptor(row, 'observed')?.value);
       if (!frame.parts.includes(a) || !observed.parts.includes(b) || peers.has(a) || used.has(b) ||
-          !a.conceptId || a.conceptId !== b.conceptId || a.layer !== b.layer ||
+          !a.conceptId || a.conceptId !== b.conceptId || a.layer !== b.layer || b.proof.state !== 'yes' ||
           a.proof.aspect !== b.proof.aspect || a.proof.version !== b.proof.version ||
           Date.parse(b.proof.at) <= frame.at || b.proof.at !== new Date(b.proof.at).toISOString()) return;
       peers.set(a, b);
@@ -2021,7 +3219,10 @@ export function createOntologyReaderView({ el, svgEl }) {
       for (const part of f.parts) {
         const p = part.proof;
         if (part.hidden || !Array.isArray(part.links) || f.byKey.get(part.itemKey) !== part || !f.byKey.get(part.parentKey)?.children?.includes(part) ||
-            !p || p.hidden || p.state !== 'yes' || p.wasPlan !== planned || p.verified !== (!planned) ||
+            !p || p.hidden || p.wasPlan !== planned || p.verified !== (!planned && p.state === 'yes') ||
+            // A plan names what should be there. An observation can also have
+            // found nothing, or have counted only some of what it looked for.
+            !(planned ? ['yes'] : ['yes', 'no', 'unknown']).includes(p.state) ||
             p.stale !== false || p.simulation !== false || typeof p.at !== 'string') return false;
         latest = Math.max(latest, Date.parse(p.at));
       }
@@ -2040,18 +3241,21 @@ export function createOntologyReaderView({ el, svgEl }) {
     if (!report || typeof report !== 'object' || Reflect.ownKeys(report).length !== keys.length ||
         !keys.every(k => Object.getOwnPropertyDescriptor(report, k)?.value !== undefined)) return;
     const { observedAt, matched, total, relationsMatched, relationsTotal } = report;
-    const links = f => f.parts.reduce((n, p) => n + p.links.filter(link =>
-      (link.kind === 'runs_on' || link.kind === 'implemented_by') && f.byKey.has(link.key)).length, 0);
+    // Only a part that was seen there can match, so a link counts towards a
+    // match only when both of its ends were.
+    const seen = observed.parts.filter(p => p.proof.verified);
+    const links = (f, ends) => ends.reduce((n, p) => n + p.links.filter(link =>
+      (link.kind === 'runs_on' || link.kind === 'implemented_by') && ends.includes(f.byKey.get(link.key))).length, 0);
     if (typeof observedAt !== 'string' || Date.parse(observedAt) !== observed.at ||
         new Date(observed.at).toISOString() !== observedAt ||
         ![matched, total, relationsMatched, relationsTotal].every(n => Number.isSafeInteger(n) && n >= 0 && !Object.is(n, -0)) ||
-        total !== frame.parts.length || matched > Math.min(total, observed.parts.length) ||
-        relationsTotal !== links(frame) || relationsTotal > 24 ||
-        relationsMatched > Math.min(relationsTotal, links(observed), matched * matched / 2)) return;
+        total !== frame.parts.length || matched > Math.min(total, seen.length) ||
+        relationsTotal !== links(frame, frame.parts) || relationsTotal > 24 ||
+        relationsMatched > Math.min(relationsTotal, links(observed, seen), matched * matched / 2)) return;
     return { observed, matched, relationsMatched, details: planParts(frame, observed, report) };
   }
 
-  function readerPlanOverlay({ T, model, frame, plan, atRoot, table, state, button, tag, isCurrent, marks, evidence, paired }) {
+  function readerPlanOverlay({ T, model, frame, plan, atRoot, table, state, button, tag, isCurrent, marks, evidence, paired, onTurn }) {
     const pair = paired || readerPlanPair(T, model, frame, state.subjectId);
     if (!pair) return;
     const summary = el('div', { class: 'egd-reader-plan-summary',
@@ -2064,7 +3268,7 @@ export function createOntologyReaderView({ el, svgEl }) {
     const scene = readerScenePlan(observed, observed.root);
     // The lower drawing is a registration of the matched positions on the
     // plan, not a rearrangement of either saved scene. Counts get no marks.
-    const keyed = details && [...marks.keys()].some(part => details.peers.has(part));
+    const keyed = details && [...marks].some(([part, mark]) => !mark.hidden && details.peers.has(part));
     const shell = keyed && details.peers.get(plan.host) === scene.host && scene.host &&
       atRoot && !plan.multipleHosts && !scene.multipleHosts;
     let legend;
@@ -2075,42 +3279,64 @@ export function createOntologyReaderView({ el, svgEl }) {
 
     }
     // An indexed match is the only reason to draw a second contour.
-    const underlay = svgEl('svg', { viewBox: '0 0 800 540', class: 'egd-reader-plan-underlay',
+    const underlay = svgEl('svg', { viewBox: '0 0 800 540', preserveAspectRatio: 'none', class: 'egd-reader-plan-underlay',
       'aria-hidden': 'true', focusable: 'false', 'pointer-events': 'none', inert: '',
       data: { testid: 'ontology-reader-plan-underlay' } });
-    const guide = keyed && svgEl('svg', { viewBox: '0 0 800 540', class: 'egd-reader-plan-guide',
+    const guide = keyed && svgEl('svg', { viewBox: '0 0 800 540', preserveAspectRatio: 'none', class: 'egd-reader-plan-guide',
       'aria-hidden': 'true', focusable: 'false', 'pointer-events': 'none', inert: '' });
     const traces = new Map(), paths = [];
     if (keyed) {
-      for (const [part, { spot }] of marks) {
-        if (!details.peers.has(part)) continue;
-        const { x, y, role } = spot;
-        const path = layerPath(spot);
-        const measured = name => svgEl('g', { class: 'egd-reader-plan-' + name, data: { planRole: role },
-          transform: 'translate(' + x + ' ' + (y + 24) + ')' },
-          ...contactShadow(path, 9),
-          svgEl('path', { d: path, class: 'egd-reader-measure-edge', transform: 'translate(0 9)' }),
-          svgEl('path', { d: path, class: 'egd-reader-measure-face' }));
-        guide.appendChild(measured('imprint'));
-        const g = measured('anchor');
-        traces.set(part, g);
-        underlay.appendChild(g);
+      for (const [part, { spot, hidden }] of marks) {
+        if (hidden || !details.peers.has(part)) continue;
+        const measured = name => svgEl('g', { class: 'egd-reader-plan-' + name, data: { planRole: spot.role } },
+          ...contactShadow('', 9),
+          svgEl('path', { class: 'egd-reader-measure-edge', transform: 'translate(0 9)' }),
+          svgEl('path', { class: 'egd-reader-measure-face' }));
+        const imprint = measured('imprint'), anchor = measured('anchor');
+        guide.appendChild(imprint);
+        underlay.appendChild(anchor);
+        traces.set(part, { imprint, anchor });
       }
       for (const { from, to } of details.links) {
-        if (!marks.has(from) || !marks.has(to)) continue;
-        const a = marks.get(from).spot, b = marks.get(to).spot;
+        if (!traces.has(from) || !traces.has(to)) continue;
+        const path = svgEl('path', { class: 'egd-reader-plan-link', fill: 'none' });
+        path.style.display = 'none';
+        underlay.appendChild(path);
+        paths.push({ from, to, path });
+      }
+    }
+    // A registered plan settles 24 drawing units onto its measured outline.
+    // Reuse the current projection on every layout, including narrow views.
+    const layout = () => {
+      if (table.dataset.planDesk) {
+        // The grip hangs on the device it moves. Publish the lower left
+        // corner of that projected seat as a share of the drawing's width.
+        const { x, y, w, h } = marks.get(plan.host).projected;
+        table.style.setProperty('--plan-seat-x', String((x - w / 2 - 400) / 800));
+        table.style.setProperty('--plan-seat-y', String((y + h / 2 - 270) / 800));
+      }
+      for (const [part, { imprint, anchor }] of traces) {
+        const { hidden } = marks.get(part);
+        for (const group of [imprint, anchor]) group.style.display = hidden ? 'none' : '';
+        if (hidden) continue;
+        const { x, y, outline } = marks.get(part).projected;
+        for (const group of [imprint, anchor]) {
+          group.setAttribute('transform', 'translate(' + x + ' ' + (y + 24) + ')');
+          for (const path of group.children) path.setAttribute('d', outline);
+        }
+      }
+      for (const { from, to, path } of paths) {
+        if (marks.get(from).hidden || marks.get(to).hidden) { path.setAttribute('d', ''); continue; }
+        const a = marks.get(from).projected, b = marks.get(to).projected;
         // Indicate the shared contact, not a line through both labels.
         const left = Math.max(a.x - a.w / 2, b.x - b.w / 2) + 24;
         const right = Math.min(a.x + a.w / 2, b.x + b.w / 2) - 24;
         const touchY = 24 + (a.y + b.y + Math.sign(b.y - a.y) * (a.h - b.h) / 2) / 2;
         const segment = right > left ? 'M' + left + ' ' + touchY + 'H' + right
           : 'M' + ((a.x + b.x) / 2) + ' ' + (touchY - 10) + 'v20';
-        const path = svgEl('path', { class: 'egd-reader-plan-link', fill: 'none', d: segment });
-        path.style.display = 'none';
-        underlay.appendChild(path);
-        paths.push({ from, to, path });
+        path.setAttribute('d', segment);
       }
-    }
+    };
     const count = tag('plan-count', '');
     const time = tag('plan-time', '');
     const note = tag('plan-note', '');
@@ -2143,12 +3369,13 @@ export function createOntologyReaderView({ el, svgEl }) {
       if (node.dataset.seated === 'unknown') delete node.dataset.seated;
       node.setAttribute('aria-pressed', pressed);
       delete node.dataset.planPicked;
-      if (traces.has(picked)) delete traces.get(picked).dataset.planPicked;
+      if (traces.has(picked)) delete traces.get(picked).anchor.dataset.planPicked;
       for (const { path } of paths) {
         path.style.display = 'none';
         delete path.dataset.planPicked;
       }
       detail.remove();
+      delete table.dataset.planDetail;
       for (const [child, hidden] of previous) child.hidden = hidden;
       picked = null;
       live.textContent = announcement;
@@ -2164,18 +3391,20 @@ export function createOntologyReaderView({ el, svgEl }) {
       // Keep the next Escape/Enter in the scene that owns this selection.
       if (node.ownerDocument?.activeElement !== node) node.focus?.({ preventScroll: true });
       const peer = details.peers.get(part);
+      const absent = !peer && part.proof.planStatus === 'verified_absent';
       node.dataset.seated = peer ? 'yes' : 'unknown';
       if (seat) seat.dataset.planSeat = node.dataset.seated;
-      const finding = peer ? '실측 기록과 일치해요' : '실측과 일치하는지 확인되지 않았어요';
+      const finding = peer ? '실측 기록과 일치해요' : absent ? '실측에서 없는 것으로 확인했어요'
+        : '실측과 일치하는지 확인되지 않았어요';
       node.dataset.planPicked = 'true';
       node.setAttribute('aria-pressed', 'true');
       previous = Array.from(ticket.children, child => [child, child.hidden]);
       for (const [child] of previous) child.hidden = true;
       detail = el('div', { class: 'egd-reader-plan-detail',
-        data: { testid: 'ontology-reader-plan-detail', match: peer ? 'yes' : 'unknown' } },
+        data: { testid: 'ontology-reader-plan-detail', match: peer ? 'yes' : absent ? 'absent' : 'unknown' } },
         tag('plan-name', name), tag('plan-finding', finding));
       if (peer) {
-        traces.get(part).dataset.planPicked = 'true';
+        traces.get(part).anchor.dataset.planPicked = 'true';
         const relations = new Set();
         for (const link of details.links) {
           if (part === link.from || part === link.to) relations.add(T.link[link.kind]);
@@ -2187,12 +3416,13 @@ export function createOntologyReaderView({ el, svgEl }) {
         const p = peer.proof;
         const clock = sameMinute && p.clock && /^\d{4}\.\d\d\.\d\d \d\d:\d\d$/.test(p.clock)
           ? p.clock + p.at.slice(16, 23) : p.clock || p.at;
-        const text = [clock + ' 실측', ...relations].join(' · ');
+        const text = [clock + ' 실측', ...relations, ...(readerConflicts(T, peer).length ? ['기록 엇갈림'] : [])].join(' · ');
         detail.appendChild(tag('plan-proof', text));
         if (!controls.has(peer)) controls.set(peer, evidence(observed, peer));
         detail.appendChild(controls.get(peer));
       }
       ticket.appendChild(detail);
+      table.dataset.planDetail = 'true';
       live.textContent = Array.from(detail.children, child => child.textContent).join('. ');
       return true;
     };
@@ -2223,9 +3453,10 @@ export function createOntologyReaderView({ el, svgEl }) {
           delete node.dataset.seated;
           if (seat) delete seat.dataset.planSeat;
         }
-        else node.dataset.planMatch = proven ? 'yes' : 'unknown';
+        else node.dataset.planMatch = proven ? 'yes' : part.proof.planStatus === 'verified_absent' ? 'absent' : 'unknown';
       }
       table.dataset.planOverlay = summary.dataset.state = mode;
+      onTurn?.();
       handle.setAttribute('aria-pressed', String(active));
       caption.textContent = active ? '떼기' : '포개기';
       handle.setAttribute('title', active ? '떼기' : '실측에 포개기');
@@ -2394,7 +3625,7 @@ export function createOntologyReaderView({ el, svgEl }) {
       press.node.focus?.({ preventScroll: true });
       return true;
     };
-    return { guide, underlay, handle, legend, summary, inspect, slide, finishSlide, attach(node) { ticket = node; }, sync() {
+    return { guide, underlay, handle, legend, summary, layout, inspect, slide, finishSlide, attach(node) { ticket = node; }, sync() {
       const next = Boolean(table.dataset.preview || table.dataset.compare || table.dataset.between === 'true');
       if (suspended === next) return;
       suspended = handle.hidden = next;
@@ -2403,8 +3634,8 @@ export function createOntologyReaderView({ el, svgEl }) {
     } };
   }
 
-  function renderReaderTable({ T, frame, chosen, atRoot, column, model, frameFor, peerFor, selectTime, moveTo, state, activity, history, openHistory, isCurrent,
-    dispatch, descend, button, line, tag, evidence, focusTargets, places, visit, timeBar, compact, pinNotice, mountJourney, plan }) {
+  function renderReaderTable({ T, frame, chosen, atRoot, column, model, frameFor, peerFor, journeyBetween, selectTime, moveTo, state, activity, history, openHistory, isCurrent,
+    dispatch, descend, button, line, tag, evidence, focusTargets, places, visit, timeBar, compact, pinNotice, mountJourney, plan, path, found }) {
     const savedOrder = model.timeline || [];
     // A plan can have been written before a later measurement. Keep the
     // model's slice order intact. On a verified pair the dial represents
@@ -2413,11 +3644,11 @@ export function createOntologyReaderView({ el, svgEl }) {
     const pair = proposal && readerPlanPair(T, model, proposal, state.subjectId);
     const timeline = pair?.observed ? [proposal, pair.observed] : savedOrder;
     const canScrub = timeline.length > 1 && timeline.includes(frame);
-    const canLift = !frame.capture && plan.layers.size === 2 && !plan.ink;
+    const canLift = !plan.scope && !frame.capture && plan.layers.size === 2 && !plan.ink;
     const open = state.openCase || plan.hardware.includes(chosen);
     const motion = state.motion || '';
     state.motion = '';
-    const outside = () => dispatch({ partKey: frame.root.itemKey, lifted: false }, 'position');
+    const outside = () => dispatch({ partKey: frame.root.itemKey, scopeKey: null, lifted: false, pov: 'virtual' }, 'position');
     const kind = p => [T.layer[p.layer], p.proof?.category].filter(Boolean).join(' · ');
     const table = el('div', {
       class: 'egd-reader-table',
@@ -2436,7 +3667,8 @@ export function createOntologyReaderView({ el, svgEl }) {
     });
     const flip = () => dispatch({ reverse: !state.reverse, inspection: state.inspection, openCase: open, motion: 'flip' }, 'flip');
     const other = () => places.length === 1 ? visit(places[0]) : dispatch({ choosing: true, openCase: open }, 'postcard:0');
-    const take = p => p === chosen && !atRoot ? outside() : dispatch({
+    const take = p => p === chosen && !atRoot && plan.scope ? dispatch({ partKey: plan.scope.itemKey }, 'part:' + p.itemKey)
+      : p === chosen && !atRoot ? outside() : dispatch({
       partKey: p.itemKey, openCase: plan.hardware.includes(p), motion: p === plan.system ? 'zoom' : 'pick',
     }, 'position');
     const pins = state.pins.map(key => {
@@ -2468,6 +3700,7 @@ export function createOntologyReaderView({ el, svgEl }) {
         const stage = { approval: T.admission, activation: T.active, list: T.listed,
           receipt: T.receiptLabel, citation: T.citationLabel }[role];
         const name = role === 'approval' ? T.sessionSetting(proof.engine, stage) : part.label;
+        const title = titleIn(T, record, part, name);
         const when = [record.cancelled || record.planned ? record.status : T.slices[record.slice],
           proof?.clock || record.time || record.date].filter(Boolean).join(' · ');
         const counted = Number.isInteger(proof?.observedCount) && Number.isInteger(proof?.expectedCount);
@@ -2475,11 +3708,19 @@ export function createOntologyReaderView({ el, svgEl }) {
         const result = marked ? record.status : counted ? T.readCount(proof.observedCount, proof.expectedCount)
           : role === 'approval' ? T.outcome[proof.state] : proof?.result || T.layer[part.layer] || record.status;
         const measured = !marked && proof && !proof.stale && !proof.simulation && !proof.wasPlan;
-        return { name, when, result, role, stage, measured, proof, counted };
+        return { name, title, host: sectionParts(record)?.multiHost && hostOf(record, part), when, result, role, stage, measured, proof, counted };
       };
       const [left, right] = pins.map(read);
       const measured = left.measured && right?.measured;
-      const stages = measured && left.stage && right.stage && left.role !== right.role;
+      // The checks of one device say nothing about the setup of another.
+      const apart = b && a.record === b.record && left.host !== right.host;
+      // At another time, only a continuing device shows that both are its own.
+      const oneDevice = () => {
+        if (a.record === b.record || !(left.host || right.host)) return !apart;
+        const [from, to] = pins.map(({ record, part }) => ({ record, part: hostOf(record, part) }));
+        return !!from.part && !!to.part && pinIdentity(model, from, to, T)?.state === 'continued';
+      };
+      const stages = measured && left.stage && right.stage && left.role !== right.role && oneDevice();
       const together = stages && left.proof.at && left.proof.at === right.proof.at;
       const setup = stages && [left, right].every(p => ['list', 'approval', 'activation'].includes(p.role));
       const countsOnly = setup && ![left, right].some(p => p.role === 'list');
@@ -2514,7 +3755,7 @@ export function createOntologyReaderView({ el, svgEl }) {
         if (left.proof.version && right.proof.version && left.proof.version !== right.proof.version && same) {
           return T.compareValue(left.proof.version, right.proof.version);
         }
-        if (left.name !== right.name) return T.compareValue(left.name, right.name);
+        if (apart || left.name !== right.name) return T.compareValue(left.title, right.title);
         if (left.result !== right.result) return T.compareValue(left.result, right.result);
         if (sameMoment) return T.coincidentObservation;
         return left.role && left.role === right.role && left.result && left.proof.state === right.proof.state
@@ -2558,7 +3799,7 @@ export function createOntologyReaderView({ el, svgEl }) {
       const title = line('board-head', tag('board-label', header));
       board.appendChild(title);
       const samples = pins.map(({ record, part }, i) => {
-        const { name, when, result, role } = i ? right : left;
+        const { title: name, when, result, role } = i ? right : left;
         const clock = tag('pin-when', when);
         const node = button('pin', 'pin:' + i, () => dispatch({
           frameKey: record.key, slice: record.slice, partKey: part.itemKey, openCase: false,
@@ -2646,16 +3887,39 @@ export function createOntologyReaderView({ el, svgEl }) {
       });
       return board;
     };
+    // Selecting the outer evidence card first keeps its comparison handles
+    // available. Its trail or a second press enters the composition. Once
+    // inside, pressing a child with contents always opens its own level.
+    const enterPart = (part, focus) => {
+      if (plan.scope && part === chosen) {
+        descend(part.parentKey, 'part:' + part.itemKey);
+        return true;
+      }
+      if (!part.children.length || part === frame.root) return false;
+      if (!plan.scope && part.proof && part.parentKey === frame.root.itemKey && part !== chosen) return false;
+      descend(part.itemKey, focus);
+      return true;
+    };
     const roles = frame.presentation === 'listing' && !canScrub ? null : sectionParts(frame);
-    if (roles) return renderReaderSection({ T, frame, chosen, atRoot, model, moveTo, state, motion, dispatch, button, activity, history, openHistory,
-      tag, line, evidence, focusTargets, tray, over, pin, holds, pins, roles, timeBar, compare, pinNotice });
+    if (roles) {
+      if (plan.scope) {
+        const visible = new Set(plan.marks.map(m => m.part));
+        for (const [role, part] of roles) if (!visible.has(part)) roles.delete(role);
+      }
+      return renderReaderSection({ T, frame, chosen, atRoot, model, frameFor, journeyBetween, moveTo, state, motion, dispatch, descend, enterPart, button, activity, history, openHistory,
+        tag, line, evidence, focusTargets, tray, over, pin, holds, pins, roles, timeBar, compare, pinNotice, found });
+    }
     const spread = (amount, moving = false) => {
       const fraction = Math.min(1, Math.max(0, amount));
       table.style.setProperty?.('--reader-lift', String(fraction));
       table.dataset.layers = fraction >= .5 ? 'apart' : 'together';
+      // A cancelled pull eases home in place, and its connectors go with it.
+      if (moving) delete table.dataset.returning;
+      else if (table.dataset.lifting === 'true') table.dataset.returning = 'true';
       table.dataset.lifting = String(moving);
+      lift(fraction);
     };
-    const setLifted = (value, key) => dispatch({ lifted: value, partKey: key || chosen.itemKey,
+    const setLifted = value => dispatch({ lifted: value, partKey: chosen.itemKey,
       openCase: open }, 'layers');
     const pull = node => {
       readerDrag(node, () => node.parentNode?.getBoundingClientRect?.().height || 400,
@@ -2711,26 +3975,37 @@ export function createOntologyReaderView({ el, svgEl }) {
       }
       return names.get(art).get(part) || label(part);
     };
+    const space = readerSpace({ frame, model, frameFor, chosen, atRoot, state });
+    const sheets = readerSheetArt(space);
+    // Names that stand on the planes and follow their projection.
+    const planeNames = [];
     const plane = (art, preview, highlight, locating = false) => {
-      const drawing = readerSceneArt(art);
-      const elements = [drawing];
+      const seats = new Map();
+      const drawing = readerSceneArt(art, seats);
+      const elements = preview ? [drawing] : [sheets, drawing];
       // Share the name across adjacent sibling layers. Their ordinals
       // still refer to the full frame, even in the preview.
       const ordinals = new Map();
-      if (locating || !preview) {
+      if (!art.scope && (locating || !preview)) {
         const siblings = art.marks.filter(m => m.role === 'object');
         const first = siblings[0]?.part;
         if (siblings.length > 1 && siblings.every(m => m.part.placeOrdinal &&
             m.part.parentKey === first.parentKey && label(m.part) === label(first))) {
           const top = Math.min(...siblings.map(m => m.y - m.h / 2));
-          elements.push(el('span', { class: 'egd-reader-place-group',
-            style: { left: '50%', top: Math.max(70, top - (preview ? 36 : 42)) / 5.4 + '%' } }, label(first)));
-          if (!preview) table.dataset.grouped = 'true';
+          const node = el('span', { class: 'egd-reader-place-group',
+            style: { left: '50%', top: Math.max(70, top - (preview ? 36 : 42)) / 5.4 + '%' } }, label(first));
+          elements.push(node);
+          if (!preview) {
+            table.dataset.grouped = 'true';
+            planeNames.push({ node, parts: siblings.map(m => m.part) });
+          }
           for (const { part } of siblings) ordinals.set(part, T.ordinal(part.placeOrdinal));
         }
       }
       for (const m of art.marks) {
         const part = m.part, role = m.role;
+        const verdict = readerVerdict(T, part);
+        Object.assign(seats.get(part).dataset, verdict.data);
         if (role === 'chip' && !open && part !== highlight) continue;
         const shortName = occurrenceName(art, m);
         const showsParent = art.marks.some(other => other.part.itemKey === part.parentKey);
@@ -2739,8 +4014,7 @@ export function createOntologyReaderView({ el, svgEl }) {
         if (preview) {
           const picked = part === highlight;
           if (picked) {
-            const seat = role === 'shell' ? drawing.querySelector?.('.egd-reader-plan-base')
-              : drawing.querySelector?.('[data-prop="' + art.marks.indexOf(m) + '"]');
+            const seat = seats.get(part);
             if (seat) seat.dataset.lift = 'true';
           }
           elements.push(el('div', { class: 'egd-reader-mark', style: spot(m),
@@ -2751,28 +4025,25 @@ export function createOntologyReaderView({ el, svgEl }) {
         const description = [...new Set([T.layer[part.layer], part.proof?.category,
           part.proof?.confirmed, part.proof?.declaration && T.declarations].filter(value => value && value !== name))].join(' · ');
         const key = 'part:' + part.itemKey;
-        const isSystem = canLift && part === plan.system;
+        const isSystem = canLift && part === plan.system && !part.children.length;
         const mark = button('part', key, () => {
-          if (comparison?.inspect?.(part)) return;
-          if (isSystem) setLifted(!state.lifted, state.lifted ? frame.root.itemKey : part.itemKey);
-          else take(part);
+          if (comparison?.inspect?.(part) || enterPart(part)) return;
+          take(part);
         }, {
-          class: 'egd-reader-part egd-reader-mark', style: spot(m),
-          data: { testid: 'ontology-reader-part', readerKey: key, role, layer: part.layer,
+          class: 'egd-reader-part egd-reader-mark', style: art.scope ? {} : spot(m),
+          data: { testid: 'ontology-reader-part', readerKey: key, role, layer: part.layer, ...verdict.data,
             ...(ordinals.has(part) ? { ordinal: 'true' } : {}) },
-          title: [name, description].filter(Boolean).join(' · '),
+          title: [name, description, verdict.label].filter(Boolean).join(' · '),
           'aria-pressed': String(part === chosen),
-          'aria-label': [T.openPart(name), description].filter(Boolean).join(' · '),
-        }, badge, tag('sr', description));
-        const prop = role === 'shell' ? drawing.querySelector?.('.egd-reader-plan-base')
-          : drawing.querySelector?.('[data-prop="' + art.marks.indexOf(m) + '"]');
-        const seat = prop;
-        if (seat && ordinals.has(part) && part === chosen) seat.dataset.ordinalPicked = 'true';
+          'aria-label': [T.openPart(name), description, verdict.label].filter(Boolean).join(' · '),
+        }, badge, tag('sr', description), verdict.node);
+        const seat = seats.get(part);
+        if (ordinals.has(part) && part === chosen) seat.dataset.ordinalPicked = 'true';
         marks.set(part, { spot: m, name, node: mark, pressed: String(part === chosen), seat });
         const lift = value => {
-          if (prop) prop.dataset.lift = String(value || part === chosen);
+          seat.dataset.lift = String(value || part === chosen);
         };
-        if (prop && part === chosen) lift(true);
+        if (part === chosen) lift(true);
         mark.addEventListener('pointerenter', () => lift(true));
         mark.addEventListener('pointerleave', () => lift(false));
         mark.addEventListener('focus', () => lift(true));
@@ -2789,7 +4060,7 @@ export function createOntologyReaderView({ el, svgEl }) {
           mark.dataset.lifted = 'true';
           table.dataset.carry = 'true';
           tray.dataset.over = String(Boolean(over(base.startX + x, base.startY + y)));
-          if (prop) prop.style.transform = 'translate(' + (x * sceneScale) + 'px,' + (y * sceneScale - 14) + 'px)';
+          seat.style.transform = 'translate(' + (x * sceneScale) + 'px,' + (y * sceneScale - 14) + 'px)';
           mark.style.translate = x * scale + 'px ' + (y * scale - 16) + 'px';
           mark.style.rotate = Math.max(-5, Math.min(5, x * .08)) + 'deg';
         }, (base, cancelled, e) => {
@@ -2798,7 +4069,7 @@ export function createOntologyReaderView({ el, svgEl }) {
           table.dataset.carry = 'false';
           tray.dataset.over = 'false';
           mark.dataset.lifted = 'false';
-          if (prop) prop.style.transform = '';
+          seat.style.transform = '';
           lift(false);
           mark.style.translate = mark.style.rotate = '';
           if (cancelled) return;
@@ -2816,14 +4087,34 @@ export function createOntologyReaderView({ el, svgEl }) {
       }
       if (art.shape === 'layers') {
         const labels = [];
-        if (art.layers.has('virtual')) labels.push(tag('upper', T.layer.virtual));
-        if (art.layers.has('physical')) labels.push(tag('lower', T.layer.physical));
+        for (const [layer, type] of [['virtual', 'upper'], ['physical', 'lower']]) {
+          if (!art.layers.has(layer)) continue;
+          const node = tag(type, T.layer[layer]);
+          labels.push(node);
+          if (!preview) planeNames.push({ node, layer });
+        }
         elements.push(line('strata', ...labels));
       }
       return el('div', { class: 'egd-reader-plane', data: { shape: art.shape, ink: String(art.ink),
         single: String(art.layers.size === 1), ...(!preview && ordinals.size ? { grouped: 'true' } : {}) } }, ...elements);
     };
     const art = plane(plan, false);
+    for (const mark of marks.values()) mark.hidden = open && mark.spot.role === 'stand';
+    let relations = null;
+    const comparison = readerPlanOverlay({ T, model, frame, plan, atRoot, table, state, button, tag, isCurrent,
+      marks, evidence, paired: proposal === frame && pair, onTurn: () => relations?.rest() });
+    const { light, lift, times, resize } = projectReaderSpace({ T, frame, model, frameFor, state, chosen, atRoot, journeyBetween,
+      plane: art, table, marks, button, moveTo, dispatch, svg: sheets, scope: plan.scope,
+      onLayout: comparison?.layout, onReach: parts => relations?.across(parts), labels: planeNames });
+    if (focusTargets) {
+      let layouts = focusTargets.get('scene-layout');
+      if (!layouts) focusTargets.set('scene-layout', layouts = []);
+      layouts.push(resize);
+    }
+    const layerSheets = Array.from(sheets.children).filter(n => n.dataset?.testid === 'ontology-reader-sheet');
+    relations = relateReaderLayers({ T, frame, plan, table, plane:art, marks, chosen, atRoot, open, light, labels: planeNames.map(({ node }) => node),
+      strata: planeNames.filter(({ layer }) => layer).map(({ layer, node }) => ({ layer, node, sheets: layerSheets.filter(n => n.dataset.layer === layer) })) });
+    for (const [i, col] of model.columns.entries()) if (timeBar.children[i]) times(timeBar.children[i], frameFor(col));
     if (canLift) {
       spread(Number(state.lifted));
       const layers = button('layers', 'layers', () => setLifted(!state.lifted), {
@@ -2848,8 +4139,6 @@ export function createOntologyReaderView({ el, svgEl }) {
         });
       art.appendChild(hatch);
     }
-    const comparison = readerPlanOverlay({ T, model, frame, plan, atRoot, table, state, button, tag, isCurrent,
-      marks, evidence, paired: proposal === frame && pair });
     if (comparison?.guide) table.appendChild(comparison.guide);
     if (comparison?.underlay) table.appendChild(comparison.underlay);
     table.appendChild(art);
@@ -2893,12 +4182,13 @@ export function createOntologyReaderView({ el, svgEl }) {
       : proof ? proof.result : !atRoot && uncertain && plan.hardware.includes(chosen) ? T.sharedLabel
         : change ? T.shift(T.link[change.kind], change.after.label)
           : parent ? T.inside(parent.label, T.layer[chosen.layer]) : frame.scope;
-    const inscription = frame.planned ? stamp : declaration || frame.manifest || inspection
+    const ownClock = proof?.verified && !frame.planned && proof.clock && frame.time && proof.clock !== frame.time;
+    const inscription = frame.planned ? stamp : declaration || frame.manifest || inspection || ownClock
       ? [stamp, proof?.clock || frame.time].filter(Boolean).join(' · ')
       : frame.slice === 'past' && stamp === T.historical ? T.historical
         : [frame.slice === 'present' ? T.now : T.slices[frame.slice], stamp].filter(Boolean).join(' · ');
     const onLayer = plan.shape === 'layers' && marks.has(chosen) && !atRoot;
-    const labelOnLayer = onLayer && !declaration && !inspection && !frame.manifest && !state.reverse;
+    const labelOnLayer = onLayer && !declaration && !inspection && !frame.manifest && !ownClock && !state.reverse;
     const position = el('div', { class: 'egd-reader-position', tabindex: '-1',
       data: { testid: 'ontology-reader-position', readerKey: 'position', ...(labelOnLayer ? { onLayer: 'true' } : {}) } },
       tag(labelOnLayer ? 'sr' : 'stamp',
@@ -2966,7 +4256,9 @@ export function createOntologyReaderView({ el, svgEl }) {
       observer.observe(ticket);
       for (const event of ['transitionend', 'animationend']) table.addEventListener(event, route);
     }
-    if (!atRoot && !frame.capture) table.appendChild(button('home', 'home', outside, {}, '↖ ', T.resetScene));
+    // The side times, the dial and the handles take every edge of the scene.
+    // The way out of it stands in the row above, beside the path it leaves.
+    if (!atRoot && !frame.capture) path.appendChild(button('home', 'home', outside, {}, '↖ ', T.resetScene));
     if (!frame.capture && !mountJourney) table.appendChild(timeBar);
     if (canScrub) {
       let sample = null;
@@ -3099,12 +4391,30 @@ export function createOntologyReaderView({ el, svgEl }) {
     const size = () => {
       for (const control of controls) control.grip.setAttribute('aria-orientation', table.clientWidth <= 620 ? 'vertical' : 'horizontal');
     };
+    // The rows over the table come and go with what is recorded. The scene is as high as what they leave of the card.
+    const room = table.closest ? () => {
+      const main = table.closest('.egd-ontology-human-main'), at = main && table.getBoundingClientRect();
+      if (!at?.width) return;
+      let over = (at.top - main.getBoundingClientRect().top) * table.offsetWidth / at.width;
+      for (let node = table.parentElement; node; node = node === main ? null : node.parentElement) over += node.scrollTop;
+      table.style.setProperty('--rows-over', `${Math.round(over)}px`);
+    } : () => {};
     if (controls.length && win?.ResizeObserver) {
       const orientation = new win.ResizeObserver(() => {
-        if (!table.isConnected) orientation.disconnect();
-        else size();
+        if (!table.isConnected) return orientation.disconnect();
+        size();
+        room();
       });
       orientation.observe(table);
+      if (focusTargets) {
+        let layouts = focusTargets.get('scene-layout');
+        if (!layouts) focusTargets.set('scene-layout', layouts = []);
+        layouts.push(() => {
+          if (!table.isConnected || !table.clientWidth) return;
+          size();
+          room();
+        });
+      }
     } else size();
     const restore = controls.find(c => c.sample.key === state.reveal?.key);
     if (restore) setReveal(restore, state.reveal.amount);
@@ -3136,16 +4446,21 @@ export function createOntologyReaderView({ el, svgEl }) {
         const stamp = visible ? record : frame;
         const when = stamp.cancelled ? T.cancelled : T.slices[stamp.slice];
         stage.appendChild(tag('place-caption', [visible ? T.placePreview : T.placeOrigin, when, stamp.time].filter(Boolean).join(' · ')));
-        stage.appendChild(plane(visible ? dest : plan, true, visible ? part : undefined, true));
+        const origin = plan.scope ? { ...plan, scope: null,
+          marks: plan.marks.filter(m => !marks.get(m.part).hidden)
+            .map(m => ({ ...m, ...marks.get(m.part).projected })) } : plan;
+        stage.appendChild(plane(visible ? dest : origin, true, visible ? part : undefined, true));
       };
       table.appendChild(readerPostcards({ T, places, subjectId: state.subjectId, button, tag, line, visit, dismiss, preview }));
     }
-    const rest = !state.choosing && plan.extra.length ? [line('rest', ...plan.extra.map(p =>
-      button('part', 'part:' + p.itemKey, () => take(p), {
+    const rest = !state.choosing && plan.extra.length ? [line('rest', ...plan.extra.map(p => {
+      const verdict = readerVerdict(T, p);
+      return button('part', 'part:' + p.itemKey, () => take(p), {
         title: T.openPart(p.label),
-        data: { layer: p.layer, testid: 'ontology-reader-part', readerKey: 'part:' + p.itemKey },
-      }, occurrenceName(plan, { part: p }), ' ›')))] : [];
-    return line('spread', table, comparison?.summary, compare(), pinNotice(), ...rest);
+        data: { layer: p.layer, testid: 'ontology-reader-part', readerKey: 'part:' + p.itemKey, ...verdict.data },
+      }, [occurrenceName(plan, { part: p }), verdict.label].filter(Boolean).join(' · '), ' ›');
+    }))] : [];
+    return line('spread', table, comparison?.summary, found, compare(), pinNotice(), ...rest);
   }
 
   // One reader per card. Keep only navigation keys across reloads, never old
@@ -3210,11 +4525,12 @@ export function createOntologyReaderView({ el, svgEl }) {
       traceStack: canUndo && undo.action === 'pair' && !!prior.traceStack,
       traceInline: canUndo && undo.action === 'pair' && !!prior.traceInline,
       // Learning how to compare does not depend on the pins still being there.
-      traceTried: { host: prior.traceTried?.host === true, codex: prior.traceTried?.codex === true },
+      traceTried: Object.fromEntries(['host', ...settingRoles].map(role => [role, prior.traceTried?.[role] === true])),
+      pov: !jump && prior.pov === 'physical' ? 'physical' : 'virtual',
       textMode: !!prior.textMode, openCase: same && !!prior.openCase, reverse: same && !!prior.reverse,
       notes: !jump && !!prior.notes, motion: same ? prior.motion : '',
       choosing: same && !!prior.choosing, returnKey: same ? prior.returnKey : null,
-      inspection: same ? prior.inspection : null,
+      inspection: same ? prior.inspection : null, bunch: same ? prior.bunch : null,
       reveal: same ? prior.reveal : null, scrubbed: !!prior.scrubbed, lifted: !!prior.lifted,
       locations: same && Array.isArray(prior.locations) ? prior.locations.filter(([key, pair]) =>
         frame.byKey.has(key) && Array.isArray(pair) && pair.length === 2 && pair.every(Number.isFinite)) : [],
@@ -3231,6 +4547,12 @@ export function createOntologyReaderView({ el, svgEl }) {
     };
     const chosen = frame?.byKey.get(state.partKey) || frame?.root;
     const atRoot = chosen === frame?.root;
+    // Keep only a key between renders. Refresh can remove or reparent any
+    // occurrence, and a selection elsewhere must not inherit the old scope.
+    const retainedScope = same && !atRoot && frame.byKey.get(prior.scopeKey);
+    const scope = retainedScope && retainedScope !== frame.root && retainedScope.children.length &&
+      (chosen === retainedScope || retainedScope.children.includes(chosen)) ? retainedScope : null;
+    state.scopeKey = scope?.itemKey || null;
     const nodes = [], details = [];
     const rootKey = 'time:' + slice;
     const from = model.byKey.get(state.fromFrame);
@@ -3252,6 +4574,13 @@ export function createOntologyReaderView({ el, svgEl }) {
         v2.reader.checkLayered = false;
         v2.reader.historyKey = payload.historyKey ?? null;
         v2.reader.historyVisit = payload.historyVisit ?? null;
+      }
+      if (Object.hasOwn(payload, 'partKey') && payload.partKey && !Object.hasOwn(payload, 'pov')) {
+        // The payload can name an occurrence in another record. Its own root
+        // is the whole scene there, not a selection on one of its planes.
+        const nextFrame = model.byKey.get(v2.reader.frameKey);
+        const selected = nextFrame?.byKey.get(payload.partKey);
+        if (selected && selected !== nextFrame?.root) v2.reader.pov = selected.layer;
       }
       v2.humanSelectedKey = null;
       v2.jumpMissingKey = null;
@@ -3322,13 +4651,24 @@ export function createOntologyReaderView({ el, svgEl }) {
       if (atRoot) return origin && next === from ? { peer: origin } : {};
       return journeyBetween(frame, chosen, next);
     };
-    const moveTo = (next, focus, nextSlice = next?.slice) => {
+    // Resolve the opened level in the destination's own tree, and only after
+    // an explicit journey supplied the endpoint. Its parent can differ from
+    // ours. An opened container stays open, a part inside stays inside.
+    const levelFor = (next, part, from = chosen) => {
+      if (!scope || !part) return null;
+      const target = from === scope && part.children.length ? part : next.byKey.get(part.parentKey);
+      return target && target !== next.root ? target.itemKey : null;
+    };
+    const moveTo = (next, focus, nextSlice = next?.slice, landing = null) => {
       if (next === frame && nextSlice === slice) return;
-      const partKey = peerFor(next).peer?.itemKey;
+      const part = landing ? landing.part : peerFor(next).peer;
+      const partKey = part?.itemKey;
       dispatch({
         slice: nextSlice, frameKey: next?.key, partKey, scrubbed: true,
+        scopeKey: levelFor(next, part, landing?.anchor),
+        pov: landing?.layer || next?.byKey.get(partKey)?.layer || state.pov,
         locations: [], joined: false, touched: false,
-        ...(!atRoot ? { fromFrame: frame.key, fromKey: chosen.itemKey }
+        ...(landing?.anchor || !atRoot ? { fromFrame: frame.key, fromKey: (landing?.anchor || chosen).itemKey }
           : origin && !partKey ? { fromFrame: from.key, fromKey: origin.itemKey } : {}),
       }, focus);
     };
@@ -3342,19 +4682,27 @@ export function createOntologyReaderView({ el, svgEl }) {
     const journey = detour || (routeToEnd?.peer === chosen && end === frame) ? routeToEnd : null;
     const visitStep = (record, part, returning = false) => dispatch({
       slice: record.slice, frameKey: record.key, partKey: part.itemKey, scrubbed: true,
+      scopeKey: levelFor(record, part),
       locations: [], joined: false, touched: false, fromFrame: from.key, fromKey: origin.itemKey,
       journeyEnd: returning ? null : { frameKey: end.key, partKey: journey.peer.itemKey },
     }, returning ? 'waypoint:' + frame.key : 'journey-back');
     const goBack = () => visitStep(end, journey.peer, true);
     const selectTime = (col) => moveTo(frameFor(col), 'time:' + col.slice, col.slice);
-    const descend = (key, focus = 'position') => dispatch({ partKey: key }, focus);
+    const descend = (key, focus = 'position') => {
+      const part = frame.byKey.get(key);
+      if (!part) return;
+      if (state.textMode) return dispatch({ partKey: key, scopeKey: null }, focus);
+      const inside = part !== frame.root && part.children.length > 0;
+      dispatch({ partKey: key, scopeKey: inside ? key : null, motion: inside ? 'zoom' : '',
+        pov: part === frame.root ? 'virtual' : part.layer, lifted: false, joined: false, checkLayered: false }, focus);
+    };
     const proposal = frame && !frame.hasBasis && frame.slice === 'present'
       ? frames.find((f) => f.planned && !f.cancelled && f.basis === frame.key) : null;
     const compared = proposal || frame;
     const previous = compared && model.byKey.get(compared.basis);
     const evidence = (f, part = null) => {
       const key = part?.itemKey || f.key;
-      const label = part?.label || f.entry.title;
+      const label = part ? titleIn(T, f, part) : f.entry.title;
       const control = humanBtn('egd-reader-evidence', 'ontology-reader-evidence', key,
         { timeSlice: f.slice }, T.evidence);
       control.setAttribute('aria-label', T.selectEvidence(label));
@@ -3379,7 +4727,7 @@ export function createOntologyReaderView({ el, svgEl }) {
         else if (state.expanded) action = () => dispatch({}, state.expanded);
         else if (state.reverse || (state.openCase && !chosen?.parentKey)) action = () => dispatch({}, state.reverse ? 'flip' : 'case');
         else if (detour) action = goBack;
-        else if (trail.length > 1) action = () => descend(frame.capture && !state.textMode ? frame.root.itemKey : chosen.parentKey, 'part:' + chosen.itemKey);
+        else if (trail.length > 1) action = () => descend(frame.capture && !scope && !state.textMode ? frame.root.itemKey : chosen.parentKey, 'part:' + chosen.itemKey);
         else action = () => focusTargets.get(rootKey)?.focus?.();
       } else if (index >= 0 && ['ArrowLeft', 'ArrowRight'].includes(ev.key)) {
         const pos = model.columns.indexOf(column);
@@ -3454,10 +4802,10 @@ export function createOntologyReaderView({ el, svgEl }) {
           () => selectFrame(f, 'version:' + f.key), { 'aria-pressed': String(f === frame) },
           [f.cancelled ? f.status : '', f.time || f.date || T.version(i + 1)].filter(Boolean).join(' · ')))));
     }
-    const wrap = () => el('section', {
+    const wrap = () => watchPointer(el('section', {
       class: 'egd-ontology-reader' + (visual ? ' egd-reader-visual' : ''), 'aria-label': T.name, onkeydown: handleKey,
       data: { testid: 'ontology-reader', slice, planned: String(Boolean(frame?.planned)), cancelled: String(Boolean(frame?.cancelled)) },
-    }, ...nodes);
+    }, ...nodes));
     if (!frame) {
       if (visual) {
         const back = origin && from ? from : fallback;
@@ -3602,19 +4950,27 @@ export function createOntologyReaderView({ el, svgEl }) {
       nodes.push(line('note', T.emptyTree), evidence(frame));
       return wrap();
     }
-    const scenePlan = visual ? readerScenePlan(frame, chosen) : null;
+    const scenePlan = visual ? readerScenePlan(frame, chosen, scope) : null;
     const path = trail.length > 4 ? [trail[0], null, ...trail.slice(-2)] : trail;
+    let pathRow = null;
     if (!atRoot) {
       if (!visual || (!frame.capture && !mountJourney && (sectionParts(frame) || scenePlan.shape !== 'layers'))) topicTitle.textContent = chosen.placeOrdinal ? T.numberAt(chosen.label, chosen.placeOrdinal) : chosen.label;
       const nav = el('nav', { class: 'egd-reader-trail', 'aria-label': T.trail, onkeydown: handleKey },
         button('back', 'back', () => descend(chosen.parentKey, 'part:' + chosen.itemKey),
           { title: T.back, 'aria-label': T.back }, '‹'),
-        ...path.slice(0, -1).flatMap((p) => [
+        ...path.slice(0, -1).flatMap((p, i) => [
+          ...(i ? [tag('separator', '›')] : []),
           p ? button('crumb', 'crumb:' + p.itemKey, () => descend(p.itemKey), {},
             p.placeOrdinal ? T.numberAt(p.label, p.placeOrdinal) : p.label) : tag('note', '…'),
-          tag('separator', '›'),
         ]));
-      if (visual) details.push(nav);
+      if (visual) {
+        // Evidence pieces can be inspected or pinned without leaving the
+        // overview. Make entering their composition an explicit action.
+        if (!scope && chosen.children.length) nav.appendChild(button('drill', 'drill',
+          () => descend(chosen.itemKey), { 'aria-label': titleIn(T, frame, chosen) + ' 하위 구성 펼치기' }, '하위 구성', ' ›'));
+        nodes.push(nav);
+        pathRow = nav;
+      }
       else if (typeof topicHead.prepend === 'function') topicHead.prepend(nav);
       else topicHead.appendChild(nav);
     }
@@ -3688,6 +5044,11 @@ export function createOntologyReaderView({ el, svgEl }) {
       if (proof.statements.length) details.push(line('proof', tag('caption', T.documents),
         ...proof.statements.map((text) => tag('source-text', text))));
     }
+    // Stands under the scene, not inside its folded notes.
+    const [rows] = findings(T, [chosen]);
+    const found = rows.length ? el('div', { class: 'egd-reader-findings',
+      data: { testid: 'ontology-reader-findings' } }, ...rows) : null;
+    if (found && !visual) details.push(found);
     const places = (model.locations.get(chosen.conceptId) || []).filter((p) => p.key !== chosen.itemKey);
     const visit = (p, returning = false) => {
       const next = { subjectId: p.subjectId, frameKey: p.frameKey, slice: p.slice, partKey: p.key,
@@ -3748,8 +5109,8 @@ export function createOntologyReaderView({ el, svgEl }) {
           ...(inline ? [] : [paired ? T.tracePair : added ? T.pinAdded : T.pinRemoved, ' · ']),
           button('pin-undo', 'pin-undo', restore, {}, T.undoPin));
       };
-      const spread = renderReaderTable({ T, frame, chosen, atRoot, column, model, frameFor, peerFor, selectTime, moveTo, activity, history, openHistory,
-        state, dispatch, descend, button, line, tag, evidence, focusTargets, places, visit, timeBar, compact, pinNotice, mountJourney, plan: scenePlan,
+      const spread = renderReaderTable({ T, frame, chosen, atRoot, column, model, frameFor, peerFor, journeyBetween, selectTime, moveTo, activity, history, openHistory,
+        state, dispatch, descend, button, line, tag, evidence, focusTargets, places, visit, timeBar, compact, pinNotice, mountJourney, plan: scenePlan, path: pathRow, found,
         isCurrent: () => v2.reader === state && isCurrent() });
       nodes.push(spread);
       // Only the same host read can provide the small companion envelope.
@@ -3771,11 +5132,82 @@ export function createOntologyReaderView({ el, svgEl }) {
     } else nodes.push(line('layout', composition, ...(details.length ? [line('details', ...details)] : [])));
     return wrap();
   }
-  return renderSubjectReader;
+
+  // Every host settles a drawn reader in the same steps, once it stands in the
+  // document: a finding beside its drop target, the focus back at the height it
+  // had, and the group around it in view. A saved page carries only the two
+  // functions it is built from, so the steps travel with the view. The result
+  // stops the watch on a placed finding.
+  function settle({ host, focusTargets, focus: key, y: priorY, standalone = false, pinned = false, reveal }) {
+    let release = null;
+    // Settle width-dependent scene projections and handle seats synchronously on mount
+    // instead of waiting for an asynchronous ResizeObserver tick after paint.
+    for (const run of focusTargets.get('scene-layout') || []) run();
+    const placement = focusTargets.get('trace-placement');
+    if (placement) {
+      const { spread, anchor, result, place } = placement;
+      // Keep the finding beside the actual drop target, including after a
+      // resize or a canvas zoom. Do not shift the scene to reveal the board.
+      place();
+      const Watch = host.ownerDocument?.defaultView?.ResizeObserver;
+      if (Watch) {
+        const watcher = new Watch(() => result.isConnected ? place() : watcher.disconnect());
+        for (const node of [spread, result, anchor]) watcher.observe(node);
+        release = () => watcher.disconnect();
+      }
+    }
+    if (!key) return release;
+    const focus = focusTargets.get(key) || focusTargets.get('position');
+    focus?.focus?.({ preventScroll: true });
+    // A history return or Undo can replace the whole layout. Restore the
+    // source in the reader's own scroll area before checking visibility.
+    const anchored = Number.isFinite(priorY) && !!focus?.getBoundingClientRect;
+    if (anchored) {
+      // Only the exported document owns its page scroll. Inside a card the
+      // shell owns every scroll area around the host, so the search ends there.
+      let scroller = standalone && focus.ownerDocument?.scrollingElement, scale = 1;
+      for (let node = focus.parentElement; node && node !== focus.ownerDocument?.body; node = node !== host && node.parentElement) {
+        if (node.scrollHeight <= node.clientHeight ||
+            !/^(auto|scroll)$/.test(node.ownerDocument?.defaultView?.getComputedStyle?.(node).overflowY)) continue;
+        scroller = node;
+        // A zoomed canvas scales what is seen, never the scroll distance.
+        if (node.offsetHeight > 0) scale = node.getBoundingClientRect().height / node.offsetHeight || 1;
+        break;
+      }
+      if (scroller) scroller.scrollTop += (focus.getBoundingClientRect().top - priorY) / scale;
+    }
+    // A return from another topic replaces the whole scroller. Expose the
+    // comparison and its controls together if focus would be off screen.
+    const show = (node, block = 'nearest') => node?.scrollIntoView?.({ block, inline: 'nearest', behavior: 'instant' });
+    const around = name => focus?.closest?.('.egd-reader-' + name);
+    if (key === 'stack' || key.startsWith('pin:')) {
+      // A direct drop can create the board below the entire time rail.
+      // Show the result before focusing a control on a short screen.
+      show(around('board'), 'center');
+      show(focus);
+    } else if (key === 'trace-open') {
+      // A keyboard drop can reach a time point outside the viewport.
+      // Leave an already visible result anchored at the drop location.
+      show(around('trace-result') || focus);
+    } else if (key.startsWith('part:') && !pinned) show(focus);
+    else if (key.startsWith('route:') || key.startsWith('route-tag:')) {
+      show(around('routes') || focus);
+      show(focus);
+    } else if (key === 'bundle-handle' || key === 'bundle-join' || key.startsWith('leaf:')) show(around('bundle') || focus);
+    else if (key === 'dial' || key.startsWith('history-')) show(around('history') || focus);
+    // A host that rebuilds its own scroller may still have to follow the rest.
+    else if (focus && !anchored && reveal) reveal(focus);
+    // Leaving a part puts the focus on the scene's own place, which can stand
+    // below a short screen. In view already, it does not move.
+    else if (focus && focus === focusTargets.get('position')) show(focus);
+    return release;
+  }
+  return Object.assign(renderSubjectReader, { settle, findings, titleIn });
 }
 
 // Development records are an independent view. Fetch and authorization are
 // owned by the card; no private graph or write callback reaches this panel.
+// The card calls the result when it takes the panel away.
 export function renderWikiReaderPanel({ host, graph, mapV2, state, el, renderSubjectReader, isCurrent }) {
   const T = mapV2.ONTOLOGY_HUMAN_MAP_TEXT.reader;
   const make = mapV2.buildOntologyWorldLoopModel || mapV2.buildOntologyHumanModel;
@@ -3793,7 +5225,7 @@ export function renderWikiReaderPanel({ host, graph, mapV2, state, el, renderSub
   };
   const topics = list.map(t => ({ id: t.id, label: t.label,
     priority: t.label === T.workspaceHooks ? 3 : t.label === T.workspace ? 2 : t.label === T.sessionTitle ? 1 : 0 }));
-  mountOntologyReaderPanel({ host, topics, resolve, state, el, renderSubjectReader, isCurrent, T,
+  return mountOntologyReaderPanel({ host, topics, resolve, state, el, renderSubjectReader, isCurrent, T,
     activity: graph.readerActivity ?? null, coverage: graph.readerCoverage, decisionRoute: graph.readerDecisionRoute,
     preToolEntry: graph.readerPreToolEntry, needsRecheck: graph.readerNeedsRecheck === true });
 }
@@ -3836,7 +5268,7 @@ export function mountOntologyReaderPanel({ host, topics, resolve, state, el, ren
   }, ...props }, text);
   // Only this mount can return to a comparison. Refresh drops both the
   // temporary origin and its selection, including those on inactive topics.
-  let returnTo = null;
+  let returnTo = null, release = null;
   const go = (id, focus, destination = null, origin = null) => {
     if (!isCurrent() || !ids.has(id)) return;
     const topic = resolve(id);
@@ -3892,12 +5324,14 @@ export function mountOntologyReaderPanel({ host, topics, resolve, state, el, ren
       const rows = item.proof ? [item] : item === owner.root ? owner.parts.filter(p => p.proof) : [];
       proof.textContent = '';
       proof.appendChild(press(T.close, close, { class: 'egd-reader-origin-close', data: { testid: 'ontology-reader-origin-close' } }));
-      proof.appendChild(el('strong', {}, item.label));
+      const title = p => renderSubjectReader.titleIn(T, owner, p);
+      proof.appendChild(el('strong', {}, title(item)));
       if (!rows.length) proof.appendChild(el('p', {}, T.noProofHere));
-      for (const p of rows) {
+      const found = renderSubjectReader.findings(T, rows);
+      for (const [i, p] of rows.entries()) {
         proof.appendChild(el('div', { class: 'egd-reader-origin-proof' },
-          ...(rows.length > 1 ? [el('strong', {}, p.label)] : []), el('div', {}, p.proof.source),
-          el('div', {}, p.proof.result), ...(p.proof.note ? [el('div', {}, p.proof.note)] : [])));
+          ...(rows.length > 1 ? [el('strong', {}, title(p))] : []), el('div', {}, p.proof.source),
+          el('div', {}, p.proof.result), ...(p.proof.note ? [el('div', {}, p.proof.note)] : []), ...found[i]));
       }
       proof.hidden = false;
       proof.onkeydown = onKey;
@@ -3925,6 +5359,7 @@ export function mountOntologyReaderPanel({ host, topics, resolve, state, el, ren
         'aria-pressed': String(t.id === current.id), title: t.label,
         data: { testid: 'ontology-reader-subject' },
       })));
+    release?.();
     host.textContent = '';
     if (order.length > 1 || topicTitle.textContent !== label(current.label)) host.appendChild(nav);
     if (needsRecheck === true) host.appendChild(el('small', { data: { testid: 'ontology-reader-recheck' } },
@@ -3932,65 +5367,10 @@ export function mountOntologyReaderPanel({ host, topics, resolve, state, el, ren
     host.appendChild(topicHead);
     host.appendChild(section);
     host.appendChild(proof);
-    const placement = focusTargets.get('trace-placement');
-    if (placement) {
-      const { spread, anchor, result, place } = placement;
-      // Keep the finding beside the actual drop target, including after a
-      // resize or a canvas zoom. Do not shift the scene to reveal the board.
-      place();
-      const Watch = host.ownerDocument?.defaultView?.ResizeObserver;
-      if (Watch) {
-        const watcher = new Watch(() => result.isConnected ? place() : watcher.disconnect());
-        for (const node of [spread, result, anchor]) watcher.observe(node);
-      }
-    }
-    const key = state.pendingHumanFocus?.focus;
-    const priorY = state.pendingHumanFocus?.y;
+    const { focus, y } = state.pendingHumanFocus || {};
     state.pendingHumanFocus = null;
-    if (key) {
-      const focus = focusTargets.get(key) || focusTargets.get('position');
-      focus?.focus?.({ preventScroll: true });
-      // A history return or Undo can replace the whole layout. Restore the
-      // source in the reader's own scroll area before checking visibility.
-      if (Number.isFinite(priorY) && focus?.getBoundingClientRect) {
-        // Only the exported document owns its page scroll. The shell owns
-        // the outer viewport when the reader lives inside a card.
-        let scroller = standalone && focus.ownerDocument?.scrollingElement;
-        for (let node = focus.parentElement; node && node !== focus.ownerDocument?.body; node = node.parentElement) {
-          if (node.scrollHeight <= node.clientHeight ||
-              !/^(auto|scroll)$/.test(node.ownerDocument?.defaultView?.getComputedStyle?.(node).overflowY)) continue;
-          scroller = node;
-          break;
-        }
-        if (scroller) scroller.scrollTop += focus.getBoundingClientRect().top - priorY;
-      }
-      // A return from another topic replaces the whole scroller. Expose the
-      // comparison and its controls together if focus would be off screen.
-      if (key === 'stack' || key.startsWith('pin:')) {
-        // A direct drop can create the board below the entire time rail.
-        // Show the result before focusing a control on a short screen.
-        const board = focus?.closest?.('.egd-reader-board');
-        board?.scrollIntoView?.({ block: 'center', inline: 'nearest', behavior: 'instant' });
-        focus?.scrollIntoView?.({ block: 'nearest', inline: 'nearest', behavior: 'instant' });
-      } else if (key === 'trace-open') {
-        // A keyboard drop can reach a time point outside the viewport.
-        // Leave an already visible result anchored at the drop location.
-        const result = focus?.closest?.('.egd-reader-trace-result');
-        (result || focus)?.scrollIntoView?.({ block: 'nearest', inline: 'nearest', behavior: 'instant' });
-      } else if (key.startsWith('part:') && !state.reader?.pins?.length) {
-        focus?.scrollIntoView?.({ block: 'nearest', inline: 'nearest', behavior: 'instant' });
-      } else if (key.startsWith('route:') || key.startsWith('route-tag:')) {
-        const tray = focus?.closest?.('.egd-reader-routes');
-        (tray || focus)?.scrollIntoView?.({ block: 'nearest', inline: 'nearest', behavior: 'instant' });
-        focus?.scrollIntoView?.({ block: 'nearest', inline: 'nearest', behavior: 'instant' });
-      } else if (key === 'bundle-handle' || key === 'bundle-join' || key.startsWith('leaf:')) {
-        const folder = focus?.closest?.('.egd-reader-bundle');
-        (folder || focus)?.scrollIntoView?.({ block: 'nearest', inline: 'nearest', behavior: 'instant' });
-      } else if (key === 'dial' || key.startsWith('history-')) {
-        const box = focus?.closest?.('.egd-reader-history');
-        (box || focus)?.scrollIntoView?.({ block: 'nearest', inline: 'nearest', behavior: 'instant' });
-      }
-    }
+    release = renderSubjectReader.settle({ host, focusTargets, focus, y, standalone, pinned: !!state.reader?.pins?.length });
   }
   render();
+  return () => { release?.(); release = null; };
 }

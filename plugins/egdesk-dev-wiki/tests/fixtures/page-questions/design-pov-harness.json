@@ -1,0 +1,14 @@
+[
+  {
+    "query": "스샷 한 장에 창이 보이는데 검수에서 통과라고 적어도 돼?",
+    "page": "rule/visual-audit-readout"
+  },
+  {
+    "query": "Agent가 보고 있는 페이지에 내가 타이핑하면 모든 작업이 멈춰야 해?",
+    "page": "protocol/same-card-user-yield"
+  },
+  {
+    "query": "작업자가 화면을 찍은 그림 한 장만 주고 통과래. 검수에 뭘 더 적어야 해?",
+    "page": "rule/visual-audit-readout"
+  }
+]

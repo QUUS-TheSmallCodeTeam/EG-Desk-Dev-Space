@@ -27,3 +27,20 @@ test('a Chat that cannot be written in is only opened', () => {
 test('a folded Chat is opened before the keys go to it', () => {
   assert.deepEqual(press({ folded: true }), [['fold', false], ['room', 'room'], ['camera'], ['keys', { preventScroll: true }]]);
 });
+
+test('only a finished, closed conversation yields the first view to a question in another room', () => {
+  const start = source.indexOf('  function otherRoomWaiting() {');
+  const end = source.indexOf('\n  }', start);
+  assert.ok(start > 0 && end > start);
+  const choose = new Function('state', 'pictureLookOn', 'writtenChatCard', 'getActiveCodexThread', 'getCodexThreadDraft',
+    'codexThreadDoing', 'talksAtWork', source.slice(start, end + 4) + '\nreturn otherRoomWaiting()');
+  const check = ({ pictures = true, open = false, thread = {}, draft = '', doing = null, id = 'other', waits = 'question' } = {}) =>
+    choose({ codex: {} }, () => pictures, () => open, () => ({ id: 'last', messages: [{}], ...thread }),
+      () => draft, () => doing, () => [{ run: { localThreadId: id }, waits }]);
+  assert.equal(check(), true);
+  assert.equal(check({ waits: 'approval' }), true);
+  for (const keep of [{ pictures: false }, { open: true }, { draft: '쓰는 중' }, { doing: { waits: true } }, { id: 'last' },
+    { thread: { messages: [] } }, { thread: { inputSources: [{}] } }, { thread: { briefingInputs: [{}] } }, { waits: false }]) {
+    assert.equal(check(keep), false, JSON.stringify(keep));
+  }
+});

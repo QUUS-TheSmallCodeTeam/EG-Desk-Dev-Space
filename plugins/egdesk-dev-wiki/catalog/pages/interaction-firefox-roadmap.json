@@ -1,0 +1,78 @@
+{
+  "version": 2,
+  "about": "Portable과 선택적 Firefox fork의 배포 조건",
+  "pages": [
+    {
+      "id": "vision/firefox-portable-alpha",
+      "kind": "vision",
+      "area": "runtime",
+      "rankTier": 4,
+      "docStatus": "Locked",
+      "title": "별도 Firefox 없이 실행하는 Portable Alpha의 배포 기준",
+      "readWhen": "Firefox 바이너리와 Desk를 한 패키지로 묶거나 Portable Alpha의 첫 실행과 장시간 동작을 확인할 때",
+      "aliases": [
+        "Path 2 Portable",
+        "EGDesk 단일 설치",
+        "portable alpha gate",
+        "Firefox 재패키징"
+      ],
+      "summary": "Portable Alpha는 별도 Firefox 설치 없이 실행되는 패키지와 기존 Desk 동작을 확인한다.",
+      "body": [
+        "• Firefox 바이너리, 기존 chrome overlay, 필요한 runtime과 helper를 하나의 EGDesk 패키지로 묶는다. 출시는 사용자 환경의 별도 Firefox 설치 없이 실행되고 Canvas·카드·팝업이 기존 동작과 동등한지 확인한다.",
+        "• 원문의 배포 목표에는 helper PTY·전역 단축키·트레이, 세 OS CI, 패치 updater, 브랜드 검토가 있다. 검수 기준은 카드 5개에서 2GB 미만, cold start 5초 미만, 8시간 연속 동작이다. 문서의 수치는 로드맵 목표치다.",
+        "• 당시 Path 1.5의 안정화 기준은 역사 단계다. 2026-12-26 기준 실제 구현과 인수 확인은 Firefox Shell 정본과 실행 증거에서 찾는다."
+      ],
+      "sources": [
+        {
+          "path": "ideas/confirmed/FIREFOX_SHELL_ROADMAP.md",
+          "headings": [
+            "Path 2 - Portable 재패키징 (Alpha 배포)",
+            "Gating 체크리스트"
+          ],
+          "sha256": "7258f490f58c4a3c2967e9d58d22d2dcf72331192d38de37faac2e49f7505bb6"
+        }
+      ],
+      "links": [
+        "decision/firefox-live-browser-shell",
+        "rule/desk-runtime-acceptance",
+        "decision/firefox-fork-trigger"
+      ]
+    },
+    {
+      "id": "decision/firefox-fork-trigger",
+      "kind": "decision",
+      "area": "runtime",
+      "rankTier": 4,
+      "docStatus": "Locked",
+      "title": "Portable Alpha 이후 WASM과 Firefox 포크를 검토하는 조건",
+      "readWhen": "Alpha에서 관측한 지연을 WASM으로 줄이거나 overlay로 막힌 UX 때문에 Gecko 포크를 검토할 때",
+      "aliases": [
+        "Path 3 Firefox fork",
+        "Gecko patch trigger",
+        "Path 2 WASM",
+        "Surfer 빌드"
+      ],
+      "summary": "Alpha 피드백과 실제 병목이 있으면 WASM을 검토하고, 구조 변경이나 독립 브랜드 요구가 있을 때 포크를 검토한다.",
+      "body": [
+        "• Path 2+WASM은 Alpha 사용 피드백 2주 이상과 실질 지연 병목이 확인될 때 검토한다. 각 모듈은 목표 UX의 지연 개선을 비교 측정하고 CI 빌드에 연결한다. 모듈 후보 목록 순서가 독립 채택을 강제하지 않는다.",
+        "• Path 3 검토 조건은 runtime injection으로 못 하는 구조적 UX 요구 3개 이상, 완전 독립 브랜드 필요, 또는 Gecko patch가 필요한 기능 요청이다. 현재 제공 중인 Firefox용 UI와 별도 배포 목표의 증거를 분리한다.",
+        "• 포크를 택하면 업데이트·보안 rebase와 서명·운영 비용을 검증해야 한다. 2026-12-26 로드맵은 착수 여부와 실제 배포의 완료를 선언하지 않는다."
+      ],
+      "sources": [
+        {
+          "path": "ideas/confirmed/FIREFOX_SHELL_ROADMAP.md",
+          "headings": [
+            "Path 2 + WASM - 연산 레이어 추가 (점진)",
+            "Gate → Path 3 진입 조건 (optional)",
+            "Path 3 - Firefox Fork (Beta/GA, 선택적)"
+          ],
+          "sha256": "9d64decd55608e2d8531a77bd8c0ac63e2ebbab76f3f373f67909d6282a939df"
+        }
+      ],
+      "links": [
+        "decision/firefox-live-browser-shell",
+        "vision/firefox-portable-alpha"
+      ]
+    }
+  ]
+}

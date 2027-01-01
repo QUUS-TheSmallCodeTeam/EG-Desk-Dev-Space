@@ -14,10 +14,12 @@ import { lintOntologyGraph, lintOntologyStore } from './egdesk-ontology-lint.mjs
 import { projectResourceNodesIntoOntologyGraph } from './resource-utilization.mjs'
 import { appDataDirectory } from './egdesk-context-store.mjs'
 import { hasSymlinkAncestorSync, isOwnedAndPrivate } from './egdesk-private-files.mjs'
-import { stripProhibitedFromGraph } from './egdesk-ontology-agent-scope.mjs'
+import { graphForAgent, isProhibitedRecord, stripProhibitedFromGraph } from './egdesk-ontology-agent-scope.mjs'
+import { redactLocalPathsInSnippet, redactSensitiveText } from '../overlay/resources/EGDeskTextSanitizer.sys.mjs'
 import { inspectHookDeclaration, projectReaderEvidence, projectWikiReaderGraph, validateCapability } from './egdesk-ontology-capabilities.mjs'
 import { BRIDGE_ENTRY, bridgeFolderId, computeBridgeBuildHash } from './egdesk-bridge-build.mjs'
 import { isPatchedSqliteVersion } from './egdesk-sqlite-runtime.mjs'
+import { enrichCodeLinks, isCodeMapAvailable, reconcileCodeLinksForFiles, resolveCodeLinkFile, resolveCodeLinkLocation } from './egdesk-ontology-codemap-sync.mjs'
 import { validateFirefoxProfile } from '../scripts/validate-firefox-profile.mjs' // EGDESK_PERF_FAST_BRIDGE_BOOT (default off)
 
 const HERE = path.dirname(fileURLToPath(import.meta.url))
@@ -361,8 +363,37 @@ const windowLogOn = flag => { try { return (typeof flag === 'function' ? flag() 
 // Per-question evidence belongs exclusively to the owner's local snapshot.
 // Keep both HTTP sources independent of the command's private projection.
 const privateReaderFields = ['readerPromptTrace', 'readerConversation', 'readerConversationTrace']
-const storedReaderFields = [...privateReaderFields, 'wikiReaderAvailable', 'readerActivity',
+const storedReaderFields = [...privateReaderFields, 'productAccess', 'wikiReaderAvailable', 'readerActivity',
   'readerCoverage', 'readerDecisionRoute', 'readerPreToolEntry', 'readerNeedsRecheck']
+
+// Product navigation is narrower than the owner's map. Only IDs cross this
+// boundary, never a second copy of a title, a fact, an excerpt or a path.
+export function productMapAccess(graph, checked) {
+  if (!checked?.nodes || !checked?.edges || !graph || graph.wikiWorkspaces != null || graph.readerOnly) return null
+  const publicRow = row => row && !row.private && !row.hidden && !row.secret && !row.redacted &&
+    !isProhibitedRecord(row) && row.scope == null && row.ownerAgentId == null && row.agentProfileId == null &&
+    row.wikiWorkspace == null && row.workspace == null && row.workspaceId == null && row.provenance == null
+  const safeText = text => typeof text === 'string' && redactSensitiveText(text) === text && redactLocalPathsInSnippet(text) === text
+  const view = graphForAgent(graph, null)
+  const excluded = new Set(['fact', 'agent_note', 'place', 'composite_snapshot', 'source_statement'])
+  const known = new Set()
+  const candidates = (view.nodes || []).filter(n => publicRow(n) && checked.nodes.has(n.id) &&
+    typeof n.path === 'string' && n.path.startsWith('ontology/') && !excluded.has(n.type) && !n.snapshotId && !n.capability &&
+    !/^capability[.-]/.test(n.id) && safeText(n.id) && safeText(n.label))
+  for (const n of candidates) known.add(n.id)
+  // A public-looking item linked to a hidden record is not a public concept.
+  const visible = row => [row.about, row.aboutConceptId, row.partId, row.targetId, row.subjectId,
+    row.conceptId, row.declaredBy].every(id => id == null || known.has(id))
+  for (let n = -1; n !== known.size;) {
+    n = known.size
+    for (const row of candidates) if (!visible(row)) known.delete(row.id)
+  }
+  if (!known.size) return null
+  const edges = (view.edges || []).filter(edge => publicRow(edge) && checked.edges.has(edge.id) &&
+    known.has(edge.source) && known.has(edge.target) && visible(edge) && !edge.snapshotId &&
+    typeof edge.relation === 'string' && /^[a-z][a-z0-9_-]{0,63}$/u.test(edge.relation))
+  return { nodes: [...known], edges: edges.map(e => e.id) }
+}
 
 function withoutReaderFields(view, fields) {
   if (!fields.some(key => Object.hasOwn(view, key))) return view
@@ -370,12 +401,14 @@ function withoutReaderFields(view, fields) {
 }
 
 // A missing or closed development source cannot take down the app graph.
+// Discovery only asks whether there is a view. The reader's own route can
+// also say that a lock, not a closed store, kept it from answering.
 function readWikiView(wikiReader, { discovery = false } = {}) {
   try {
     const view = discovery ? wikiReader({ includeActivity: false }) : wikiReader()
-    return view?.readerOnly === true && view.mapV2 === true && view.schemaVersion === 3
-      ? withoutReaderFields(view, privateReaderFields) : null
-  } catch { return null }
+    return { view: view?.readerOnly === true && view.mapV2 === true && view.schemaVersion === 3
+      ? withoutReaderFields(view, privateReaderFields) : null }
+  } catch (error) { return { view: null, busy: error?.code === 'ONTOLOGY_STORE_BUSY' } }
 }
 
 const VPC_SOURCE_ID_RE = /^vpc:[a-z0-9][a-z0-9_-]{1,47}$/
@@ -498,7 +531,400 @@ async function handleUpkeepRoute(req, url, upkeep, send, windowLog = false) {
   return send(404, { code: 'ONTOLOGY_ROUTE_NOT_FOUND', error: 'Unknown ontology endpoint' })
 }
 
-export async function handleOntologyHttp(req, url, { binding, store, runtime, send, port = 39218, membrain = null, windowLog = null, settingsTalk = null, boardBindTalk = null, runProjectTalk = null, boardMembershipTalk = null, lint = null, logLink = null, mapV2 = null, wikiReader = null, factSplit = null, showTalk = null, boardOpenTalk = null, memoTalk = null, memoryShowTalk = null, memoryFlowTalk = null, talkUndoLayout = null, readResourceNodes = null, resolveVpcSource = null, upkeep = null } = {}) {
+const CODE_LINK_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/
+const CODE_LINK_RESERVED_IDS = new Set(['stale', 'export', 'sync', 'for-file'])
+const CODE_LINK_POST_KEYS = new Set([
+  'id', 'conceptId', 'repoId', 'nodeId', 'anchor', 'filePath', 'symbolName',
+  'fingerprint', 'anchorFingerprint', 'relation', 'note', 'source', 'status',
+  'confirmation', 'basis', 'commitSha', 'commit', 'declaredBy', 'staleReason',
+])
+const CODE_LINK_STALE_KEYS = new Set(['repoId', 'filePath', 'nodeIds', 'fingerprints', 'reason'])
+const CODE_LINK_SYNC_KEYS = new Set(['repoRoot', 'filePaths'])
+const CODE_LINK_CONFIRM_KEYS = new Set(['basis', 'declaredBy', 'commitSha', 'commit', 'note', 'expectedUpdatedAt'])
+const CODE_LINK_SAFE_ERRORS = Object.freeze({
+  INVALID_CODE_LINK: [400, 'Invalid code link request'],
+  INVALID_CODE_LINK_PATH: [400, 'Invalid code link path or node id'],
+  INVALID_CODE_LINK_QUERY: [400, 'Invalid code link query'],
+  CODE_LINK_BASIS_REQUIRED: [400, 'Confirmed code links require a basis'],
+  CODE_LINK_COMMIT_REQUIRED: [400, 'Confirmed code links require a valid commitSha'],
+  SECRET_POLICY_VIOLATION: [400, 'Technical secrets are not allowed in code links'],
+  INVALID_JSON: [400, 'Expected a JSON object'],
+  BODY_TOO_LARGE: [413, 'Request body is too large'],
+  CONTENT_TYPE: [415, 'Expected application/json'],
+  ONTOLOGY_CONCEPT_NOT_FOUND: [404, 'Ontology concept not found'],
+  ONTOLOGY_CODE_LINK_NOT_FOUND: [404, 'Code link not found'],
+  MEMORY_PROHIBITED: [409, 'Prohibited memory cannot be linked'],
+  CODE_LINK_CONFLICT: [409, 'Code link conflict'],
+  ONTOLOGY_NOT_INITIALIZED: [409, 'Ontology is not initialized'],
+  ONTOLOGY_STORE_CLOSED: [409, 'Ontology storage is closed'],
+  CODEMAP_UNAVAILABLE: [503, 'Code-map bridge is unavailable'],
+  CODEMAP_SYNC_FAILED: [503, 'Code-map synchronization failed'],
+})
+
+function sendCodeLinkError(send, error) {
+  const code = typeof error?.code === 'string' ? error.code : null
+  const mapped = code && Object.hasOwn(CODE_LINK_SAFE_ERRORS, code) ? CODE_LINK_SAFE_ERRORS[code] : null
+  if (mapped) {
+    send(mapped[0], { code, error: mapped[1] })
+    return
+  }
+  send(503, { code: 'ONTOLOGY_STORE_UNAVAILABLE', error: 'Ontology storage is unavailable' })
+}
+
+function parseCodeLinksQuery(url, allowedKeys) {
+  const allowed = new Set(allowedKeys)
+  const out = {}
+  const seen = new Set()
+  for (const [key, value] of url.searchParams) {
+    if (!allowed.has(key) || seen.has(key)) {
+      throw Object.assign(new Error('Invalid query'), { code: 'INVALID_CODE_LINK_QUERY', httpStatus: 400 })
+    }
+    seen.add(key)
+    if (key === 'includeStale' || key === 'enrich') {
+      if (value === 'true' || value === '1') out[key] = true
+      else if (value === 'false' || value === '0') out[key] = false
+      else throw Object.assign(new Error(`Invalid ${key}`), { code: 'INVALID_CODE_LINK_QUERY', httpStatus: 400 })
+    } else {
+      if (!value || value !== value.trim() || /[\u0000-\u001f\u007f]/.test(value)) {
+        throw Object.assign(new Error('Invalid query value'), { code: 'INVALID_CODE_LINK_QUERY', httpStatus: 400 })
+      }
+      out[key] = value
+    }
+  }
+  return out
+}
+
+function assertAllowedBodyKeys(body, allowedSet) {
+  if (!body || typeof body !== 'object' || Array.isArray(body)) {
+    throw Object.assign(new Error('Expected JSON object'), { code: 'INVALID_CODE_LINK', httpStatus: 400 })
+  }
+  for (const key of Object.keys(body)) {
+    if (!allowedSet.has(key)) {
+      throw Object.assign(new Error('Unknown code link field'), { code: 'INVALID_CODE_LINK', httpStatus: 400 })
+    }
+  }
+}
+
+function extractCodeLinkId(req, url, suffix = '') {
+  const rawPath = typeof req?.url === 'string' ? req.url.split('?')[0] : url.pathname
+  const prefix = '/ontology/code-links/'
+  if (!rawPath.startsWith(prefix) || !rawPath.endsWith(suffix)) return null
+  const rawSegment = rawPath.slice(prefix.length, rawPath.length - suffix.length)
+  if (!rawSegment || rawSegment.includes('/') || rawSegment.includes('\\') || /%(?:2e|2f|5c)/i.test(rawSegment)) {
+    throw Object.assign(new Error('Invalid code link id'), { code: 'INVALID_CODE_LINK', httpStatus: 400 })
+  }
+  let decoded
+  try { decoded = decodeURIComponent(rawSegment) }
+  catch { throw Object.assign(new Error('Invalid code link id'), { code: 'INVALID_CODE_LINK', httpStatus: 400 }) }
+  if (CODE_LINK_RESERVED_IDS.has(decoded)) return null
+  if (!CODE_LINK_ID_RE.test(decoded) || decoded.includes('..')) {
+    throw Object.assign(new Error('Invalid code link id'), { code: 'INVALID_CODE_LINK', httpStatus: 400 })
+  }
+  return decoded
+}
+
+function resolveCodeMapHandle(codeMapBridge) {
+  try { return typeof codeMapBridge === 'function' ? codeMapBridge() : codeMapBridge }
+  catch { return null }
+}
+
+function resolveCodeMapRoot(codeMapRepoRoot, activeCodeMap) {
+  let root = null
+  try { root = typeof codeMapRepoRoot === 'function' ? codeMapRepoRoot() : codeMapRepoRoot }
+  catch { root = null }
+  if (typeof root === 'string' && root.trim()) return root.trim()
+  try {
+    const fallback = typeof activeCodeMap?.defaultRepoRoot === 'function' ? activeCodeMap.defaultRepoRoot() : null
+    if (typeof fallback === 'string' && fallback.trim()) return fallback.trim()
+  } catch {}
+  return null
+}
+
+async function resolveCodeLinksStore(store, methodName) {
+  let activeStore
+  try { activeStore = typeof store === 'function' ? await store() : store }
+  catch { return null }
+  const methods = Array.isArray(methodName) ? methodName : [methodName]
+  if (!activeStore || methods.some(name => typeof activeStore[name] !== 'function')) return null
+  return activeStore
+}
+
+function validProjectId(value) {
+  return typeof value === 'string' && value.length > 0 && value.length <= 512 &&
+    value === value.trim() && !/[\\/\u0000-\u001f\u007f]/.test(value)
+}
+
+async function connectedCodeProject(resolveProjectWorkspace, boardId) {
+  const project = await resolveProjectWorkspace?.({ boardId })
+  if (project?.source !== 'board' || project.boardId !== boardId || project.status !== 'connected' ||
+      !validProjectId(project.projectId) || !validProjectId(project.rootId)) return null
+  // Snapshot the binding even if the resolver reuses a mutable object.
+  const { projectId, rootId, absolutePath } = project
+  return { boardId, projectId, rootId, absolutePath }
+}
+
+async function sameCodeProject(resolveProjectWorkspace, project) {
+  const latest = await connectedCodeProject(resolveProjectWorkspace, project.boardId)
+  return latest && latest.projectId === project.projectId && latest.rootId === project.rootId &&
+    latest.absolutePath === project.absolutePath
+}
+
+function fileCodeLinks(store, repoId, filePath) {
+  const rows = store.listCodeLinks({ repoId, filePath, includeStale: true })
+    .filter(row => row.repoId === repoId && row.filePath === filePath)
+  // Only a checked, public map label may supplement a link. Never fall back
+  // to a note, a declaration basis, a graph body or a reader excerpt.
+  const titles = new Map()
+  if (rows.length && typeof store.readGraphForMap === 'function') {
+    const { graph, checked } = store.readGraphForMap()
+    const publicGraph = stripProhibitedFromGraph(graph)
+    const visible = new Set(productMapAccess(publicGraph, checked)?.nodes)
+    for (const { id, type, label } of publicGraph.nodes) {
+      if (visible.has(id) && ['product_concept', 'canonical_concept', 'primitive', 'world'].includes(type) &&
+          /^[\p{L}\p{N} ._()-]{1,256}$/u.test(label)) titles.set(id, label)
+    }
+  }
+  // A private or unavailable concept must not leave an ID or a symbol behind.
+  return rows.filter(row => titles.has(row.conceptId)).map(({ id, conceptId, relation, confirmation, status, symbolName }) => {
+    if (![id, conceptId, relation, confirmation, status, symbolName ?? ''].every(value =>
+      typeof value === 'string' && !/[\\/\u0000-\u001f\u007f]/.test(value))) throw new Error('Invalid code link')
+    return { id, conceptId, conceptTitle: titles.get(conceptId), relation, confirmation, status, symbolName: symbolName ?? null }
+  })
+}
+
+async function handleCodeLinksRoute(req, url, { activeBinding, store, resolveProjectWorkspace = null, codeMapBridge = null, codeMapRepoRoot = null, send }) {
+  const profileHeaders = { 'X-EGDesk-Ontology-Profile': activeBinding.profileId }
+  const hasUnexpectedBody = req.headers['transfer-encoding'] != null || (req.headers['content-length'] ?? '0') !== '0'
+  if (req.method === 'GET' && url.pathname === '/ontology/code-links/for-file') {
+    if (hasUnexpectedBody || req.url.split('?')[0] !== url.pathname || req.url.includes('#')) {
+      return send(400, { code: 'CODE_LINK_UNAVAILABLE' })
+    }
+    let query
+    try {
+      decodeURIComponent(url.search) // URLSearchParams silently repairs invalid escapes and UTF-8.
+      query = parseCodeLinksQuery(url, ['boardId', 'projectId', 'rootId', 'relativePath'])
+    } catch { return send(400, { code: 'CODE_LINK_UNAVAILABLE' }) }
+    const { boardId, projectId, rootId, relativePath } = query
+    if (![boardId, projectId, rootId].every(validProjectId)) return send(400, { code: 'CODE_LINK_NO_PROJECT' })
+    if (!relativePath) return send(400, { code: 'CODE_LINK_UNAVAILABLE' })
+    try {
+      const activeStore = await resolveCodeLinksStore(store, 'listCodeLinks')
+      if (!activeStore) return send(503, { code: 'CODE_LINK_UNAVAILABLE' })
+      const project = await connectedCodeProject(resolveProjectWorkspace, boardId)
+      if (!project || project.projectId !== projectId || project.rootId !== rootId) {
+        return send(409, { code: 'CODE_LINK_NO_PROJECT' })
+      }
+      const result = await resolveCodeLinkFile({
+        repoRoot: project.absolutePath, filePath: relativePath, codeMap: resolveCodeMapHandle(codeMapBridge),
+        isProjectCurrent: () => sameCodeProject(resolveProjectWorkspace, project),
+      })
+      if (result.code) return send(result.code === 'CODE_LINK_NO_PROJECT' ? 409 : 503, { code: result.code })
+      const links = fileCodeLinks(activeStore, result.repoId, relativePath)
+      return send(200, { boardId, projectId, rootId, relativePath, links }, profileHeaders)
+    } catch { return send(503, { code: 'CODE_LINK_UNAVAILABLE' }) }
+  }
+  if (req.method === 'GET' && url.pathname.endsWith('/location')) {
+    if (hasUnexpectedBody) return send(400, { code: 'CODE_LINK_UNAVAILABLE' })
+    let id, boardId
+    try {
+      id = extractCodeLinkId(req, url, '/location')
+      boardId = parseCodeLinksQuery(url, ['boardId']).boardId
+    } catch { return send(400, { code: 'CODE_LINK_UNAVAILABLE' }) }
+    if (!id) return send(404, { code: 'CODE_LINK_NOT_FOUND' })
+    if (!validProjectId(boardId)) return send(400, { code: 'CODE_LINK_NO_PROJECT' })
+    try {
+      const activeStore = await resolveCodeLinksStore(store, 'getCodeLink')
+      if (!activeStore) return send(503, { code: 'CODE_LINK_UNAVAILABLE' })
+      const link = activeStore.getCodeLink(id)
+      if (!link || link.id !== id) return send(404, { code: 'CODE_LINK_NOT_FOUND' })
+      const project = await connectedCodeProject(resolveProjectWorkspace, boardId)
+      if (!project) return send(409, { code: 'CODE_LINK_NO_PROJECT' })
+      const result = await resolveCodeLinkLocation({ link, repoRoot: project.absolutePath, codeMap: resolveCodeMapHandle(codeMapBridge) })
+      if (result.code) return send(result.code === 'CODE_LINK_OTHER_REPO' ? 409 : 503, { code: result.code })
+      // A map lookup may outlive a Board rebind or a deleted link. Do not
+      // retarget the click to the replacement project or send an old anchor.
+      if (!await sameCodeProject(resolveProjectWorkspace, project)) {
+        return send(409, { code: 'CODE_LINK_NO_PROJECT' })
+      }
+      const current = activeStore.getCodeLink(id)
+      if (!current) return send(404, { code: 'CODE_LINK_NOT_FOUND' })
+      if (!['id', 'repoId', 'filePath', 'nodeId', 'symbolName', 'fingerprint', 'status'].every(key => current[key] === link[key])) {
+        return send(409, { code: 'CODE_LINK_UNAVAILABLE' })
+      }
+      const { projectId, rootId } = project
+      return send(200, { location: { boardId, projectId, rootId, relativePath: link.filePath, line: result.line } }, profileHeaders)
+    } catch { return send(503, { code: 'CODE_LINK_UNAVAILABLE' }) }
+  }
+  try {
+    if (req.method === 'GET' && url.pathname === '/ontology/code-links') {
+      if (hasUnexpectedBody) throw Object.assign(new Error('Unexpected body'), { code: 'INVALID_CODE_LINK_QUERY', httpStatus: 400 })
+      const query = parseCodeLinksQuery(url, ['conceptId', 'repoId', 'filePath', 'includeStale', 'enrich'])
+      const { enrich = false, ...listQuery } = query
+      const activeStore = await resolveCodeLinksStore(store, 'listCodeLinks')
+      if (!activeStore) { send(503, { code: 'ONTOLOGY_STORE_UNAVAILABLE', error: 'Ontology storage is unavailable' }); return }
+      const activeCodeMap = enrich ? resolveCodeMapHandle(codeMapBridge) : null
+      if (enrich && isCodeMapAvailable(activeCodeMap)) {
+        const repoRoot = resolveCodeMapRoot(codeMapRepoRoot, activeCodeMap)
+        const links = await enrichCodeLinks({
+          store: activeStore,
+          codeMap: activeCodeMap,
+          conceptId: listQuery.conceptId,
+          repoId: listQuery.repoId,
+          filePath: listQuery.filePath,
+          includeStale: listQuery.includeStale ?? false,
+          repoRoot,
+        })
+        send(200, { links, count: links.length }, profileHeaders)
+        return
+      }
+      const links = activeStore.listCodeLinks(listQuery)
+      send(200, { links, count: links.length }, profileHeaders)
+      return
+    }
+    if (req.method === 'GET' && url.pathname === '/ontology/code-links/export') {
+      if (hasUnexpectedBody) throw Object.assign(new Error('Unexpected body'), { code: 'INVALID_CODE_LINK_QUERY', httpStatus: 400 })
+      const query = parseCodeLinksQuery(url, ['repoId', 'conceptId'])
+      const activeStore = await resolveCodeLinksStore(store, 'exportCodeLinksJsonl')
+      if (!activeStore) { send(503, { code: 'ONTOLOGY_STORE_UNAVAILABLE', error: 'Ontology storage is unavailable' }); return }
+      const jsonl = activeStore.exportCodeLinksJsonl(query)
+      send(200, jsonl, { 'Content-Type': 'application/x-ndjson; charset=utf-8', ...profileHeaders })
+      return
+    }
+    if (req.method === 'POST' && url.pathname === '/ontology/code-links' && !url.search) {
+      const body = await readJsonBody(req, { maxBytes: 32 * 1024 })
+      assertAllowedBodyKeys(body, CODE_LINK_POST_KEYS)
+      const activeStore = await resolveCodeLinksStore(store, 'upsertCodeLink')
+      if (!activeStore) { send(503, { code: 'ONTOLOGY_STORE_UNAVAILABLE', error: 'Ontology storage is unavailable' }); return }
+      const result = activeStore.upsertCodeLink(body)
+      send(result?.created ? 201 : 200, result, profileHeaders)
+      return
+    }
+    if (req.method === 'POST' && url.pathname === '/ontology/code-links/stale' && !url.search) {
+      const body = await readJsonBody(req, { maxBytes: 256 * 1024 })
+      assertAllowedBodyKeys(body, CODE_LINK_STALE_KEYS)
+      const activeStore = await resolveCodeLinksStore(store, 'markCodeLinksStale')
+      if (!activeStore) { send(503, { code: 'ONTOLOGY_STORE_UNAVAILABLE', error: 'Ontology storage is unavailable' }); return }
+      const result = activeStore.markCodeLinksStale(body)
+      send(200, result, profileHeaders)
+      return
+    }
+    if (req.method === 'POST' && url.pathname === '/ontology/code-links/sync' && !url.search) {
+      const body = await readJsonBody(req, { maxBytes: 64 * 1024 })
+      assertAllowedBodyKeys(body, CODE_LINK_SYNC_KEYS)
+      if (body.repoRoot !== undefined && body.repoRoot !== null) {
+        if (typeof body.repoRoot !== 'string' || !body.repoRoot.trim() || !path.isAbsolute(body.repoRoot.trim()) || /[\0\r\n]/.test(body.repoRoot) || /^(?:[a-z][a-z0-9+.-]*:\/\/|\\\\)/i.test(body.repoRoot.trim())) {
+          throw Object.assign(new Error('Invalid repoRoot'), { code: 'INVALID_CODE_LINK_PATH', httpStatus: 400 })
+        }
+      }
+      if (body.filePaths !== undefined && body.filePaths !== null) {
+        if (!Array.isArray(body.filePaths) || body.filePaths.length > 64 || body.filePaths.some(p => typeof p !== 'string' || !p.trim() || /[\0\r\n]/.test(p))) {
+          throw Object.assign(new Error('Invalid filePaths'), { code: 'INVALID_CODE_LINK', httpStatus: 400 })
+        }
+      }
+      const activeCodeMap = resolveCodeMapHandle(codeMapBridge)
+      if (!isCodeMapAvailable(activeCodeMap)) {
+        send(503, { code: 'CODEMAP_UNAVAILABLE', error: 'Code-map bridge is unavailable' })
+        return
+      }
+      const activeStore = await resolveCodeLinksStore(store, ['listCodeLinks', 'markCodeLinksStale'])
+      if (!activeStore) { send(503, { code: 'ONTOLOGY_STORE_UNAVAILABLE', error: 'Ontology storage is unavailable' }); return }
+      const effectiveRepoRoot = body.repoRoot ? body.repoRoot.trim() : resolveCodeMapRoot(codeMapRepoRoot, activeCodeMap)
+      const result = await reconcileCodeLinksForFiles({
+        store: activeStore,
+        codeMap: activeCodeMap,
+        repoRoot: effectiveRepoRoot,
+        filePaths: body.filePaths ?? null,
+      })
+      if (!result.ok) {
+        if (result.code === 'CODEMAP_UNAVAILABLE') {
+          send(503, { code: 'CODEMAP_UNAVAILABLE', error: 'Code-map bridge is unavailable' })
+        } else if (result.code === 'CODEMAP_BRIDGE_PATH_DENIED' || result.code === 'INVALID_CODE_LINK_PATH' || result.code === 'CODEMAP_BRIDGE_INVALID_PARAMS') {
+          send(400, { code: 'INVALID_CODE_LINK_PATH', error: 'Invalid code link path or node id' })
+        } else if (result.code === 'CODEMAP_BRIDGE_SECRET_BLOCKED') {
+          send(400, { code: 'SECRET_POLICY_VIOLATION', error: 'Technical secrets are not allowed in code links' })
+        } else {
+          send(503, { code: 'CODEMAP_SYNC_FAILED', error: 'Code-map synchronization failed' })
+        }
+        return
+      }
+      send(200, result, profileHeaders)
+      return
+    }
+    if (req.method === 'POST' && url.pathname.startsWith('/ontology/code-links/') && url.pathname.endsWith('/confirm') && !url.search) {
+      const id = extractCodeLinkId(req, url, '/confirm')
+      if (!id) {
+        send(404, { code: 'ONTOLOGY_ROUTE_NOT_FOUND', error: 'Unknown ontology endpoint' })
+        return
+      }
+      const body = await readJsonBody(req, { maxBytes: 16 * 1024 })
+      assertAllowedBodyKeys(body, CODE_LINK_CONFIRM_KEYS)
+      if (typeof body.basis !== 'string' || !body.basis.trim()) {
+        throw Object.assign(new Error('Confirmed code links require a basis'), { code: 'CODE_LINK_BASIS_REQUIRED', httpStatus: 400 })
+      }
+      const activeStore = await resolveCodeLinksStore(store, ['getCodeLink', 'upsertCodeLink'])
+      if (!activeStore) { send(503, { code: 'ONTOLOGY_STORE_UNAVAILABLE', error: 'Ontology storage is unavailable' }); return }
+      const existing = activeStore.getCodeLink(id)
+      if (!existing) {
+        send(404, { code: 'ONTOLOGY_CODE_LINK_NOT_FOUND', error: 'Code link not found' })
+        return
+      }
+      const nextCommit = body.commitSha !== undefined ? body.commitSha : (body.commit !== undefined ? body.commit : existing.commitSha)
+      // The map is confirming the exact proposal it showed. Do not carry an
+      // earlier decision across a refresh, a different anchor or a stale link.
+      if (body.expectedUpdatedAt !== undefined) {
+        const basis = /^chat:\S+/.exec(existing.basis || '')?.[0] ?? existing.basis
+        if (!body.expectedUpdatedAt || existing.updatedAt !== body.expectedUpdatedAt ||
+            existing.status !== 'active' || existing.confirmation !== 'proposed' ||
+            !existing.commitSha || nextCommit !== existing.commitSha || body.basis !== basis) {
+          send(409, { code: 'CODE_LINK_CHANGED' }, profileHeaders)
+          return
+        }
+      }
+      const result = activeStore.upsertCodeLink({
+        id: existing.id,
+        conceptId: existing.conceptId,
+        repoId: existing.repoId,
+        nodeId: existing.nodeId,
+        filePath: existing.filePath,
+        symbolName: existing.symbolName,
+        fingerprint: existing.fingerprint,
+        relation: existing.relation,
+        note: body.note !== undefined ? body.note : existing.note,
+        source: existing.source,
+        status: existing.status,
+        staleReason: existing.staleReason,
+        confirmation: 'confirmed',
+        basis: body.basis,
+        commitSha: nextCommit,
+        declaredBy: body.declaredBy !== undefined ? body.declaredBy : existing.declaredBy,
+      })
+      send(200, { ...result, confirmed: true }, profileHeaders)
+      return
+    }
+    if (req.method === 'DELETE' && url.pathname.startsWith('/ontology/code-links/') && !url.search) {
+      if (hasUnexpectedBody) throw Object.assign(new Error('Unexpected body'), { code: 'INVALID_CODE_LINK', httpStatus: 400 })
+      const id = extractCodeLinkId(req, url)
+      if (!id) {
+        send(404, { code: 'ONTOLOGY_ROUTE_NOT_FOUND', error: 'Unknown ontology endpoint' })
+        return
+      }
+      const activeStore = await resolveCodeLinksStore(store, 'deleteCodeLink')
+      if (!activeStore) { send(503, { code: 'ONTOLOGY_STORE_UNAVAILABLE', error: 'Ontology storage is unavailable' }); return }
+      const result = activeStore.deleteCodeLink(id)
+      if (!result?.deleted) {
+        send(404, { code: 'ONTOLOGY_CODE_LINK_NOT_FOUND', error: 'Code link not found' })
+        return
+      }
+      send(200, result, profileHeaders)
+      return
+    }
+    send(404, { code: 'ONTOLOGY_ROUTE_NOT_FOUND', error: 'Unknown ontology endpoint' })
+  } catch (error) {
+    sendCodeLinkError(send, error)
+  }
+}
+
+export async function handleOntologyHttp(req, url, { binding, store, runtime, send, port = 39218, membrain = null, windowLog = null, settingsTalk = null, boardBindTalk = null, runProjectTalk = null, boardMembershipTalk = null, lint = null, logLink = null, mapV2 = null, wikiReader = null, factSplit = null, showTalk = null, boardOpenTalk = null, memoTalk = null, memoryShowTalk = null, memoryFlowTalk = null, talkUndoLayout = null, readResourceNodes = null, resolveVpcSource = null, upkeep = null, resolveProjectWorkspace = null, codeMapBridge = null, codeMapRepoRoot = null } = {}) {
   if (url.pathname !== '/ontology' && !url.pathname.startsWith('/ontology/')) return false
   if (typeof send !== 'function') throw new TypeError('send is required')
   if (!guardBridgeRequest(req, port)) {
@@ -512,11 +938,14 @@ export async function handleOntologyHttp(req, url, { binding, store, runtime, se
     send(409, { code: 'ONTOLOGY_PROFILE_MISMATCH', error: 'The bridge belongs to a different Firefox profile' })
   } else if (!tokenMatches(req.headers['x-egdesk-ontology-token'], activeBinding.token)) {
     send(403, { code: 'ONTOLOGY_TOKEN_REQUIRED', error: 'The ontology profile token is invalid' })
+  } else if (url.pathname === '/ontology/code-links' || url.pathname.startsWith('/ontology/code-links/')) {
+    await handleCodeLinksRoute(req, url, { activeBinding, store, resolveProjectWorkspace, codeMapBridge, codeMapRepoRoot, send })
   } else if (req.method === 'GET' && url.pathname === '/ontology/wiki-reader' && req.url === url.pathname &&
       !url.search && req.headers['transfer-encoding'] == null && (req.headers['content-length'] ?? '0') === '0' &&
       typeof wikiReader === 'function' && windowLogOn(mapV2)) {
-    const view = readWikiView(wikiReader)
+    const { view, busy } = readWikiView(wikiReader)
     if (view) send(200, view, { 'X-EGDesk-Ontology-Profile': activeBinding.profileId })
+    else if (busy) send(503, { code: 'ONTOLOGY_STORE_BUSY', error: 'Ontology storage is busy' })
     else send(503, { code: 'ONTOLOGY_STORE_UNAVAILABLE', error: 'Ontology storage is unavailable' })
   } else if (url.pathname === '/ontology/capabilities' && !url.search && ['GET', 'POST'].includes(req.method)) {
     let change
@@ -792,9 +1221,10 @@ export async function handleOntologyHttp(req, url, { binding, store, runtime, se
       if (url.pathname === '/ontology/health') send(200, await ontologyHealth({ binding: activeBinding, store: activeStore, runtime }))
       else if (!activeStore) send(503, { code: 'ONTOLOGY_STORE_UNAVAILABLE', error: 'Ontology storage is unavailable' })
       else {
-        const rawGraph = await activeStore.readGraph()
-        if (!rawGraph) throw new Error('Ontology is not initialized')
         const mapOn = windowLogOn(mapV2)
+        const mapRead = mapOn && typeof activeStore.readGraphForMap === 'function' ? await activeStore.readGraphForMap() : null
+        const rawGraph = mapRead ? mapRead.graph : await activeStore.readGraph()
+        if (!rawGraph) throw new Error('Ontology is not initialized')
         // A hook DB is a separate, checkout-scoped source. Never add owner
         // controls, resources or source lookups to its public read model.
         if (rawGraph.schemaVersion === 1 && Object.hasOwn(rawGraph, 'wikiWorkspaces')) {
@@ -832,7 +1262,9 @@ export async function handleOntologyHttp(req, url, { binding, store, runtime, se
         }
         // Availability belongs to this host. A saved graph cannot enable it.
         responseBody = withoutReaderFields(responseBody, storedReaderFields)
-        if (mapOn && typeof wikiReader === 'function' && readWikiView(wikiReader, { discovery: true })) {
+        const productAccess = productMapAccess(graph, mapRead?.checked)
+        if (productAccess) responseBody = { ...responseBody, productAccess }
+        if (mapOn && typeof wikiReader === 'function' && readWikiView(wikiReader, { discovery: true }).view) {
           responseBody = { ...responseBody, wikiReaderAvailable: true }
         }
         send(200, responseBody, { 'X-EGDesk-Ontology-Profile': activeBinding.profileId })
@@ -842,12 +1274,27 @@ export async function handleOntologyHttp(req, url, { binding, store, runtime, se
   return true
 }
 
-export function createOntologyHttpHandler({ binding, store, runtime, port = 39218, membrain = null, windowLog = null, settingsTalk = null, boardBindTalk = null, runProjectTalk = null, boardMembershipTalk = null, lint = null, logLink = null, mapV2 = null, wikiReader = null, factSplit = null, showTalk = null, boardOpenTalk = null, memoTalk = null, memoryShowTalk = null, memoryFlowTalk = null, talkUndoLayout = null, readResourceNodes = null, resolveVpcSource = null, upkeep = null } = {}) {
-  return (req, res, url) => handleOntologyHttp(req, url, { binding, store, runtime, port, membrain, windowLog, settingsTalk, boardBindTalk, runProjectTalk, boardMembershipTalk, lint, showTalk, boardOpenTalk, memoTalk, memoryShowTalk, memoryFlowTalk, talkUndoLayout, logLink, mapV2, wikiReader, factSplit, readResourceNodes, resolveVpcSource, upkeep, send: (status, data, headers) => {
+export function createOntologyHttpHandler({ binding, store, runtime, port = 39218, membrain = null, windowLog = null, settingsTalk = null, boardBindTalk = null, runProjectTalk = null, boardMembershipTalk = null, lint = null, logLink = null, mapV2 = null, wikiReader = null, factSplit = null, showTalk = null, boardOpenTalk = null, memoTalk = null, memoryShowTalk = null, memoryFlowTalk = null, talkUndoLayout = null, readResourceNodes = null, resolveVpcSource = null, upkeep = null, resolveProjectWorkspace = null, codeMapBridge = null, codeMapRepoRoot = null } = {}) {
+  return (req, res, url) => handleOntologyHttp(req, url, { binding, store, runtime, port, membrain, windowLog, settingsTalk, boardBindTalk, runProjectTalk, boardMembershipTalk, lint, showTalk, boardOpenTalk, memoTalk, memoryShowTalk, memoryFlowTalk, talkUndoLayout, logLink, mapV2, wikiReader, factSplit, readResourceNodes, resolveVpcSource, upkeep, resolveProjectWorkspace, codeMapBridge, codeMapRepoRoot, send: (status, data, headers) => {
     if (!res || res.destroyed === true || res.writableEnded === true || res.headersSent === true) return
+    let rawContentType = null
     if (headers) {
-      for (const [name, value] of Object.entries(headers)) res.setHeader(name, value)
+      for (const [name, value] of Object.entries(headers)) {
+        if (name.toLowerCase() === 'content-type') rawContentType = value
+        else res.setHeader(name, value)
+      }
       res.setHeader('Access-Control-Expose-Headers', 'X-EGDesk-Ontology-Profile')
+    }
+    if (typeof data === 'string' && typeof rawContentType === 'string' && !/^application\/json\b/i.test(rawContentType)) {
+      const outHeaders = {
+        'Content-Type': rawContentType,
+        'Content-Length': Buffer.byteLength(data, 'utf8'),
+        'Cache-Control': 'no-store',
+      }
+      if (res.req && res.req.complete === false) outHeaders.Connection = 'close'
+      res.writeHead(status, outHeaders)
+      res.end(data)
+      return
     }
     sendJson(res, status, data)
   } })

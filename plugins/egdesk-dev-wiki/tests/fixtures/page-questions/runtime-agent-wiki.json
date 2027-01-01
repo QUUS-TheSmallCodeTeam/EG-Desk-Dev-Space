@@ -1,0 +1,18 @@
+[
+  {
+    "query": "공용 문서 열람을 끊었는데 Agent가 지난번에 만든 기억으로 계속 읽을 수 있어?",
+    "page": "protocol/agent-wiki-read-time-access"
+  },
+  {
+    "query": "대화방 삭제 요청 중에 브리지가 끊겼어. 앱을 다시 켜면 삭제 대기열이 이어져?",
+    "page": "protocol/chat-forget-queue-restart"
+  },
+  {
+    "query": "폴더 권한을 회수했는데 거기서 만든 요약이 계속 보이면 맞아?",
+    "page": "protocol/agent-wiki-read-time-access"
+  },
+  {
+    "query": "전에 저장한 공유 폴더 인용은 권한을 뺀 사람에게도 계속 보여 줘?",
+    "page": "protocol/agent-wiki-read-time-access"
+  }
+]

@@ -74,7 +74,7 @@ test('연결을 적지 않은 옛 걸음과 이은 카드가 닫힌 걸음은 �
 });
 
 test('자리 정리, 묶음 만들기, 주제 묶기는 옮기기 전에 연결을 적어 걸음에 넘긴다', () => {
-  const parts = [between("    if (op === 'arrange') {\n      const boardDeny", '        movedItems,\n        tiesBefore,\n'), between('    const groupBtn = makeToolBtn({', '            movedItems,\n            tiesBefore,\n'),
+  const parts = [between("    if (op === 'arrange' || op === 'arrange_ontology') {\n      const boardDeny", '        movedItems,\n        tiesBefore,\n'), between('    const groupBtn = makeToolBtn({', '            movedItems,\n            tiesBefore,\n'),
     between('    const shouldRecordUndo = recordUndo === true && !destination', '          movedItems,\n          tiesBefore,\n')];
   for (const part of parts) assert.ok(/const tiesBefore = [^\n]*memoTiesNow\(\)/.test(part) && part.indexOf('const tiesBefore') < part.lastIndexOf('recordAtomicUndoGroup'));
 });

@@ -393,6 +393,25 @@ test('2. Live failing Korean ontology graph (map.egdesk_dev_space_architecture):
   }
 });
 
+test('A small comparison fits the 290px body of a 320px card only when its cells wrap at word boundaries', () => {
+  const spec = { id: 'two-checks', widgetType: 'compare', variant: 'matrix', title: '조회 내역',
+    columns: ['확인 대상', '상태'], rows: [
+      { label: '카드', cells: ['책상에서 열린 카드', '확인 완료'] },
+      { label: '원본 참조', cells: ['카드의 원본', '연결 확인'] },
+    ] };
+  const widths = widget => computeWidgetRecommendedSize(widget).columnWidths;
+  assert.deepEqual(widths(spec), [96, 96, 96]);
+  assert.equal(auditWidgetInnerSpecGeometry(spec).ok, true);
+  for (const change of [
+    { columns: ['지금 확인해야 하는 대상', '상태'] },
+    { rows: [{ ...spec.rows[0], recommended: true }, spec.rows[1]] },
+    { rows: [{ label: '카드', cells: ['UNBREAKABLE-1234', '확인 완료'] }, spec.rows[1]] },
+    { rows: [{ label: '카드', cells: ['항목하나 항목둘째 항목셋째', '확인 완료'] }, spec.rows[1]] },
+  ]) {
+    assert.ok(widths({ ...spec, ...change }).reduce((a, b) => a + b, 0) > 290);
+  }
+});
+
 test('3. Live 4-column Korean status table (03443a69 실반영 관제판): column widths, recommended size, and shrink protection', () => {
   const spec = buildLiveStatusDashboardTableSpec('matrix');
   const rec = computeWidgetRecommendedSize(spec);

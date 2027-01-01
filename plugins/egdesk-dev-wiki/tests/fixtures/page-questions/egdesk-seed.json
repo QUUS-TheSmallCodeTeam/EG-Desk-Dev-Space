@@ -1,0 +1,66 @@
+[
+  {
+    "query": "활성 카드에 선이 약하고 브라우저가 일할 때 실선과 점선이 같이 나오는 이유가 뭐야?",
+    "page": "protocol/state-table"
+  },
+  {
+    "query": "감사에는 97줄이라는데 내 CSS에서 더 많이 잡혀. 표를 고쳐야 돼?",
+    "page": "rule/has-audit"
+  },
+  {
+    "query": "빈 화면에 뜨는 안내 글을 써야 하는데 무엇을 적고 무엇을 빼야 해?",
+    "page": "rule/reader-first-writing"
+  },
+  {
+    "query": "보고서에 이렇게 쓴 까닭이나 잘 썼다는 말도 넣어?",
+    "page": "rule/reader-first-writing"
+  },
+  {
+    "query": "에이전트를 몇 개까지 같이 돌려도 이 맥이 버틸까?",
+    "page": "protocol/resource-use"
+  },
+  {
+    "query": "구독 사용량이 절반 남았는데 초기화 전에 어떤 일부터 돌리면 좋아?",
+    "page": "protocol/resource-use"
+  },
+  {
+    "query": "T3에 있는 클로드가 내 이지데스크 책상에 도식을 올리게 이어 줘",
+    "page": "protocol/desk-mcp"
+  },
+  {
+    "query": "대화를 화면 옆에 붙여서 책상을 밀어도 그대로 보이게 하는 건 어디 정해져 있어?",
+    "page": "protocol/side-space"
+  },
+  {
+    "query": "오른쪽에 뜨는 대화랑 책상에 놓인 대화 카드는 뭐가 달라?",
+    "page": "vision/side-agent-chat"
+  },
+  {
+    "query": "화면은 AI가 직접 눌러 보면서 시각 시험을 하는 거야?",
+    "page": "protocol/live-qa"
+  },
+  {
+    "query": "이지데스크 앱의 오케스트레이션 계약은 몇 절에 뭐가 있어?",
+    "page": "vision/interaction-contract"
+  },
+  {
+    "query": "온톨로지에는 뭘 적어 두는 거야?",
+    "page": "concept/ontology"
+  },
+  {
+    "query": "이지데스크 서버에 안티그래비티가 제대로 이어졌는지 보려면?",
+    "page": "rule/bridge-engines"
+  },
+  {
+    "query": "맡긴 작업자들이 어디까지 했는지 어디서 봐?",
+    "page": "protocol/resource-use"
+  },
+  {
+    "query": "클로드랑 코덱스 구독이 얼마나 남았어?",
+    "page": "protocol/resource-use"
+  },
+  {
+    "query": "커밋하는데 안내문에 스스로 매긴 평가가 섞였다고 떴어. 뭘 고쳐?",
+    "page": "rule/reader-first-writing"
+  }
+]

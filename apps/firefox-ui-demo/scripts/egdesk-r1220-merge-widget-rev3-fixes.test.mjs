@@ -131,7 +131,7 @@ test('NEW-2D: collapsed widget without saved restore geometry does not record ph
   let bal = 0;
   for (const ch of bodySlice) { if (ch === '{') bal += 1; else if (ch === '}') bal -= 1; }
   const snippet = bodySlice + '\nreturn { ok: true, undoRes };\n' + '}'.repeat(Math.max(0, bal));
-  const auditFnSrc = extractBalancedBlock(surfaceSource, 'const runWidgetPostPlacementSelfAudit = (targetCard, isChromeless) => {');
+  const auditFnSrc = extractBalancedBlock(surfaceSource, 'const runWidgetPostPlacementSelfAudit = (');
   let recorded = null;
   const card = {
     id: 'wgt-no-restore',
@@ -149,8 +149,8 @@ test('NEW-2D: collapsed widget without saved restore geometry does not record ph
     'persistentEntityGeometry', 'validated', 'chromeless', 'isCardFullscreen', 'recommendedSize',
     'liveTopography', 'layoutMod', 'applyPersistentEntityGeometry', 'VisualAudit', 'skipAutoAudit',
     'cleanIntent', 'CardMinimize', 'syncCardMinimizedTile', 'markAgendaDirty', 'state',
-    'refreshDeskMinimap', 'scheduleDeskSessionSave', 'undoGroupId',
-    `${auditFnSrc}\n${snippet}`,
+    'refreshDeskMinimap', 'scheduleDeskSessionSave', 'undoGroupId', 'targetCardId', 'rollbackBoardId',
+    `const hand = null, agent = null, whereLaid = () => ({});\n${auditFnSrc}\n${snippet}`,
   );
   runner(
     { action: 'update-existing', updateCardId: 'wgt-no-restore' },
@@ -176,6 +176,8 @@ test('NEW-2D: collapsed widget without saved restore geometry does not record ph
     () => {},
     () => {},
     'grp-nd',
+    null,
+    'board-1',
   );
   assert.equal(recorded.after.updatedWidgets[0].restoreSize, undefined);
 });

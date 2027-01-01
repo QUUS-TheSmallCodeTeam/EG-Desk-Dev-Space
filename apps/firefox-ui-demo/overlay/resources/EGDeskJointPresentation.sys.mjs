@@ -251,7 +251,7 @@ export function createPresentationController(rawH) {
   function view() {
     if (!active) return null;
     const a = active, all = choices(a), job = a.job;
-    return { cards: a.snapshot.cards, viewport: a.snapshot.viewport, zoom: a.snapshot.camera.zoom, selected: [...a.ids],
+    return { cards: a.snapshot.cards, world: presentationWorldBounds(a.snapshot), viewport: a.snapshot.viewport, zoom: a.snapshot.camera.zoom, selected: [...a.ids],
       focusId: a.focusId, choice: a.choice, options: Object.keys(all).filter(k => all[k]), plan: all[a.choice],
       undo: undo?.key === a.key, decision: a.decisionBlocked ? null : a.snapshot.decision?.mode || null, provider: a.snapshot.decision?.provider || null, model: a.snapshot.decision?.model || null,
       canPrepare: !!descriptor(a), overall:a.snapshot.overall, localMs:a.localMs, photo:a.job?.phase==='review'?a.job.photo:null, phase: job?.phase || '', packet: job?.phase === 'review' ? job.packet : null,
@@ -570,14 +570,23 @@ export function createJointPresentation(h) {
     const title = make('h2', v.overall?'책상 빠른 정리':'내 화면 구성', { id: 'egd-joint-presentation-title', tabindex: '-1', ...control('title') });
     const header = make('header', null);
     header.append(title, button('닫기', 'close', () => api.close({ restoreFocus: true })));
-    const help = make('p', v.overall && key === '@desk'
-      ? '공유 보드에서 열람 권한이 있어 화면에 표시된 자료와 이 컴퓨터에 저장된 개인 메모 중 정리 조건을 충족하는 항목만 대상입니다. 브라우저·대화·터미널 카드는 자동으로 정리하지 않습니다. 점선은 미리보기이며, 적용은 내 화면 위치와 배치에만 반영됩니다.' + (v.decision ? ' 외부 사진 추천은 선택 사항입니다. 사진을 확인하고 별도로 전송을 승인해야 외부로 보냅니다.' : '')
-      : '캔버스의 점선은 미리보기입니다. 적용해도 다른 사람의 화면은 바뀌지 않습니다.');
+    // The window as it is and as it would be. What it shows stays in words for a screen reader; the screen keeps the facts a picture cannot say.
+    let picture = null;
+    try { picture = h.picture?.(v) || null; } catch {}
+    const told = (before, fact, after = '') => {
+      const p = make('p', picture ? null : before + fact + after), said = words => (words ? [make('span', words, { class: 'egd-ask-said' })] : []);
+      if (picture) p.append(...said(before), fact, ...said(after));
+      return p;
+    };
+    const help = told(v.overall && key === '@desk'
+      ? '공유 보드에서 열람 권한이 있어 화면에 표시된 자료와 이 컴퓨터에 저장된 개인 메모 중 정리 조건을 충족하는 항목만 대상입니다. 브라우저·대화·터미널 카드는 자동으로 정리하지 않습니다. 점선은 미리보기이며, '
+      : '캔버스의 점선은 미리보기입니다. ', v.overall && key === '@desk' ? '적용은 내 화면 위치와 배치에만 반영됩니다.' + (v.decision ? ' 외부 사진 추천은 선택 사항입니다. 사진을 확인하고 별도로 전송을 승인해야 외부로 보냅니다.' : '')
+      : '적용해도 다른 사람의 화면은 바뀌지 않습니다.');
     const cards = make('fieldset', null, { ...test('cards') });
     cards.append(legend(`대상 자료 (${markers.length}장 선택)`));
     const rows = make('div', null, { class: 'egd-joint-presentation-cards' });
     v.cards.forEach((c, i) => {
-      const row = make('div', null, { class: 'egd-joint-presentation-card-row' });
+      const row = make('div', null, { class: 'egd-joint-presentation-card-row', 'data-egd-leads': `card:${c.id}` });
       const label = make('label', null);
       const check = make('input', null, { type: 'checkbox', ...control(`card-${i}`) });
       check.checked = picked.has(c.id);
@@ -616,7 +625,8 @@ export function createJointPresentation(h) {
     if (v.undo) {
       const undo = button('마지막 적용 되돌리기', 'undo', () => api.undo()); undo.disabled = !!v.phase; actions.append(undo);
     }
-    const children = [header, help, cards, choices, status, actions];if(v.plan?.adjacent&&v.plan.framing){const fr=v.plan.framing, map=make('div',null,{'aria-label':'옆 책상 영역의 제안',class:'egd-arrange-map'});for(const [i,t] of v.plan.targets.entries()){const m=make('span',String(i+1));Object.assign(m.style,{left:100*(t.rect.x-fr.x)/fr.width+'%',top:100*(t.rect.y-fr.y)/fr.height+'%',width:100*t.rect.width/fr.width+'%',height:100*t.rect.height/fr.height+'%'});map.append(m);}children.splice(2,0,make('p','현재 자리가 좁아 옆의 빈 책상 영역을 제안합니다. 적용하면 선택한 카드와 내 화면 위치만 이동합니다.'),map);}
+    const children = [header, help, cards, choices, status, actions];if(v.plan?.adjacent&&v.plan.framing){const fr=v.plan.framing, map=make('div',null,{'aria-label':'옆 책상 영역의 제안',class:'egd-arrange-map'});for(const [i,t] of v.plan.targets.entries()){const m=make('span',String(i+1));Object.assign(m.style,{left:100*(t.rect.x-fr.x)/fr.width+'%',top:100*(t.rect.y-fr.y)/fr.height+'%',width:100*t.rect.width/fr.width+'%',height:100*t.rect.height/fr.height+'%'});map.append(m);}children.splice(2,0,told('', '현재 자리가 좁아 옆의 빈 책상 영역을 제안합니다.', ' 적용하면 선택한 카드와 내 화면 위치만 이동합니다.'),...(picture?[]:[map]));}
+    if (picture) children.splice(1, 0, picture);
     let reviewTitle;
     if (v.decision) {
       const external = make('section', null, { class: 'egd-joint-presentation-decision', ...test('decision') });

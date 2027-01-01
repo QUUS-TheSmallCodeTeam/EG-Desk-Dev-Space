@@ -1211,15 +1211,26 @@ test(
 
       // 1d) `desk_audit_visual` (`runDecisionAudit: true`) via real MCP Stdio ->
       //     vpcMode excludes opaque card from Layer A & Layer B (`mockGeminiServer`), Layer B hits gemini-decision-2 cleanly!
-      const geminiCountBefore = capturedGeminiRequests.length
-      const auditRo = await mcpRo.callTool('desk_audit_visual', {
+      const auditArgs = {
         goal: '읽기 전용 가상 PC 감사 대상 워크스페이스 비교표 품질 검증',
         evidenceItems: [
           '로컬 브로커 지연시간 실측 12.4ms 정상',
           '감사 영수증 JSONL 파일 100% 기록 통과',
         ],
         runDecisionAudit: true,
-      })
+      }
+      //     A saved key is not consent: until the person sets the decision model to use, Layer A still runs whole and nothing goes out.
+      const auditBeforeConsent = await mcpRo.callTool('desk_audit_visual', auditArgs)
+      assert.equal(auditBeforeConsent.isError, false, auditBeforeConsent.text)
+      assert.equal(auditBeforeConsent.json?.audit?.geometryAudit?.ok, true)
+      assert.equal(auditBeforeConsent.json?.audit?.pass, false)
+      assert.equal(auditBeforeConsent.json?.audit?.decisionError?.code, 'decision_mode_off')
+      assert.equal(capturedGeminiRequests.length, 0, 'nothing may reach gemini-decision-2 before the person chooses to use it')
+      const consent = await bridgeJsonRequest(bridge.baseUrl, 'POST', '/decision/mode', { mode: 'on' })
+      assert.equal(consent.json?.mode, 'on', consent.text)
+
+      const geminiCountBefore = capturedGeminiRequests.length
+      const auditRo = await mcpRo.callTool('desk_audit_visual', auditArgs)
       assert.equal(auditRo.isError, false, `desk_audit_visual via MCP stdio failed: ${auditRo.text}`)
       assert.equal(auditRo.json?.ok, true)
       assert.ok(

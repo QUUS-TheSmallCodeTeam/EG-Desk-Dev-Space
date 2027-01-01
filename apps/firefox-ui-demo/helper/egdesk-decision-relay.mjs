@@ -11,11 +11,15 @@ import { guardBridgeRequest, readJsonBody, sendJson } from './codex-bridge-http.
 import { DECISION_ERROR_CODES, estimateInputTokens } from './egdesk-decision-client.mjs'
 import { createEgressGate, modelDataPermissions } from './egdesk-decision-egress.mjs'
 import { maskSecrets, secretsIn } from './egdesk-secret-mask.mjs'
+import { SPOKEN_SECRET } from './egdesk-spoken-secret.mjs'
+import { answerReviewQuestions } from './egdesk-answer-review-questions.mjs'
+import { ASKED_BEFORE_SOURCES, askedBeforeQuestions } from './egdesk-asked-before-questions.mjs'
 
 export const DECISION_RELAY_FLAG = 'EGDESK_DECISION_RELAY'
 export const decisionRelayEnabled = (env = process.env) => env?.[DECISION_RELAY_FLAG] === 'on'
 export const DECISION_RELAY_PATH = '/v1/decision/select'
-export const DECISION_RELAY_LIMITS = Object.freeze({ bodyBytes: 1024 * 1024, inputTokens: 262_144, timeoutMs: 7000, pages: 2000, bodyPages: 16, pageText: 1600, group: 254, message: 20_000, previous: 2000, earlier: 6, earlierText: 600, replies: 12, replyText: 600, pieces: 40, maxInFlight: 6, maxPerMinute: 60 })
+export const DECISION_RELAY_LIMITS = Object.freeze({ bodyBytes: 1024 * 1024, inputTokens: 262_144, timeoutMs: 7000, pages: 2000, bodyPages: 16, pageText: 1600, group: 254, message: 20_000, previous: 2000, earlier: 6, earlierText: 600, replies: 12, replyText: 600, pieces: 40, maxInFlight: 6, maxPerMinute: 60,
+  keptInFlight: 1, keptPerMinute: 12, waitMs: 1000, answerMs: 1500 })
 
 // The sentences the thresholds were measured with. Changing a word moves the probabilities, so they are kept letter for letter.
 const PICK = 'Which wiki page (listed by key in pages) does the assistant most need to read to answer latestMessage correctly or to do the work it asks for?'
@@ -47,7 +51,10 @@ const FIELDS = Object.freeze({
   catalog: ['pages', 'earlierMessages', 'previousAnswer', 'replyingTo', 'latestMessage'],
   body: ['pages', 'earlierMessages', 'previousAnswer', 'replyingTo', 'latestMessage', 'replies'],
   delegate: ['pages', 'work'],
-  turn: ['turnNo', 'pieces', 'previousAnswer', 'replyingTo', 'latestMessage'],
+  plan: ['pages', 'works'],
+  turn: ['turnNo', 'pieces', 'previousAnswer', 'replyingTo', 'latestMessage', 'topicMessages'],
+  review: ['latestMessage', 'paragraphs', 'rules', 'earlierMessages', 'background', 'at', 'terms', 'previousAnswer'],
+  asked: ['cards', 'said', 'waiting', 'at'],
 })
 const PAGE_ID = /^[A-Za-z0-9][A-Za-z0-9._:/-]{0,119}$/
 const PIECE_KINDS = ['own', 'quote', 'pasted']
@@ -58,7 +65,7 @@ const invalid = () => failure('invalid_request', 400)
 const isObject = value => value !== null && typeof value === 'object' && !Array.isArray(value)
 // scheme://user:password@host. The shared mask files it under [url] together with every link that has a query, so it is looked for on its own.
 const LOGIN_URL = /(?<![A-Za-z0-9+.-])[a-z][a-z0-9+.-]{0,24}:\/\/[^\s/"'<>?#:@]{1,128}:[^\s/"'<>?#@]{0,256}@/i
-const hasSecret = text => LOGIN_URL.test(text) || secretsIn(text).some(kind => kind === '[key]' || kind === '[token]')
+const hasSecret = text => LOGIN_URL.test(text) || SPOKEN_SECRET.test(text.normalize('NFC')) || secretsIn(text).some(kind => kind === '[key]' || kind === '[token]')
 const masked = (text, max) => maskSecrets(text).replace(HOME, '~').slice(0, max).toWellFormed()
 
 function readList(value, max, read) {
@@ -78,6 +85,11 @@ function own(value, max, options) {
 }
 /** Older lines only help the reading: one with a secret in it is left out. */
 const older = (value, max) => { const text = readText(value, max); return hasSecret(text) ? '' : masked(text, max) }
+function readTime(value) {
+  if (value !== undefined && (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}T\d\d:\d\d:\d\d\.\d{3}Z$/.test(value) || !Number.isFinite(Date.parse(value)))) throw invalid()
+  return value
+}
+const only = (item, keys) => { if (!isObject(item) || Object.keys(item).some(key => !keys.includes(key))) throw invalid(); return item }
 
 function readBody(body, limits) {
   if (body.v !== 1 || !Object.hasOwn(FIELDS, body.stage)) throw invalid()
@@ -86,6 +98,32 @@ function readBody(body, limits) {
   const timeoutMs = body.timeoutMs ?? limits.timeoutMs
   if (!Number.isInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > limits.timeoutMs) throw invalid()
   const out = { stage, timeoutMs }
+  if (stage === 'review') {
+    const latestMessage = own(body.latestMessage, 2000, { required: true })
+    // "paragraphs" is the original wire name. Each entry now holds a sentence.
+    const paragraphs = readList(body.paragraphs, 200, text => own(text, 400, { required: true }))
+    const rules = readList(body.rules, 10, text => own(text, 700, { required: true }))
+    if (!paragraphs.length) throw invalid()
+    const earlierMessages = readList(body.earlierMessages ?? [], 6, text => older(text, 1200)).filter(Boolean)
+    const terms = readList(body.terms ?? [], 18, text => own(text, 60, { required: true }))
+    if (body.background !== undefined && (!isObject(body.background) ||
+        Object.keys(body.background).some(key => !['tasks', 'crons', 'delegated'].includes(key)) ||
+        Object.values(body.background).some(n => !Number.isSafeInteger(n) || n < 0 || n > 1000))) throw invalid()
+    const background = { tasks: 0, crons: 0, delegated: 0, ...body.background }
+    return { ...out, latestMessage, paragraphs, rules, earlierMessages, background, at: readTime(body.at), terms, previousAnswer: older(body.previousAnswer, limits.previous) }
+  }
+  if (stage === 'asked') {
+    // The answer names an entry by its place, so an entry that is not sent keeps its place as an empty text.
+    const card = read => item => ({ question: read(only(item, ['question', 'options']).question, 600), options: readList(item.options ?? [], 8, text => read(text, 200)).filter(Boolean) })
+    const cards = readList(body.cards, 4, card((text, max) => own(text, max, { required: true })))
+    const said = readList(body.said ?? [], 32, item => {
+      if (!ASKED_BEFORE_SOURCES.includes(only(item, ['at', 'from', 'asked', 'text']).from)) throw invalid()
+      return { at: readTime(item.at), from: item.from, asked: older(item.asked, 300), text: older(item.text, 500) }
+    })
+    const waiting = readList(body.waiting ?? [], 6, card(older))
+    if (!cards.length || !(said.some(entry => entry.text) || waiting.some(board => board.question))) throw invalid()
+    return { ...out, cards, said, waiting, at: readTime(body.at) }
+  }
   if (stage !== 'turn') {
     const seen = new Set()
     out.pages = readList(body.pages, stage === 'body' ? limits.bodyPages : limits.pages, page => {
@@ -96,6 +134,11 @@ function readBody(body, limits) {
     if (!out.pages.length) throw invalid()
   }
   if (stage === 'delegate') return { ...out, work: own(body.work, limits.message, { required: true }) }
+  if (stage === 'plan') {
+    const works = readList(body.works, 16, text => own(text, 2000, { required: true }))
+    if (!works.length) throw invalid()
+    return { ...out, works }
+  }
   out.latestMessage = own(body.latestMessage, limits.message, { required: true })
   out.previousAnswer = older(body.previousAnswer, limits.previous)
   out.replyingTo = older(body.replyingTo, limits.previous)
@@ -108,6 +151,7 @@ function readBody(body, limits) {
       return { kind: piece.kind, text: own(piece.text, limits.previous, { required: true }) }
     })
     if (!out.pieces.some(piece => piece.kind === 'own')) throw invalid()
+    out.topicMessages = body.topicMessages === undefined ? [] : readList(body.topicMessages, 20, text => older(text, limits.earlierText))
     return out
   }
   out.earlierMessages = body.earlierMessages === undefined ? [] : readList(body.earlierMessages, limits.earlier, text => older(text, limits.earlierText)).filter(Boolean)
@@ -127,13 +171,18 @@ const filled = value => Object.fromEntries(Object.entries(value).filter(([, item
 
 /** The fixed questions for one stage, and how to read the answers back into plain numbers. */
 function questionsFor(ask, limits) {
+  if (ask.stage === 'review') return answerReviewQuestions(ask)
+  if (ask.stage === 'asked') return askedBeforeQuestions(ask)
   if (ask.stage === 'turn') {
     const { turnNo, pieces, latestMessage, replyingTo } = ask
+    const topicMessages = ask.topicMessages
     const previousAnswer = ask.previousAnswer?.trim() ? ask.previousAnswer : undefined
     const mixed = pieces.some(piece => piece.kind !== 'own')
     const questions = [
       yesNo('fix_turn', `${FIX}\n${JSON.stringify({ earlierMessages: [], ...filled({ previousAnswer, replyingTo }), latestMessage })}`),
       yesNo('miss_1', `말 ${turnNo}가, AI가 이미 알았어야 하거나 했어야 할 것을 놓쳤다고 알려 주는가${mixed ? '\nquote와 pasted는 새 말이 아니므로 판정에서 뺀다.' : ''}`),
+      ...(topicMessages.some(Boolean) ? [choice('topic', 'Choose the earliest prior message on the same subject as fresh. Choose new if fresh starts a different subject. If uncertain, keep the latest prior subject.',
+        { ...Object.fromEntries(topicMessages.flatMap((message, i) => message ? [[`n${i}`, '']] : [])), new: 'Fresh starts a different subject' })] : []),
       ...(previousAnswer ? [
         yesNo('miss_2', MISS_2), yesNo('miss_3', MISS_3),
         choice('react_kind', `${reading(turnNo)}What kind of reaction to the assistant does it show?`, REACTION_KINDS),
@@ -142,10 +191,11 @@ function questionsFor(ask, limits) {
       ] : []),
     ]
     return {
-      questions, input: { ...filled({ previousAnswer, replyingTo }), fresh: { no: turnNo, pieces } },
+      questions, input: { ...filled({ previousAnswer, replyingTo, topicMessages }), fresh: { no: turnNo, pieces } },
       read: probabilities => ({ turn: {
         fix: probabilities.fix_turn.yes, miss1: probabilities.miss_1.yes, miss2: probabilities.miss_2?.yes ?? null, miss3: probabilities.miss_3?.yes ?? null,
         kind: probabilities.react_kind ?? null, strength: probabilities.react_strength ?? null, blame: probabilities.react_blame ?? null,
+        ...(probabilities.topic && { topic: Object.entries(probabilities.topic).reduce((best, next) => next[1] > best[1] ? next : best)[0] }),
       } }),
     }
   }
@@ -163,8 +213,10 @@ function questionsFor(ask, limits) {
   } else {
     // More pages than one question can hold: even groups, each with its own none, in the same request.
     const groups = Math.ceil(pages.length / limits.group), size = Math.ceil(pages.length / groups)
-    const [sentence, none] = work ? [`Which wiki page (listed by key in pages) does the assistant most need to read to do this work correctly? Work: ${work}`, 'No page is needed: this work can be done without any of these.'] : [PICK, PICK_NONE]
-    questions = Array.from({ length: groups }, (_, i) => choice(`ask_${i}`, sentence, table(i * size, (i + 1) * size, false, none)))
+    questions = (ask.works ?? [work]).flatMap((task, row) => {
+      const [sentence, none] = task ? [`Which wiki page (listed by key in pages) does the assistant most need to read to do this work correctly? Work: ${task}`, 'No page is needed: this work can be done without any of these.'] : [PICK, PICK_NONE]
+      return Array.from({ length: groups }, (_, i) => choice(`ask_${row * groups + i}`, sentence, table(i * size, (i + 1) * size, false, none)))
+    })
   }
   return {
     questions, input: { ...(ask.stage === 'body' ? {} : { pages: Object.fromEntries(pages.map((page, index) => [key(index), page.text])) }), ...context },
@@ -196,28 +248,56 @@ function readAnswers(result, questions) {
  * createDecisionRelayHttpHandler({ client, mode, port, limits, now }) -> async (req, res, url) => handled
  * client(): the Gemini Decision client (the thresholds of the callers were measured with that model) or null without a key. mode(): the person's decisionContext mode.
  * The monthly budget has no cap until the person sets one, so a caller that loops is stopped here: at most maxInFlight requests at once and maxPerMinute sent in any 60 seconds.
+ * One answer check is several requests, so a few answers that end together need more than maxInFlight. A request without a place waits in line instead of being refused.
+ * Answer checks step back: they stand behind everything else in the line and never take the last keptInFlight places or the last keptPerMinute sends of a minute.
+ * They wait until answerMs of their own time is left for the model. Everything else holds up a message or a tool call, so it waits waitMs at most.
  */
 export function createDecisionRelayHttpHandler({ client, mode, port, limits: overrides = {}, now = () => performance.now() } = {}) {
   if (typeof client !== 'function' || typeof mode !== 'function') throw new TypeError('client and mode are required')
   const limits = { ...DECISION_RELAY_LIMITS, ...overrides }
   // The texts are the caller's own conversation and its own wiki: the same classes its model already holds.
   const gate = createEgressGate(modelDataPermissions({ runActive: true, memoryScope: { allowedScopes: ['agent:egdesk-dev-wiki'] }, threadReply: true }))
-  let inFlight = 0
+  let inFlight = 0, reviews = 0
   const sentAt = [] // when each request of the last minute was sent
-  const admit = () => {
+  const line = [] // requests waiting for a place, answer checks last
+  const full = review => inFlight >= limits.maxInFlight || (review && reviews >= limits.maxInFlight - limits.keptInFlight)
+  const enter = review => {
+    sentAt.push(now())
+    inFlight += 1
+    if (review) reviews += 1
+  }
+  const leave = review => {
+    inFlight -= 1
+    if (review) reviews -= 1
+    for (const one of [...line]) if (!full(one.review)) one.go()
+  }
+  const admit = async (review, timeoutMs, signal) => {
     const at = now()
     while (sentAt.length && at - sentAt[0] >= 60_000) sentAt.shift()
-    if (inFlight >= limits.maxInFlight || sentAt.length >= limits.maxPerMinute) throw failure('rate_limited', 429)
-    sentAt.push(at)
-    inFlight += 1
-    return true
+    if (sentAt.length + line.length >= limits.maxPerMinute - (review ? limits.keptPerMinute : 0)) throw failure('rate_limited', 429)
+    if (!full(review)) return enter(review)
+    const longest = timeoutMs - limits.answerMs
+    await new Promise((resolve, reject) => {
+      const out = settle => {
+        clearTimeout(timer)
+        signal.removeEventListener('abort', refuse)
+        line.splice(line.indexOf(one), 1)
+        settle()
+      }
+      const refuse = () => out(() => reject(failure('rate_limited', 429)))
+      const one = { review, go: () => out(() => { enter(review); resolve() }) }
+      const timer = setTimeout(refuse, review ? longest : Math.min(limits.waitMs, longest))
+      signal.addEventListener('abort', refuse, { once: true })
+      const behind = review ? -1 : line.findIndex(other => other.review)
+      line.splice(behind < 0 ? line.length : behind, 0, one)
+    })
   }
   return async (req, res, url) => {
     if (url.pathname !== DECISION_RELAY_PATH) return false
     const refuse = (status, code, extra = {}) => { sendJson(res, status, { ok: false, code, dispatched: false, ...extra }); return true }
     if (!guardBridgeRequest(req, port)) return refuse(403, 'loopback_required')
     if (req.method !== 'POST') return refuse(405, 'method_not_allowed')
-    let ask, asked, admitted = false, wireTokens = 0
+    let ask, asked, admitted, wireTokens = 0
     const abort = new AbortController()
     const gone = () => { if (!res.writableFinished) abort.abort() }
     try {
@@ -232,11 +312,16 @@ export function createDecisionRelayHttpHandler({ client, mode, port, limits: ove
       const request = { input: JSON.stringify(asked.input), questions: asked.questions }
       wireTokens = estimateInputTokens(JSON.stringify(request))
       if (wireTokens > limits.inputTokens) throw failure('input_too_large', 413)
-      admitted = admit()
       res.once('close', gone)
-      const kinds = [...(ask.stage === 'turn' ? [] : ['memory_page']), 'run_text', ...(ask.previousAnswer ? ['previous_reply'] : [])]
-      const result = await gate.guardClient(target, kinds).decide({ ...request, timeoutMs: ask.timeoutMs, signal: abort.signal })
-      const usage = { inputTokens: result.usage.inputTokens, outputTokens: result.usage.outputTokens }
+      const review = ask.stage === 'review', arrived = now()
+      await admit(review, ask.timeoutMs, abort.signal)
+      admitted = () => leave(review)
+      const timeoutMs = Math.max(1, Math.round(ask.timeoutMs - (now() - arrived)))
+      const memory = ask.stage === 'review' ? ask.rules.length > 0 : ask.stage === 'asked' ? ask.said.some(entry => entry.from === 'decision') : ask.stage !== 'turn'
+      const kinds = [...(memory ? ['memory_page'] : []), 'run_text', ...(ask.previousAnswer || ask.stage === 'review' ? ['previous_reply'] : [])]
+      const result = await gate.guardClient(target, kinds).decide({ ...request, timeoutMs, signal: abort.signal })
+      const usage = { inputTokens: result.usage.inputTokens, outputTokens: result.usage.outputTokens,
+        ...(result.usage.cachedTokens > 0 && { cachedTokens: result.usage.cachedTokens }) }
       const probabilities = readAnswers(result, asked.questions)
       if (!probabilities) return refuse(502, 'format', { dispatched: true, usage })
       sendJson(res, 200, { ok: true, stage: ask.stage, model: result.model, usage, latencyMs: Math.round(result.latencyMs), ...asked.read(probabilities) })
@@ -248,7 +333,7 @@ export function createDecisionRelayHttpHandler({ client, mode, port, limits: ove
       // Sent without a usage report: the provider may have billed it, so the caller's own tally gets the same estimate the bridge's does.
       return refuse(code === 'timeout' ? 504 : 502, code, { dispatched: true, ...(['timeout', 'aborted', 'unreachable'].includes(code) ? { estimatedTokens: wireTokens } : {}) })
     } finally {
-      if (admitted) inFlight -= 1
+      admitted?.()
       res.off('close', gone)
     }
   }

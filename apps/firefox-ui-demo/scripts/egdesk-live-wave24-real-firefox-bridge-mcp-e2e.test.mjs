@@ -41,123 +41,21 @@
 
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { spawn } from 'node:child_process'
 import fs from 'node:fs'
-import net from 'node:net'
-import os from 'node:os'
 import path from 'node:path'
-import { fileURLToPath } from 'node:url'
 
 import {
   EGDESK_GUIDANCE_RULES_BUDGET_BYTES,
   createEgdeskMcpServer,
 } from '../helper/egdesk-mcp-core.mjs'
-import { prepareOntologyProfileBinding } from '../helper/egdesk-ontology-http.mjs'
 import {
   OWNER_HOST_ID,
   VPC_ISOLATION_NOTICE,
   VPC_PURGED_SOURCE_NOTICE,
 } from '../helper/egdesk-vpc-session.mjs'
 
-import { bootstrapQaProfile } from './egdesk-chat-qa-profile.mjs'
-import { materializeQaFixtureIsolation } from './egdesk-qa-fixture-isolation.mjs'
-import {
-  FORBIDDEN_MARIONETTE_PORTS,
-  connectMarionette,
-  findFirefoxBinary,
-  waitForMarionettePort,
-} from './egdesk-headless-gecko.support.mjs'
-
-const HERE = path.dirname(fileURLToPath(import.meta.url))
-const APP_DIR = path.resolve(HERE, '..')
-const OVERLAY_DIR = path.join(APP_DIR, 'overlay')
-const BRIDGE_SCRIPT = path.join(APP_DIR, 'helper', 'codex-bridge-server.mjs')
-const DEFAULT_ROUND_TMP = os.tmpdir()
-
-const FORBIDDEN_PORTS = new Set([...FORBIDDEN_MARIONETTE_PORTS, 2828, 39218, 39219, 39228, 39229])
-
-function resolvePrivateTmpBase() {
-  const candidates = [process.env.TMPDIR, DEFAULT_ROUND_TMP, os.tmpdir()].filter(
-    v => typeof v === 'string' && v.trim(),
-  )
-  for (const dir of candidates) {
-    try {
-      if (fs.existsSync(dir) && fs.statSync(dir).isDirectory()) {
-        return fs.realpathSync.native(dir)
-      }
-    } catch {}
-  }
-  return fs.realpathSync.native(os.tmpdir())
-}
-
-function createPrivateTmpDir(prefix = 'wave24-d3b-') {
-  const base = resolvePrivateTmpBase()
-  const raw = fs.mkdtempSync(path.join(base, prefix))
-  const canonical = fs.realpathSync.native(raw)
-  fs.chmodSync(canonical, 0o700)
-  return canonical
-}
-
-function removeDirIfOwned(dir, allowedPrefixes) {
-  if (!dir) return
-  try {
-    const resolved = fs.existsSync(dir) ? fs.realpathSync.native(dir) : path.resolve(dir)
-    const base = path.basename(resolved)
-    if (allowedPrefixes.some(p => base.startsWith(p))) {
-      fs.rmSync(resolved, { recursive: true, force: true, maxRetries: 4, retryDelay: 50 })
-    }
-  } catch {}
-}
-
-async function reserveFreeLoopbackPort(exclude = new Set()) {
-  for (let attempt = 0; attempt < 25; attempt++) {
-    const port = await new Promise((resolve, reject) => {
-      const srv = net.createServer()
-      srv.unref()
-      srv.on('error', reject)
-      srv.listen(0, '127.0.0.1', () => {
-        const addr = srv.address()
-        const p = typeof addr === 'object' && addr ? addr.port : 0
-        srv.close(err => (err ? reject(err) : resolve(p)))
-      })
-    })
-    if (port >= 1024 && port <= 65535 && !FORBIDDEN_PORTS.has(port) && !exclude.has(port)) {
-      return port
-    }
-  }
-  throw new Error('Failed to reserve an isolated free loopback port')
-}
-
-function raceWithTimeout(promise, ms) {
-  let timer = null
-  const timeout = new Promise(resolve => {
-    timer = setTimeout(resolve, ms)
-    timer.unref?.()
-  })
-  return Promise.race([Promise.resolve(promise), timeout]).finally(() => {
-    if (timer !== null) clearTimeout(timer)
-  })
-}
-
-async function waitUntil(fn, { timeoutMs = 20000, intervalMs = 100, label = 'condition' } = {}) {
-  const deadline = Date.now() + timeoutMs
-  let lastError = null
-  let lastValue = null
-  while (Date.now() < deadline) {
-    try {
-      const val = await fn()
-      lastValue = val
-      if (val) return val
-    } catch (err) {
-      lastError = err
-    }
-    await new Promise(r => setTimeout(r, intervalMs))
-  }
-  const detail = lastError
-    ? `lastError=${lastError.message}`
-    : `lastValue=${JSON.stringify(lastValue)}`
-  throw new Error(`Timed out waiting for ${label} after ${timeoutMs}ms (${detail})`)
-}
+import { clickableRegion, compareFacts, contentSpace, hitMap, measureActions, targetSize, targetSpacing } from './egdesk-agent-uiux-metrics.mjs'
+import { bootRealTwoProcessStack, createPrivateTmpDir, waitUntil } from './egdesk-real-firefox-bridge.support.mjs'
 
 function parseMcpToolJson(mcpResult) {
   const text = mcpResult?.content?.[0]?.text
@@ -192,529 +90,6 @@ function rectOverlapAreaPx2(a, b) {
   const ow = Math.max(0, Math.min(aRight, bRight) - Math.max(a.left, b.left))
   const oh = Math.max(0, Math.min(aBottom, bBottom) - Math.max(a.top, b.top))
   return Math.round(ow * oh * 100) / 100
-}
-
-// ============================================================================
-// 1. Isolated Bridge Launcher
-// ============================================================================
-
-function buildIsolatedBridgeEnv({ dataDir, bridgePort, appServerPort, firefoxProfile }) {
-  const env = { ...process.env }
-  for (const key of Object.keys(env)) {
-    if (
-      /^(?:GEMINI|GOOGLE|OPENAI|ANTHROPIC)_.*(?:KEY|TOKEN)$/i.test(key)
-      || /^EGDESK_(?:GEMINI|OPENAI)_DECISION_KEY/i.test(key)
-      || key === 'EGDESK_DECISION_FALLBACK'
-      || key === 'EGDESK_DECISION_PROVIDER_AUTO'
-      || key === 'EGDESK_FIREFOX_PROFILE'
-    ) {
-      delete env[key]
-    }
-  }
-  env.EGDESK_DATA_DIR = dataDir
-  env.EGDESK_BRIDGE_PORT = String(bridgePort)
-  env.EGDESK_APP_SERVER_PORT = String(appServerPort)
-  env.EGDESK_CODEX_BIN = '/nonexistent/egdesk-wave24-codex'
-  env.EGDESK_CLAUDE_BIN = '/nonexistent/egdesk-wave24-claude'
-  env.EGDESK_ENGINE_ANTIGRAVITY = 'off'
-  env.EGDESK_GRACEFUL_EXIT = 'on'
-  env.EGDESK_PERF_FAST_BRIDGE_BOOT = 'on'
-  env.EGDESK_DESK_TOOLS = 'on'
-  env.EGDESK_VPC = 'on'
-  env.EGDESK_DECISION_PROVIDER = 'gemini'
-  if (firefoxProfile) {
-    env.EGDESK_FIREFOX_PROFILE = firefoxProfile
-  }
-  return env
-}
-
-async function spawnIsolatedBridge({ dataDir, bridgePort, appServerPort, firefoxProfile, bootTimeoutMs = 15000 }) {
-  assert.ok(!FORBIDDEN_PORTS.has(bridgePort), `Bridge port ${bridgePort} is forbidden`)
-  assert.ok(!FORBIDDEN_PORTS.has(appServerPort), `AppServer port ${appServerPort} is forbidden`)
-
-  const env = buildIsolatedBridgeEnv({ dataDir, bridgePort, appServerPort, firefoxProfile })
-  const child = spawn(process.execPath, [BRIDGE_SCRIPT], {
-    cwd: APP_DIR,
-    env,
-    stdio: ['ignore', 'pipe', 'pipe'],
-  })
-
-  let stdoutTail = ''
-  let stderrTail = ''
-  child.stdout.on('data', chunk => { stdoutTail = (stdoutTail + String(chunk)).slice(-6000) })
-  child.stderr.on('data', chunk => { stderrTail = (stderrTail + String(chunk)).slice(-6000) })
-
-  const baseUrl = `http://127.0.0.1:${bridgePort}`
-
-  async function stop() {
-    if (child.exitCode !== null || child.signalCode !== null) return
-    try { child.kill('SIGTERM') } catch {}
-    await new Promise(resolve => {
-      const timer = setTimeout(() => {
-        try { child.kill('SIGKILL') } catch {}
-        resolve()
-      }, 5000)
-      timer.unref?.()
-      child.once('exit', () => {
-        clearTimeout(timer)
-        resolve()
-      })
-    })
-  }
-
-  let health = null
-  const deadline = Date.now() + bootTimeoutMs
-  while (Date.now() < deadline) {
-    if (child.exitCode !== null || child.signalCode !== null) {
-      throw new Error(`Isolated codex-bridge-server exited prematurely (code=${child.exitCode}, signal=${child.signalCode}): ${stderrTail}`)
-    }
-    try {
-      const res = await fetch(`${baseUrl}/health`, {
-        headers: { Origin: baseUrl, 'Sec-Fetch-Site': 'same-origin' },
-      })
-      if (res.ok) {
-        health = await res.json()
-        break
-      }
-    } catch {}
-    await new Promise(r => setTimeout(r, 80))
-  }
-
-  if (!health) {
-    await stop()
-    throw new Error(`Isolated codex-bridge-server /health timed out (${bootTimeoutMs}ms): ${stderrTail}`)
-  }
-
-  return {
-    child,
-    pid: child.pid,
-    port: bridgePort,
-    appServerPort,
-    baseUrl,
-    health,
-    stop,
-    getLogs: () => ({ stdout: stdoutTail, stderr: stderrTail }),
-  }
-}
-
-// ============================================================================
-// 2. Real Headless Firefox Full-Overlay Profile + Chrome-Context Marionette Driver
-// ============================================================================
-
-function writeIsolatedLoaderDir(parentDir) {
-  const loaderDir = path.join(parentDir, 'isolated-loader')
-  fs.mkdirSync(loaderDir, { mode: 0o700 })
-  const files = {
-    'chrome.manifest': 'content userchromejs ./\ncontent userchrome ../resources/\ncontent egdeskqa ../\n',
-    'boot.sys.mjs': `const obs = Cc['@mozilla.org/observer-service;1'].getService(Ci.nsIObserverService);
-const wm = Cc['@mozilla.org/appshell/window-mediator;1'].getService(Ci.nsIWindowMediator);
-const boot = win => {
-  if (!win || !win.document) return;
-  if (win.document.documentURI !== 'chrome://browser/content/browser.xhtml' || win.__egdeskQaLoaderRan) return;
-  win.__egdeskQaLoaderRan = true;
-  const loader = Cc['@mozilla.org/moz/jssubscript-loader;1'].getService(Ci.mozIJSSubScriptLoader);
-  try {
-    loader.loadSubScript('chrome://egdeskqa/content/JS/eg-desk-surface.uc.js', win, 'UTF-8');
-  } catch (error) {
-    win.__egdeskQaLoaderError = String(error) + '\\n' + (error?.stack || '');
-  }
-};
-obs.addObserver({ observe(subject) { boot(subject); } }, 'browser-delayed-startup-finished');
-try {
-  const enumerator = wm.getEnumerator('navigator:browser');
-  while (enumerator.hasMoreElements()) {
-    const w = enumerator.getNext();
-    if (w?.document?.readyState === 'complete') boot(w);
-  }
-} catch {}
-`,
-    'fs.sys.mjs': '// isolated wave24 test loader stub\n',
-    'module_loader.mjs': '// isolated wave24 test loader stub\n',
-    'uc_api.sys.mjs': '// isolated wave24 test loader stub\n',
-    'utils.sys.mjs': '// isolated wave24 test loader stub\n',
-  }
-  for (const [name, content] of Object.entries(files)) {
-    fs.writeFileSync(path.join(loaderDir, name), content, { flag: 'wx', mode: 0o600 })
-  }
-  return loaderDir
-}
-
-function buildOverlayIsolatedUserJs(bridgePort) {
-  const prefs = [
-    ['marionette.port', 0],
-    ['marionette.log.level', 'Fatal'],
-    ['toolkit.legacyUserProfileCustomizations.stylesheets', true],
-    ['devtools.chrome.enabled', true],
-    ['egdesk.bridge.port', bridgePort],
-    ['egdesk.design.virtual', true],
-    ['browser.startup.page', 0],
-    ['browser.startup.homepage', 'about:blank'],
-    ['browser.startup.homepage_override.mstone', 'ignore'],
-    ['browser.aboutwelcome.enabled', false],
-    ['startup.homepage_welcome_url', ''],
-    ['startup.homepage_welcome_url.additional', ''],
-    ['browser.startup.upgradeDialog.enabled', false],
-    ['browser.shell.checkDefaultBrowser', false],
-    ['browser.shell.skipDefaultBrowserCheckOnFirstRun', true],
-    ['browser.tabs.warnOnClose', false],
-    ['browser.sessionstore.resume_from_crash', false],
-    ['browser.newtabpage.enabled', false],
-    ['browser.newtabpage.activity-stream.feeds.telemetry', false],
-    ['browser.newtabpage.activity-stream.telemetry', false],
-    ['termsofuse.bypassNotification', true],
-    ['app.update.enabled', false],
-    ['app.update.auto', false],
-    ['app.update.silent', true],
-    ['app.update.doorhanger', false],
-    ['extensions.update.enabled', false],
-    ['extensions.getAddons.cache.enabled', false],
-    ['extensions.blocklist.enabled', false],
-    ['toolkit.telemetry.enabled', false],
-    ['toolkit.telemetry.unified', false],
-    ['toolkit.telemetry.server', ''],
-    ['datareporting.healthreport.uploadEnabled', false],
-    ['datareporting.policy.dataSubmissionEnabled', false],
-    ['browser.safebrowsing.malware.enabled', false],
-    ['browser.safebrowsing.phishing.enabled', false],
-    ['browser.safebrowsing.downloads.enabled', false],
-    ['network.captive-portal-service.enabled', false],
-    ['network.connectivity-service.enabled', false],
-    ['network.dns.disablePrefetch', true],
-    ['network.prefetch-next', false],
-    ['network.http.speculative-parallel-limit', 0],
-    ['network.trr.mode', 5],
-    ['network.proxy.type', 1],
-    ['network.proxy.http', '127.0.0.1'],
-    ['network.proxy.http_port', 1],
-    ['network.proxy.ssl', '127.0.0.1'],
-    ['network.proxy.ssl_port', 1],
-    ['network.proxy.socks', '127.0.0.1'],
-    ['network.proxy.socks_port', 1],
-    ['network.proxy.no_proxies_on', 'localhost, 127.0.0.1'],
-    ['browser.region.network.url', ''],
-    ['services.settings.server', ''],
-    ['accessibility.tabfocus', 7],
-    ['widget.windows.window_occlusion_tracking.enabled', false],
-  ]
-  return prefs.map(([key, value]) => `user_pref(${JSON.stringify(key)}, ${JSON.stringify(value)});`).join('\n') + '\n'
-}
-
-function prepareIsolatedOverlayProfile({ loaderDir, bridgePort }) {
-  const { profile } = bootstrapQaProfile({ loaderSource: loaderDir })
-  const chromeDir = path.join(profile, 'chrome')
-  for (const dirName of ['JS', 'CSS', 'resources']) {
-    fs.cpSync(path.join(OVERLAY_DIR, dirName), path.join(chromeDir, dirName), {
-      recursive: true,
-      filter(src) {
-        if (fs.lstatSync(src).isSymbolicLink()) {
-          throw new Error(`Refusing symlink in overlay source: ${src}`)
-        }
-        return true
-      },
-    })
-  }
-  const cssFiles = fs.readdirSync(path.join(chromeDir, 'CSS'), { withFileTypes: true })
-    .filter(e => e.isFile() && e.name.endsWith('.uc.css'))
-    .map(e => e.name)
-    .sort()
-  fs.writeFileSync(
-    path.join(chromeDir, 'userChrome.css'),
-    cssFiles.map(name => `@import url(${JSON.stringify(`CSS/${name}`)});`).join('\n') + '\n',
-    { mode: 0o600 },
-  )
-
-  // Deterministically rebase all overlay static :39218 endpoints onto our isolated bridgePort
-  // and verify zero unapproved production :39218/:39219 literals remain.
-  const isolationManifest = materializeQaFixtureIsolation(profile, {
-    env: {
-      EGDESK_QA_FIXTURE_TRANSPORT: '1',
-      EGDESK_QA_FIXTURE_PORT: String(bridgePort),
-    },
-  })
-  assert.equal(isolationManifest.port, bridgePort)
-  assert.equal(isolationManifest.origin, `http://127.0.0.1:${bridgePort}`)
-
-  // Also write user.js with marionette.port=0, egdesk.bridge.port=bridgePort, and offline proxy isolation.
-  fs.writeFileSync(path.join(profile, 'user.js'), buildOverlayIsolatedUserJs(bridgePort), { mode: 0o600 })
-  return { profile, isolationManifest }
-}
-
-async function launchRealOverlayFirefox({ profile, width = 1920, height = 1080, timeoutMs = 45000 }) {
-  const binary = findFirefoxBinary()
-  assert.ok(binary, 'Firefox binary must be available for real-Firefox Wave 24B E2E')
-
-  const env = { ...process.env, MOZ_REMOTE_ALLOW_SYSTEM_ACCESS: '1' }
-  for (const key of Object.keys(env)) {
-    if (/^(?:GEMINI|GOOGLE|OPENAI|ANTHROPIC)_.*(?:KEY|TOKEN)$/i.test(key)) {
-      delete env[key]
-    }
-  }
-
-  let proc = null
-  let sock = null
-  let send = null
-  let spawnError = null
-  let stdoutTail = ''
-  let stderrTail = ''
-  let resolveClosed = null
-  const closedPromise = new Promise(resolve => { resolveClosed = resolve })
-  let watchdog = null
-  let cleanupPromise = null
-
-  const doCleanup = async () => {
-    clearTimeout(watchdog)
-    if (send && sock && !sock.destroyed) {
-      await raceWithTimeout(
-        send('Marionette:Quit', { flags: ['eForceQuit'] }).catch(() => {}),
-        1500,
-      )
-    }
-    if (sock && !sock.destroyed) {
-      try { sock.destroy() } catch {}
-    }
-    if (proc && proc.exitCode === null && proc.signalCode === null && !spawnError) {
-      await raceWithTimeout(closedPromise, 1000)
-      if (proc.exitCode === null && proc.signalCode === null && !spawnError) {
-        try { proc.kill('SIGTERM') } catch {}
-        await raceWithTimeout(closedPromise, 1500)
-      }
-      if (proc.exitCode === null && proc.signalCode === null && !spawnError) {
-        try { proc.kill('SIGKILL') } catch {}
-      }
-    }
-    await raceWithTimeout(closedPromise.catch(() => {}), 2500)
-  }
-  const close = () => (cleanupPromise ??= doCleanup())
-
-  try {
-    proc = spawn(
-      binary,
-      ['-headless', '-no-remote', '-new-instance', '-profile', profile, '-marionette', '--purgecaches'],
-      {
-        stdio: ['ignore', 'pipe', 'pipe'],
-        env,
-      },
-    )
-    proc.stdout.on('data', chunk => { stdoutTail = (stdoutTail + String(chunk)).slice(-6000) })
-    proc.stderr.on('data', chunk => { stderrTail = (stderrTail + String(chunk)).slice(-6000) })
-    proc.once('close', () => resolveClosed())
-    proc.once('error', err => {
-      spawnError = err
-      resolveClosed()
-    })
-
-    watchdog = setTimeout(() => {
-      if (proc && proc.exitCode === null && proc.signalCode === null && !spawnError) {
-        try { proc.kill('SIGKILL') } catch {}
-      }
-    }, timeoutMs + 30000)
-    watchdog.unref?.()
-
-    const marionettePort = await waitForMarionettePort(
-      path.join(profile, 'MarionetteActivePort'),
-      proc,
-      Math.min(timeoutMs, 25000),
-      { getSpawnError: () => spawnError },
-    )
-    assert.ok(!FORBIDDEN_PORTS.has(marionettePort), `Refused forbidden Marionette port ${marionettePort}`)
-
-    const conn = await connectMarionette(marionettePort, Math.min(timeoutMs, 15000))
-    sock = conn.sock
-    send = conn.send
-
-    await send('WebDriver:NewSession', {
-      capabilities: {
-        alwaysMatch: {
-          'moz:accessibilityChecks': false,
-        },
-      },
-    })
-    await send('WebDriver:SetTimeouts', { script: 20000, pageLoad: 20000 })
-    await send('WebDriver:SetWindowRect', { width, height })
-    await send('Marionette:SetContext', { value: 'chrome' })
-
-    const formatErrExpr = "err => done({ ok: false, message: String(err && err.name ? err.name + ': ' + err.message + (err.stack ? '\\n' + err.stack : '') : err) })"
-
-    async function callChrome(fn, ...args) {
-      const res = await send('WebDriver:ExecuteAsyncScript', {
-        script: `
-          const done = arguments[arguments.length - 1];
-          const callArgs = JSON.parse(arguments[0]);
-          const fn = (${String(fn)});
-          Promise.resolve().then(() => fn(...callArgs)).then(
-            value => {
-              if (value === undefined) done({ ok: true, hasValue: false });
-              else done({ ok: true, hasValue: true, json: JSON.stringify(value) });
-            },
-            ${formatErrExpr}
-          );
-        `,
-        args: [JSON.stringify(args)],
-        sandbox: null,
-      })
-      const payload = res?.value
-      if (!payload || typeof payload !== 'object') {
-        throw new Error(`Unexpected chrome Marionette payload: ${JSON.stringify(payload)}`)
-      }
-      if (!payload.ok) {
-        throw new Error(`Firefox chrome error: ${payload.message}`)
-      }
-      return payload.hasValue ? JSON.parse(payload.json) : undefined
-    }
-
-    return {
-      proc,
-      pid: proc.pid,
-      marionettePort,
-      profile,
-      send,
-      callChrome,
-      close,
-      getLogs: () => ({ stdout: stdoutTail, stderr: stderrTail }),
-    }
-  } catch (err) {
-    await close()
-    throw err
-  }
-}
-
-async function bootRealTwoProcessStack({ width = 1920, height = 1080, resetCameraToUnity = false } = {}) {
-  const tempRoot = createPrivateTmpDir('wave24-d3b-')
-  const dataDir = path.join(tempRoot, 'bridge-data')
-  fs.mkdirSync(dataDir, { mode: 0o700 })
-
-  let profile = null
-  let bridge = null
-  let firefox = null
-
-  const teardown = async () => {
-    const ffProc = firefox?.proc || null
-    const brProc = bridge?.child || null
-    try { await firefox?.close() } catch {}
-    try { await bridge?.stop() } catch {}
-
-    removeDirIfOwned(profile, ['egdesk-chat-test-'])
-    removeDirIfOwned(tempRoot, ['wave24-d3b-'])
-
-    if (ffProc) {
-      assert.ok(
-        ffProc.exitCode !== null || ffProc.signalCode !== null,
-        'Real Headless Firefox child process MUST be terminated on teardown',
-      )
-    }
-    if (brProc) {
-      assert.ok(
-        brProc.exitCode !== null || brProc.signalCode !== null,
-        'Isolated Bridge child process MUST be terminated on teardown',
-      )
-    }
-    if (profile) {
-      assert.equal(fs.existsSync(profile), false, 'Isolated Firefox profile dir MUST be deleted on teardown')
-    }
-    assert.equal(fs.existsSync(tempRoot), false, 'Isolated temp root dir MUST be deleted on teardown')
-  }
-
-  try {
-    const bridgePort = await reserveFreeLoopbackPort()
-    const appServerPort = await reserveFreeLoopbackPort(new Set([bridgePort]))
-
-    const loaderDir = writeIsolatedLoaderDir(tempRoot)
-    const prepared = prepareIsolatedOverlayProfile({ loaderDir, bridgePort })
-    profile = prepared.profile
-
-    prepareOntologyProfileBinding({ profilePath: profile, dataDir })
-
-    const bridgeStartMs = Date.now()
-    bridge = await spawnIsolatedBridge({
-      dataDir,
-      bridgePort,
-      appServerPort,
-      firefoxProfile: profile,
-    })
-    const bridgeBootMs = Date.now() - bridgeStartMs
-
-    const ffStartMs = Date.now()
-    firefox = await launchRealOverlayFirefox({ profile, width, height })
-
-    const bootState = await waitUntil(async () => {
-      return firefox.callChrome(() => {
-        if (window.__egdeskQaLoaderError) {
-          throw new Error(`Overlay loader threw: ${window.__egdeskQaLoaderError}`)
-        }
-        const egd = window.__egdesk || null
-        const canvas = document.getElementById('egd-canvas-layer')
-        const sse = egd?.browserAgentTools?.rootSseReady?.() || null
-        if (!egd || !canvas || !sse?.sourceReady) return null
-        return {
-          loaderRan: Boolean(window.__egdeskQaLoaderRan),
-          docUri: document.documentURI,
-          hasCanvasLayer: Boolean(canvas && canvas.isConnected),
-          sseReady: sse,
-          designVirtualOn: document.documentElement.classList.contains('egd-design-virtual'),
-          bridgePortPref: (() => {
-            try { return Services.prefs.getIntPref('egdesk.bridge.port', 0) } catch { return 0 }
-          })(),
-          hasDeskTools: Boolean(egd.state?.deskTools?.execute && egd.state?.deskTools?.inspect),
-          hasVpcHost: Boolean(
-            egd.state?.vpcHost?.fetchSessions
-            && egd.state?.vpcHost?.renderHostSwitchPill
-            && egd.state?.vpcHost?.formatProvenanceBadge,
-          ),
-          initialBrowserFocus: Boolean(egd.state?.surface?.initialBrowserFocus),
-        }
-      })
-    }, { timeoutMs: 30000, intervalMs: 120, label: 'Firefox real overlay boot + live SSE ready' })
-
-    const ffBootMs = Date.now() - ffStartMs
-
-    const modulesCheck = await firefox.callChrome((doResetCamera) => {
-      const vw = ChromeUtils.importESModule('chrome://userchrome/content/EGDeskVisualWidgets.sys.mjs')
-      const cl = ChromeUtils.importESModule('chrome://userchrome/content/EGDeskCanvasLayout.sys.mjs')
-      const va = ChromeUtils.importESModule('chrome://userchrome/content/EGDeskVisualAudit.sys.mjs')
-      const bp = ChromeUtils.importESModule('chrome://userchrome/content/EGDeskBridgePort.sys.mjs')
-
-      window.__egdesk.surface.enterDesk()
-      const initialCards = Array.from(document.querySelectorAll('#egd-canvas-layer > .egd-browser-card'))
-      for (const card of initialCards) {
-        try { window.__egdesk.cardRuntime.closeCard(card) } catch {}
-      }
-      if (doResetCamera) {
-        window.__egdesk.state.zoom = 1
-        window.__egdesk.state.pan = { x: 0, y: 0 }
-        const canvasLayerEl = document.getElementById('egd-canvas-layer')
-        if (canvasLayerEl) canvasLayerEl.style.transform = 'translate(0px, 0px) scale(1)'
-      }
-
-      const viewport = document.getElementById('egd-canvas-viewport')?.getBoundingClientRect?.()
-      return {
-        visualWidgetsLoaded: typeof vw.renderVisualWidget === 'function' && typeof vw.validateVisualWidgetSpec === 'function',
-        canvasLayoutLoaded: typeof cl.computeBoardTopography === 'function' && typeof cl.resolveContextualPlacement === 'function',
-        visualAuditLoaded: typeof va.extractVisualElementInventory === 'function' && typeof va.auditVisualRegionGeometry === 'function',
-        explicitPort: bp.explicitBridgePort(Services.prefs),
-        innerWidth: window.innerWidth,
-        innerHeight: window.innerHeight,
-        viewportRect: viewport ? { width: Math.round(viewport.width), height: Math.round(viewport.height) } : null,
-        remainingCards: document.querySelectorAll('#egd-canvas-layer > .egd-canvas-card').length,
-        initialBrowserFocus: Boolean(window.__egdesk.state.surface.initialBrowserFocus),
-        cameraZoom: window.__egdesk.state.zoom,
-        cameraPan: { x: window.__egdesk.state.pan?.x || 0, y: window.__egdesk.state.pan?.y || 0 },
-      }
-    }, resetCameraToUnity)
-
-    return {
-      bridge,
-      firefox,
-      bridgePort,
-      bridgeBootMs,
-      ffBootMs,
-      bootState,
-      modulesCheck,
-      teardown,
-    }
-  } catch (err) {
-    await teardown().catch(() => {})
-    throw err
-  }
 }
 
 // ============================================================================
@@ -1322,6 +697,629 @@ test(
     }
   },
 )
+
+test('T3 위키 개념을 기억 지도 한 장에 열고 이웃 방향과 초점, 실행 취소를 실제 Firefox에서 확인한다', { timeout: 90000 }, async t => {
+  const stack = await bootRealTwoProcessStack({ width: 1440, height: 900, resetCameraToUnity: true })
+  const { firefox, bridge } = stack
+  try {
+    const mcp = createEgdeskMcpServer({ baseUrl: bridge.baseUrl, timeoutMs: 10000 })
+    const { sessionToken, actions, context } = parseMcpToolJson(await mcp.callTool('egdesk', {}))
+    assert.equal(context.ontologyMapReady, true)
+    const call = async (action, args = {}) => parseMcpToolJson(await mcp.callTool('egdesk', { action, args, sessionToken }))
+    const open = (subjectId, relatedId, opts = {}) => call('desk_arrange', { openCards: [{ kind: 'ontology', subjectId, relatedId }], ...opts })
+    const subject = 'egdesk.card', peer = 'source.ref'
+    const link = { source: subject, target: peer, relation: 'binds' }
+    const request = { kind: 'ontology', subjectId: subject, relatedId: peer }
+    const state = () => call('desk_inspect')
+    const maps = snapshot => snapshot.cards.filter(card => card.kind === 'ontology')
+    const initial = await state()
+    assert.equal(initial.live, true)
+    assert.equal(initial.capabilities.ontologyMap, 1)
+    assert.equal(initial.ontologyMapVersion, undefined)
+    assert.ok(JSON.stringify(actions).includes('relatedId'))
+    assert.equal(maps(initial).length, 0)
+    assert.equal((await open(subject, peer, { dryRun: true })).dryRun, true)
+    for (const [a, b] of [['company-server', peer], [subject, 'unknown'], ['unknown', peer]]) {
+      assert.equal((await open(a, b)).code, 'ONTOLOGY_UNAVAILABLE')
+    }
+    const scoped = await firefox.callChrome(item => window.__egdesk.state.deskTools.execute('arrange', {
+      openCards: [item], vpcMode: true, vpcAllowedBoardIds: ['agenda-default'],
+    }).ok, request)
+    assert.equal(scoped, false)
+    assert.deepEqual((await state()).cards, initial.cards)
+    const result = await open(subject, peer)
+    assert.equal(result.ok, true)
+    assert.equal(result.ontologyInView, true)
+    const [id] = result.createdCardIds
+    const checkView = async (a, b) => {
+      const snap = await state()
+      assert.equal(maps(snap).length, 1)
+      const card = maps(snap)[0]
+      assert.equal(card.id, id)
+      assert.deepEqual(card.ontology, { subjectId: a, relatedId: b, relations: [link] })
+      assert.equal(card.ontologyInView, true)
+      assert.deepEqual(snap.camera, initial.camera)
+      return card.geometry
+    }
+    assert.deepEqual(result.ontology, { cardId: id, subjectId: subject, relatedId: peer, relations: [link], reused: false })
+    const geometry = await checkView(subject, peer)
+    const history = verb => firefox.callChrome(key => window.__egdesk.state[key](), verb + 'CanvasLayout')
+    assert.equal(await history('undo'), true)
+    assert.equal(maps(await state()).length, 0)
+    assert.equal(await history('redo'), true)
+    await waitUntil(() => firefox.callChrome(id => !!document.getElementById(id)?._ontologyProductFocus?.(), id),
+      { label: 'Fresh profile binding on redo', timeoutMs: 6000 })
+    assert.deepEqual(await checkView(subject, peer), geometry)
+    const locked = on => firefox.callChrome((id, on) => { document.getElementById(id)._egdImeComposing = on }, id, on)
+    await locked(true)
+    try { assert.equal((await open(peer, subject)).ok, false) } finally { await locked(false) }
+    assert.equal((await open(peer, 'not-linked')).ok, false)
+    assert.deepEqual(await checkView(subject, peer), geometry)
+    const reversed = await open(peer, subject)
+    assert.equal(reversed.ontology.reused, true)
+    assert.deepEqual(reversed.createdCardIds, [])
+    assert.deepEqual(await checkView(peer, subject), geometry)
+    assert.equal(await history('undo'), true)
+    await checkView(subject, peer)
+    assert.equal(await history('redo'), true)
+    await checkView(peer, subject)
+    assert.equal(await history('undo'), true)
+    const dir = process.env.EGDESK_QA_CAPTURE_UIUX === '1' ? createPrivateTmpDir('desk-ontology-') : null
+    const capture = async name => {
+      if (!dir) return
+      const shot = await firefox.send('WebDriver:TakeScreenshot', { full: false, hash: false })
+      fs.writeFileSync(path.join(dir, name + '.png'), Buffer.from(shot.value, 'base64'), { flag: 'wx', mode: 0o600 })
+    }
+    if (dir) t.diagnostic('QA ontology ' + dir)
+    const trace = () => firefox.callChrome(id => {
+      const card = document.getElementById(id)
+      const q = selector => card.querySelector(selector)
+      const path = q('.egd-ontology-graph-edge[data-relation-active]')
+      const dot = q('.egd-ontology-graph-node[data-relation-active] .egd-ontology-graph-node-dot')
+      const row = q('.egd-ontology-graph-relation[data-relation-active]')
+      return { label: row?.getAttribute('aria-label'), peer: row?.dataset.peer, dot: dot?.parentElement?.dataset.nodeId,
+        sameColor: !!path && !!dot && getComputedStyle(path).stroke === getComputedStyle(dot).fill,
+        width: path && getComputedStyle(path).strokeWidth,
+        title: q('[data-testid="ontology-graph-relation-heading"] h2')?.textContent,
+        meaning: q('[data-testid="ontology-graph-relation-meaning"]:not([hidden])')?.textContent,
+        center: q('[data-testid="ontology-visual-graph"]')?.dataset?.selectedNodeId }
+    }, id)
+    const first = await trace()
+    assert.equal(first.label, '카드 → 원본 참조 · 원본 참조 연결')
+    assert.equal(first.title, first.label)
+    assert.equal(first.sameColor, true)
+    assert.equal(first.width, '4px')
+    const pointer = async (node, click = false, minSize = 24) => {
+      const hit = clickableRegion(await firefox.callChrome(hitMap, node))
+      const { x, y, w, h } = hit.box
+      assert.ok(Math.min(w, h) >= minSize, 'visible target at unity zoom')
+      const actions = [{ type: 'pointerMove', origin: 'viewport', x: Math.round(x + w / 2), y: Math.round(y + h / 2), duration: 40 }]
+      if (click) actions.push({ type: 'pointerDown', button: 0 }, { type: 'pointerUp', button: 0 })
+      try {
+        await firefox.send('WebDriver:PerformActions', { actions: [{ type: 'pointer', id: 'mouse', parameters: { pointerType: 'mouse' }, actions }] })
+      } finally { await firefox.send('WebDriver:ReleaseActions', {}) }
+      return { w, h }
+    }
+    await capture('card')
+    const deskBox = await pointer('.egd-ontology-graph-relation[data-relation="operates_inside"]')
+    assert.deepEqual(await trace(), first, 'hover keeps the selected row, line and title')
+    const sourceBox = await pointer('.egd-ontology-graph-relation[data-relation="binds"]', true)
+    t.diagnostic(JSON.stringify({ deskBox, sourceBox }))
+    const opened = await trace()
+    assert.equal(opened.meaning, '카드를 원본 참조로 실제 자료에 연결합니다.')
+    assert.equal(opened.center, subject)
+    assert.equal(opened.title, first.title)
+    await pointer('.egd-ontology-graph-node[data-node-id="source.ref"] .egd-ontology-graph-node-dot', true, 1)
+    const next = await trace()
+    assert.equal(next.center, peer)
+    assert.equal(next.label, first.label)
+    // The chrome clearance check runs after pointerup. A single synchronous
+    // sample can miss a camera move that is about to begin.
+    const placement = await firefox.callChrome(id => new Promise(resolve => {
+      requestAnimationFrame(() => requestAnimationFrame(() => {
+        const { panTarget } = window.__egdesk.state
+        const bottom = document.getElementById(id).getBoundingClientRect().bottom
+        const dock = document.getElementById('egd-dock').getBoundingClientRect().top
+        resolve({ panTarget: { x: panTarget.x, y: panTarget.y }, clear: bottom <= dock })
+      }))
+    }), id)
+    assert.deepEqual(placement, { panTarget: initial.camera.pan, clear: true })
+    assert.deepEqual(await checkView(peer, subject), geometry)
+    await capture('source')
+    const desk = 'egdesk.desk'
+    const inside = { source: subject, target: desk, relation: 'operates_inside' }
+    const contains = { source: desk, target: subject, relation: 'contains' }
+    const paired = await open(subject, desk)
+    assert.deepEqual(paired.ontology.relations, [inside, contains])
+    assert.deepEqual(maps(await state())[0].ontology.relations, [inside, contains])
+    await capture('desk')
+    await pointer('.egd-ontology-graph-node[data-node-id="egdesk.desk"] .egd-ontology-graph-node-dot', true, 1)
+    assert.deepEqual(maps(await state())[0].ontology, { subjectId: desk, relatedId: subject, relations: [contains, inside] })
+    const same = await open('operation.layer', peer)
+    assert.equal(same.ontology.relations.length, 2)
+    assert.deepEqual(same.ontology.relations.map(e => e.relation).sort(), ['used_by', 'uses'])
+    const visible = await firefox.callChrome(id => {
+      const rows = document.getElementById(id).querySelectorAll('.egd-ontology-graph-relation[data-peer="source.ref"]')
+      return [rows.length, rows[0]?.querySelectorAll('.egd-ontology-graph-facts > span').length]
+    }, id)
+    assert.deepEqual(visible, [1, 1])
+    const index = 'egdesk.ontology.index'
+    const resized = await call('desk_arrange', { placements: [{ cardId: id, x: 130, y: 140, width: 680, height: 660 }] })
+    assert.equal(resized.ok, true)
+    assert.equal((await open(index, subject)).ok, true)
+    const layout = await firefox.callChrome(async id => {
+      await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))
+      const card = document.getElementById(id)
+      const rows = [...card.querySelectorAll('.egd-ontology-graph-relation')]
+      const rect = e => e.getBoundingClientRect()
+      const detail = rect(card.querySelector('.egd-ontology-graph-node-card'))
+      const overlap = e => {
+        const box = rect(e)
+        return Math.min(detail.right, box.right) > Math.max(detail.left, box.left) &&
+          Math.min(detail.bottom, box.bottom) > Math.max(detail.top, box.top)
+      }
+      const graph = [...card.querySelectorAll('.egd-ontology-graph-node')]
+      const rest = rows.find(row => !graph.some(n => n.dataset.nodeId === row.dataset.peer))
+      const facts = {
+        width: card.clientWidth, plotted: graph.length - 1, listed: new Set(rows.map(r => r.dataset.peer)).size,
+        occluded: [...card.querySelectorAll('.egd-ontology-graph-node-dot, .egd-ontology-graph-label-bg, .egd-ontology-graph-meta')].filter(overlap).length,
+        diameter: Math.min(...graph.map(node => rect(node.querySelector('.egd-ontology-graph-node-dot')).width)),
+        peer: rest?.dataset.peer, title: rest?.getAttribute('aria-label'),
+      }
+      rest?.scrollIntoView({ block: 'center' })
+      rest?.focus({ preventScroll: true })
+      return facts
+    }, id)
+    assert.equal(layout.width, 680)
+    assert.equal(layout.occluded, 0)
+    assert.ok(layout.diameter >= 24 && layout.plotted > 1 && layout.listed > layout.plotted)
+    assert.ok(layout.peer && layout.title)
+    const offPlot = '.egd-ontology-graph-relation[data-peer="' + layout.peer + '"]'
+    const priorTrace = await trace()
+    await pointer(offPlot)
+    assert.deepEqual(await trace(), priorTrace)
+    await pointer(offPlot, true)
+    const changed = maps(await state())[0].ontology
+    assert.equal(changed.subjectId, index)
+    assert.equal(changed.relatedId, layout.peer)
+    assert.equal((await trace()).width, '4px')
+    assert.ok(changed.relations.length)
+    assert.deepEqual((await state()).camera, initial.camera)
+  } finally {
+    await stack.teardown()
+  }
+})
+
+test('T3 위키 전용 책상은 첫 브라우저 뒤에 숨지 않고 Firefox 대화상자가 가리면 내용을 읽지 않고 알린다', { timeout: 90000 }, async () => {
+  for (const entry of ['initial', 'project']) {
+    const stack = await bootRealTwoProcessStack({ width: 1366, height: 768, entry })
+    const { firefox, bridge } = stack
+    try {
+      const mcp = createEgdeskMcpServer({ baseUrl: bridge.baseUrl, timeoutMs: 10000 })
+      const guide = async () => JSON.parse((await mcp.callTool('egdesk', {})).content[0].text)
+      const { context, sessionToken } = await guide()
+      const call = async (action, args = {}) => JSON.parse((await mcp.callTool('egdesk', { action, args, sessionToken })).content[0].text)
+      const initial = await call('desk_inspect')
+      if (entry === 'initial') {
+        assert.equal(context.ontologyMapReady, false)
+        assert.equal(context.ontologyMapObstruction, 'initial-browser')
+        assert.deepEqual(context.visibleCards, [])
+        assert.equal(context.visibleCardsRead, false)
+        assert.equal(initial.ontologyMapObstruction, 'initial-browser')
+        assert.equal(initial.cards[0].kind, 'browser')
+        assert.equal((await call('desk_annotate', { kind: 'memo', text: '이 메모는 생기면 안 됩니다' })).code, 'DESK_BEHIND_BROWSER')
+        assert.deepEqual((await call('desk_inspect')).cards, initial.cards)
+        continue
+      }
+      assert.equal(context.ontologyMapReady, true)
+      assert.equal(initial.cards.length, 0)
+      const open = await call('desk_arrange', { openCards: [{ kind: 'ontology', subjectId: 'egdesk.card', relatedId: 'source.ref' }] })
+      assert.equal(open.ontologyInView, true)
+      await firefox.callChrome(() => {
+        const dialog = document.createElementNS('http://www.w3.org/1999/xhtml', 'dialog')
+        dialog.id = 'qa-test-window-modal'
+        dialog.textContent = 'qa-only-dialog-label'
+        document.documentElement.appendChild(dialog)
+        dialog.showModal()
+      })
+      const covered = (await guide()).context
+      assert.equal(covered.ontologyMapReady, false)
+      assert.equal(covered.ontologyMapObstruction, 'window-dialog')
+      assert.deepEqual(covered.screenEvidence, { source: 'obstructed', image: false })
+      assert.equal(covered.visibleCardsRead, false)
+      assert.deepEqual(covered.visibleCards, [])
+      assert.doesNotMatch(JSON.stringify(covered), /qa-only-dialog-label/)
+      assert.equal((await call('desk_inspect')).cards[0].ontologyInView, false)
+      const blocked = await call('desk_annotate', { kind: 'memo', text: '이 메모는 생기면 안 됩니다' })
+      assert.equal(blocked.code, 'DESK_WINDOW_DIALOG')
+      assert.match(blocked.error, /사용자가 창에서 선택/)
+      assert.doesNotMatch(JSON.stringify(blocked), /qa-only-dialog-label/)
+      assert.equal((await call('desk_inspect')).cards.length, 1)
+      await firefox.callChrome(() => {
+        const dialog = document.getElementById('qa-test-window-modal')
+        dialog.close()
+        dialog.remove()
+      })
+      const restored = await call('desk_inspect')
+      assert.equal(restored.ontologyMapObstruction, undefined)
+      assert.equal(restored.cards[0].ontologyInView, true)
+      assert.deepEqual(restored.camera, initial.camera)
+      const uncovered = (await guide()).context
+      assert.equal(uncovered.ontologyMapReady, true)
+      assert.equal(uncovered.screenEvidence.source, 'desk_inspect')
+      assert.equal(uncovered.visibleCardsRead, true)
+      assert.deepEqual(uncovered.visibleCards.map(card => card.cardId), [restored.cards[0].id])
+    } finally {
+      await stack.teardown()
+    }
+  }
+})
+
+test('T3 위키 지도를 축소한 책상 안에 열고 겹치거나 시야를 벗어난 두 끝을 구분한다', { timeout: 60000 }, async () => {
+  const stack = await bootRealTwoProcessStack({ width: 1440, height: 900, resetCameraToUnity: true })
+  const { firefox, bridge } = stack
+  try {
+    const mcp = createEgdeskMcpServer({ baseUrl: bridge.baseUrl, timeoutMs: 10000 })
+    const { sessionToken } = parseMcpToolJson(await mcp.callTool('egdesk', {}))
+    const call = async (action, args = {}) => parseMcpToolJson(await mcp.callTool('egdesk', { action, args, sessionToken }))
+    const open = () => call('desk_arrange', { openCards: [{ kind: 'ontology', subjectId: 'egdesk.card', relatedId: 'source.ref' }] })
+    const read = () => call('desk_inspect')
+    const map = snapshot => snapshot.cards.find(c => c.kind === 'ontology')
+    const pose = (x, y) => firefox.callChrome(async (x, y) => {
+      window.__egdesk.state.setCanvasViewportTarget({ pan: { x, y }, zoom: 0.8 }, { immediate: true })
+      await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))
+    }, x, y)
+    const fill = await call('desk_arrange', { openCards: Array.from({ length: 6 }, (_, i) => ({
+      kind: 'memo', text: '근거 ' + (i + 1), geometry: { x: 120 + (i % 3) * 850, y: 80 + Math.floor(i / 3) * 730, width: 720, height: 570 },
+    })) })
+    assert.equal(fill.createdCardIds.length, 6)
+    await pose(-510, -36)
+    const before = await read()
+    const first = await open()
+    // A full Desk: the map lies on none of the person's cards and moves nothing. It waits out of sight until they go to it.
+    assert.equal(first.ontologyInView, false)
+    assert.match(first.next, /화면 밖.*보기/)
+    const laid = await read()
+    assert.deepEqual(laid.camera, before.camera)
+    assert.deepEqual(laid.cards.filter(c => c.kind === 'memo'), before.cards)
+    assert.equal(map(laid).covers, undefined)
+    const { id, geometry } = map(laid)
+    await firefox.callChrome(() => document.querySelector('[data-testid="agent-desk-show"]').click())
+    await waitUntil(() => firefox.callChrome(id => {
+      const rect = key => document.getElementById(key).getBoundingClientRect()
+      const r = rect(id)
+      return r.left >= 0 && r.right <= window.innerWidth && r.top >= rect('egd-desk-rail').bottom &&
+        r.bottom < rect('egd-dock').top
+    }, id), { label: 'the whole map stands between the rail and the dock after 보기' })
+    assert.equal(map(await read()).ontologyInView, true)
+    const cover = await call('desk_annotate', { kind: 'widget', geometry, spec: RELEASE_VERIFY_BAR_V1_SPEC })
+    assert.ok(cover.createdId)
+    await call('desk_arrange', { placements: [{ cardId: cover.createdId, ...geometry }] })
+    assert.equal(map(await read()).ontologyInView, false)
+    const uncovered = await open()
+    assert.equal(uncovered.ontologyInView, true)
+    assert.equal(uncovered.ontology.reused, true)
+    assert.deepEqual(map(await read()).geometry, geometry)
+    assert.equal(map(await read()).ontologyInView, true)
+    const tied = await call('desk_arrange', { openCards: [{ kind: 'memo', geometry, text: '작업 중' }] })
+    assert.equal(tied.createdCardIds.length, 1)
+    assert.equal((await open()).ontologyInView, false)
+    assert.equal(map(await read()).ontologyInView, false)
+    await pose(3300, 1300)
+    const away = await read()
+    assert.equal(map(away).ontologyInView, false)
+    const quiet = await open()
+    assert.equal(quiet.ontologyInView, false)
+    assert.equal(quiet.ontology.cardId, id)
+    const last = await read()
+    assert.deepEqual(last.camera, away.camera)
+    assert.deepEqual(map(last).geometry, geometry)
+    assert.equal(last.cards.length, before.cards.length + 3)
+  } finally {
+    await stack.teardown()
+  }
+})
+
+test('연결 이름을 짚어 양쪽 메모와 종류를 확인하고 Esc로 취소해도 MCP와 화면의 관계가 일치한다', { timeout: 90000 }, async t => {
+  const stack = await bootRealTwoProcessStack({ width: 1280, height: 800, resetCameraToUnity: true })
+  const { firefox, bridge } = stack
+  try {
+    const mcp = createEgdeskMcpServer({ baseUrl: bridge.baseUrl, timeoutMs: 10000 })
+    const { sessionToken } = parseMcpToolJson(await mcp.callTool('egdesk', {}))
+    const call = async (action, args = {}) => {
+      const result = await mcp.callTool('egdesk', { action, args, sessionToken })
+      assert.notEqual(result.isError, true, action)
+      return parseMcpToolJson(result)
+    }
+    const memo = async (x, text) => (await call('desk_annotate', { kind: 'memo', text,
+      geometry: { x, y: 245, width: 320, height: 224 } })).createdId
+    const from = await memo(230, '회의록 기준\n본문은 세 줄로 요약합니다.')
+    const to = await memo(800, '회의록 초안\n결정\n담당\n기한')
+    const { connector } = await call('desk_connect', { from, to, label: '분량 기준' })
+    await call('desk_connect', { action: 'update', id: connector.id, kind: 'reference', state: 'done' })
+    const before = await call('desk_inspect')
+    assert.deepEqual(before.cards.map(c => c.title), ['회의록 기준', '회의록 초안'])
+    assert.equal(before.connectors[0].kind, 'reference')
+    const inspect = () => firefox.callChrome(() => {
+      const button = document.querySelector('.egd-desk-connector-label-btn')
+      const group = document.querySelector('.egd-desk-connector-group')
+      if (!button || !group) return null
+      const { x, y, width, height } = button.getBoundingClientRect()
+      const editor = document.querySelector('.egd-conn-inline-edit .egd-conn-inline-input')
+      const cx = Math.floor(x + width / 2), cy = Math.floor(y + height / 2)
+      return { x: cx, y: cy, width, height, hit: document.elementFromPoint(cx, cy) === button,
+        clipped: button.scrollWidth > button.clientWidth,
+        title: button.title, aria: button.getAttribute('aria-label'), text: button.textContent,
+        kind: group.getAttribute('data-connector-kind'), focused: document.activeElement === button,
+        editing: !!editor && document.activeElement === editor, value: editor?.value || '' }
+    })
+    const input = async device => {
+      try { await firefox.send('WebDriver:PerformActions', { actions: [device] }) }
+      finally { await firefox.send('WebDriver:ReleaseActions', {}) }
+    }
+    const pointer = actions => input({ type: 'pointer', id: 'mouse', parameters: { pointerType: 'mouse' }, actions })
+    const until = (label, test) => waitUntil(async () => { const value = await inspect(); return value && test(value) && value },
+      { label, timeoutMs: 4000 })
+    const pill = await until('Visible reference link', state => state.kind === 'reference' && state.hit)
+    const move = { type: 'pointerMove', origin: 'viewport', x: pill.x, y: pill.y, duration: 40 }
+    await pointer([move])
+    const hover = await until('Endpoint names on hover', state => state.aria?.includes('참조'))
+    for (const field of [hover.title, hover.aria]) assert.match(field, /분량 기준.*참조.*회의록 기준 → 회의록 초안.*완료/u)
+    const scale = await firefox.callChrome(() => ({
+      zoom: window.__egdesk.state.zoom,
+      browserZoom: window.browsingContext?.fullZoom ?? window.docShell?.browsingContext?.fullZoom ?? null,
+    }))
+    assert.deepEqual(scale, { zoom: 1, browserZoom: 1 })
+    const boxes = []
+    for (const selector of ['.egd-desk-connector-dot', '.egd-desk-connector-label-btn', '.egd-conn-remove-btn']) {
+      const region = clickableRegion(await firefox.callChrome(hitMap, selector))
+      assert.ok(region?.box, selector)
+      boxes.push(region.box)
+    }
+    const measures = boxes.map((box, index) => {
+      const spacing = targetSpacing(box, boxes.filter((_, other) => index !== other))
+      return { ...box, ...spacing, ...targetSize({ ...box, ...scale, ...spacing }) }
+    })
+    t.diagnostic(JSON.stringify({ targets: measures }))
+    assert.deepEqual([hover.x, hover.y], [pill.x, pill.y])
+    assert.equal(pill.clipped || hover.clipped, false)
+    assert.ok(measures.every(target => target.atLeast24OrSpaced))
+    await pointer([move, { type: 'pointerDown', button: 0 }, { type: 'pointerUp', button: 0 }])
+    const edit = await until('Inline label input', state => state.editing)
+    assert.equal(edit.value, '분량 기준')
+    const dir = process.env.EGDESK_QA_CAPTURE_UIUX === '1' ? createPrivateTmpDir('desk-link-') : null
+    const snap = async name => {
+      if (!dir) return
+      const shot = await firefox.send('WebDriver:TakeScreenshot', { full: false, hash: false })
+      fs.writeFileSync(path.join(dir, name + '.png'), Buffer.from(shot.value, 'base64'), { flag: 'wx', mode: 0o600 })
+    }
+    if (dir) t.diagnostic('QA connection ' + dir)
+    await snap('edit')
+    await input({ type: 'key', id: 'keyboard', actions: [
+      { type: 'keyDown', value: '\uE00C' }, { type: 'keyUp', value: '\uE00C' },
+    ] })
+    const after = await until('Connector focus after Escape', state => !state.editing && state.focused)
+    await snap('after')
+    assert.equal(after.text, pill.text)
+    assert.equal(after.aria, hover.aria)
+    const readback = await call('desk_inspect')
+    assert.deepEqual(readback.camera, before.camera)
+    assert.deepEqual(readback.cards, before.cards)
+    assert.deepEqual(readback.connectors, before.connectors)
+    t.diagnostic(JSON.stringify({ click: { x: pill.x, y: pill.y, width: pill.width, height: pill.height }, focusRestored: after.focused }))
+    const third = (await call('desk_annotate', { kind: 'memo', text: '검토 의견\n세 줄을 확인했습니다.',
+      geometry: { x: 800, y: 542, width: 320, height: 156 } })).createdId
+    await call('desk_connect', { from: to, to: third, label: '검토 요청', kind: 'deliverable' })
+    const arranged = await call('desk_inspect')
+    const trace = () => firefox.callChrome(() => {
+      const ids = selector => Array.from(document.querySelectorAll(selector), el => el.id).sort()
+      const cards = '.egd-canvas-card'
+      const descriptions = Array.from(document.querySelectorAll(cards + '[aria-description]'),
+        el => [el.id, el.getAttribute('aria-description')])
+      return { peers: ids(cards + '[data-connector-related]'), descriptions,
+        labels: Array.from(document.querySelectorAll('.egd-desk-connector-pill[data-connector-related] .egd-desk-connector-label-btn'),
+          el => el.textContent).sort() }
+    })
+    const point = async id => {
+      const pos = await firefox.callChrome(key => {
+        const r = document.getElementById(key).getBoundingClientRect()
+        return { x: Math.round(r.x + r.width / 2), y: Math.round(r.y + r.height / 2) }
+      }, id)
+      await pointer([{ ...move, ...pos }])
+      return waitUntil(async () => {
+        const state = await trace()
+        return state.descriptions.some(([key]) => id === key) && state
+      }, { label: 'Card relations for ' + id, timeoutMs: 2000 })
+    }
+    const first = await point(from)
+    assert.deepEqual(first.peers, [to])
+    assert.deepEqual(first.labels, ['분량 기준'])
+    assert.doesNotMatch(JSON.stringify(first), /검토 의견/u)
+    const middle = await point(to)
+    assert.deepEqual(middle.peers, [from, third].sort())
+    assert.deepEqual(middle.labels, ['검토 요청', '분량 기준'])
+    assert.match(middle.descriptions[0][1], /참조.*회의록 기준 → 회의록 초안.*전달.*회의록 초안 → 검토 의견/u)
+    await snap('relations')
+    const markPrivate = hidden => firefox.callChrome((key, value) => {
+      const card = document.getElementById(key)
+      if (value) card.dataset.private = 'true'
+      else delete card.dataset.private
+      window.__egdesk.state.canvasConnectors.syncAll()
+      return true
+    }, third, hidden)
+    await markPrivate(true)
+    const masked = await trace()
+    assert.deepEqual(masked.peers, [from])
+    assert.deepEqual(masked.labels, ['분량 기준'])
+    assert.doesNotMatch(JSON.stringify(masked), /검토 의견/u)
+    await markPrivate(false)
+    assert.deepEqual(await trace(), middle)
+    await pointer([{ ...move, x: 600, y: 645 }, { type: 'pointerDown', button: 0 }, { type: 'pointerUp', button: 0 }])
+    assert.deepEqual(await trace(), { peers: [], labels: [], descriptions: [] })
+    const left = await call('desk_inspect')
+    assert.deepEqual(left.camera, arranged.camera)
+    assert.deepEqual(left.cards, arranged.cards)
+    assert.deepEqual(left.connectors, arranged.connectors)
+  } finally { await stack.teardown() }
+})
+
+// 실제 보드 목록을 열고 돌아오는 동안 같은 물건의 값과 위치가 남는지 본다.
+// 시험용 자료만 쓰며 화면과 동작 기록은 명시한 경우에만 격리된 임시 폴더에 남긴다.
+test('비교표를 읽던 중 보드 목록을 열고 Esc로 돌아와 화면과 MCP에서 같은 값을 읽는다', { timeout: 90000 }, async t => {
+  const stack = await bootRealTwoProcessStack({ width: 1280, height: 800, resetCameraToUnity: true })
+  const { firefox, bridge } = stack
+  const button = '[data-testid="rail-board-list"]'
+  try {
+    const dir = process.env.EGDESK_QA_CAPTURE_UIUX === '1' ? createPrivateTmpDir('desk-uiux-') : null
+    if (dir) t.diagnostic('QA capture ' + dir)
+    const snap = async name => {
+      await firefox.callChrome(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve(true)))))
+      if (dir) {
+        const shot = await firefox.send('WebDriver:TakeScreenshot', { full: false, hash: false })
+        fs.writeFileSync(path.join(dir, name + '.png'), Buffer.from(shot.value, 'base64'), { flag: 'wx', mode: 0o600 })
+      }
+    }
+    const mcp = createEgdeskMcpServer({ baseUrl: bridge.baseUrl, timeoutMs: 10000 })
+    const guide = parseMcpToolJson(await mcp.callTool('egdesk', {}))
+    assert.equal(guide.context.screenOpen, true)
+    const call = async (action, args) => {
+      const res = await mcp.callTool('egdesk', { action, args, sessionToken: guide.sessionToken })
+      assert.notEqual(res.isError, true, res.content[0].text.slice(0, 240))
+      return parseMcpToolJson(res)
+    }
+    const spec = {
+      id: 'travel-table', widgetType: 'compare', variant: 'matrix', title: '이동 방법', columns: ['비용', '시간'],
+      rows: [{ label: '기차', cells: ['3만 원', '한 시간'] }, { label: '버스', cells: ['2만 원', '두 시간'] }],
+    }
+    const { createdId } = await call('desk_annotate', { kind: 'widget', spec, placementIntent: { relation: 'auto', topic: spec.title } })
+    assert.ok(createdId)
+    const read = async () => {
+      const card = await call('egdesk_read_card', { cardId: createdId })
+      return card.status === 'read' ? card.visibleText : null
+    }
+    const capture = () => firefox.callChrome((id, selector) => {
+      const el = document.getElementById(id)
+      const state = window.__egdesk.state
+      const box = ({ x, y, width: w, height: h }) => ({ x, y, w, h })
+      const body = el.querySelector('.egd-widget-card-body')
+      const walker = document.createTreeWalker(body, NodeFilter.SHOW_TEXT)
+      const visible = item => item.checkVisibility({ opacityProperty: true, visibilityProperty: true })
+      const lines = Array.from(body.querySelectorAll('table, button, svg')).filter(visible)
+        .map(item => box(item.getBoundingClientRect())).filter(item => item.w && item.h)
+      const rows = Array.from(el.querySelectorAll('tbody tr'), tr => Array.from(tr.cells, cell => cell.innerText.trim()))
+      while (walker.nextNode()) {
+        const parent = walker.currentNode.parentElement
+        if (!walker.currentNode.textContent.trim() || parent.closest('table,button,svg') || !visible(parent)) continue
+        const range = document.createRange()
+        range.selectNodeContents(walker.currentNode)
+        for (const r of range.getClientRects()) if (r.width && r.height) lines.push(box(r))
+      }
+      return { position: box(el.getBoundingClientRect()), view: box(body.getBoundingClientRect()), text: el.innerText,
+        lines, pan: { x: state.pan.x, y: state.pan.y },
+        zoom: state.zoom, browserZoom: window.browsingContext?.fullZoom ?? window.docShell?.browsingContext?.fullZoom ?? null,
+        rows, vw: window.innerWidth, vh: window.innerHeight,
+        focused: document.activeElement === document.querySelector(selector) }
+    }, createdId, button)
+    const beforeText = await waitUntil(read, { timeoutMs: 5000, label: 'MCP comparison card' })
+    await snap('before')
+    const before = await capture()
+    const hit = clickableRegion(await firefox.callChrome(hitMap, button))
+    assert.ok(hit?.box, '보드 목록을 실제로 누를 수 있어야 한다')
+    const { zoom, browserZoom, vw, vh } = before
+    assert.deepEqual([vw, vh, zoom, browserZoom], [1280, 800, 1, 1])
+    const row = { screen: 'desk', task: 'return', agent: 'driver', run: 1, zoom, browserZoom, vw, vh }
+    const actions = [{ ...row, seq: 1, kind: 'click', target: 'boards', ...hit.box, expect: 'open', shot: dir ? 'before.png' : null }]
+    const perform = async input => {
+      try { await firefox.send('WebDriver:PerformActions', { actions: [input] }) }
+      finally { await firefox.send('WebDriver:ReleaseActions', {}) }
+    }
+    const click = ({ x, y, w, h }) => perform({ type: 'pointer', id: 'mouse', parameters: { pointerType: 'mouse' }, actions: [
+      { type: 'pointerMove', origin: 'viewport', x: Math.floor(x + w / 2), y: Math.floor(y + h / 2), duration: 0 },
+      { type: 'pointerDown', button: 0 }, { type: 'pointerUp', button: 0 },
+    ] })
+    const press = (...keys) => perform({ type: 'key', id: 'keyboard', actions: keys.flatMap(value => [
+      { type: 'keyDown', value }, { type: 'keyUp', value },
+    ]) })
+    await click(hit.box)
+    const panel = open => waitUntil(() => firefox.callChrome(expected => {
+      const visible = !!document.getElementById('egd-agenda-switcher')?.getClientRects().length
+      return visible === expected
+    }, open), { timeoutMs: 3000, label: 'Board list visible ' + open })
+    await panel(true)
+    Object.assign(actions[0], { actual: 'open', match: 'same', missed: false })
+    await snap('boards')
+    actions.push({ ...row, seq: 2, kind: 'key', keys: 1, expect: 'close' })
+    await press('\uE00C')
+    await panel(false)
+    Object.assign(actions[1], { actual: 'close', match: 'same' })
+    await snap('after')
+    const after = await capture()
+    const afterText = await read()
+    for (const [screen, api] of [[before, beforeText], [after, afterText]]) {
+      const expected = spec.rows.map(item => [item.label, ...item.cells])
+      assert.deepEqual(screen.rows, expected, '비교표 행의 항목과 값이 같은 순서로 보여야 한다')
+      assert.deepEqual(api, [...spec.columns, ...expected.flat()], 'MCP도 같은 행을 같은 순서로 읽어야 한다')
+    }
+    const fact = ({ position, text, zoom, pan }, api) => ({ position, text, zoom, pan, api })
+    const compared = compareFacts(fact(before, beforeText), fact(after, afterText))
+    const restored = clickableRegion(await firefox.callChrome(hitMap, button))
+    actions.push({ ...row, seq: 3, kind: 'interrupt', kept: compared.same, lost: compared.changed, returnSteps: 1, covered: !restored?.box })
+    const metrics = measureActions(actions, { correctFirst: ['boards'], completed: compared.changed.length === 0 && after.focused })
+    const space = contentSpace(before.view, before.lines)
+    t.diagnostic(JSON.stringify({ vw, vh, zoom, browserZoom, fraction: hit.fraction, focused: after.focused, space, metrics }))
+    if (dir) fs.writeFileSync(path.join(dir, 'actions.jsonl'), actions.map(e => JSON.stringify(e) + '\n').join(''), { flag: 'wx', mode: 0o600 })
+    assert.deepEqual(compared.changed, [])
+    assert.deepEqual(compared.unknown, [])
+    assert.ok(after.focused, '보드 목록을 닫으면 그 단추로 초점이 돌아온다')
+    assert.ok(restored?.box)
+    assert.ok(space && space.horizontal > 0 && space.vertical > 0)
+
+    // 고쳐 보기 회차의 일부러 틀린 입력은 앞 회차의 동작 수에 넣지 않는다.
+    await snap('edit')
+    const zoomButton = '[data-testid="canvas-zoom-value"]'
+    const zoomHit = clickableRegion(await firefox.callChrome(hitMap, zoomButton))
+    assert.ok(zoomHit?.box)
+    const neighbors = []
+    for (const label of ['캔버스 축소', '캔버스 확대', '열린 창 전체 보기']) {
+      const neighbor = clickableRegion(await firefox.callChrome(hitMap, '#egd-zoom-indicator button[aria-label="' + label + '"]'))
+      assert.ok(neighbor?.box)
+      neighbors.push(neighbor.box)
+    }
+    const spacing = targetSpacing(zoomHit.box, neighbors)
+    const size = targetSize({ ...zoomHit.box, zoom, browserZoom, ...spacing })
+    await click(zoomHit.box)
+    const wrong = ['5', '0', '0', '\uE007']
+    await press(...wrong)
+    const zoomField = () => firefox.callChrome(() => {
+      const input = document.querySelector('[data-testid="canvas-zoom-input"]')
+      return { open: !input.hidden, invalid: input.getAttribute('aria-invalid'), focused: input === document.activeElement,
+        selected: input.value.slice(input.selectionStart, input.selectionEnd), zoom: window.__egdesk.state.zoom }
+    })
+    await snap('invalid')
+    assert.deepEqual(await zoomField(), { open: true, invalid: 'true', focused: true, selected: '500', zoom: 1 })
+    const fix = ['8', '0', '\uE007']
+    await press(...fix)
+    await waitUntil(() => firefox.callChrome(() => Math.abs(window.__egdesk.state.zoom - 0.8) < 0.001 &&
+      document.querySelector('[data-testid="canvas-zoom-value"]').textContent === '80%'), { timeoutMs: 4000, label: 'Corrected zoom' })
+    await snap('corrected')
+    const corrected = await zoomField()
+    assert.equal(corrected.open, false)
+    assert.equal(corrected.invalid, null)
+    assert.deepEqual(await read(), beforeText)
+    const recovery = { ...row, task: 'correct' }
+    if (dir) {
+      const events = [
+        { ...recovery, seq: 1, kind: 'click', target: 'zoom', ...zoomHit.box, ...spacing, shot: 'edit.png' },
+        { ...recovery, seq: 2, kind: 'key', target: 'zoom', keys: wrong.length, deliberateMistake: true, actual: 'invalid', shot: 'invalid.png' },
+        { ...recovery, seq: 3, kind: 'key', target: 'zoom', keys: fix.length, actual: 'corrected', shot: 'corrected.png' },
+      ]
+      fs.writeFileSync(path.join(dir, 'correct.jsonl'), events.map(e => JSON.stringify(e) + '\n').join(''), { flag: 'wx', mode: 0o600 })
+    }
+    t.diagnostic('배율 잘못 입력 뒤 복구 ' + JSON.stringify({ zoom: corrected.zoom, keys: fix.length, button: zoomHit.box, spacing, size }))
+  } finally {
+    await stack.teardown()
+  }
+})
 
 // ============================================================================
 // TEST 2: Real-Firefox 1440x900 Default-Boot Defect-Proof Regression Gates

@@ -1,0 +1,182 @@
+{
+  "version": 1,
+  "about": "Antigravity 대화, 재개, 승인과 카드 읽기",
+  "pages": [
+    {
+      "id": "protocol/antigravity-resume-fallback",
+      "kind": "protocol",
+      "area": "chat",
+      "rankTier": 4,
+      "docStatus": "Locked",
+      "title": "Antigravity 방을 다시 열 때 기존 세션과 요약 복원",
+      "readWhen": "브리지를 다시 켜거나 유휴 뒤 Antigravity 대화를 이어 갈 때, 지난 답이 현재 턴에 섞이거나 로그인이 필요한 경우",
+      "aliases": [
+        "THREAD_RESUME_UNAVAILABLE",
+        "summary_fallback",
+        "session/load Antigravity",
+        "ANTIGRAVITY_RESUME"
+      ],
+      "summary": "공식 세션 복원을 우선하고, 설정된 경우에 한해 지난 공개 대화의 제한된 요약을 한 번 붙인다.",
+      "body": [
+        "- 같은 방은 최대 두 프로세스 상주, 유휴 5분 종료 정책 안에서 기존 ACP 세션을 이어 쓴다. 다시 시작하면 저장한 작업 폴더와 세션을 `session/load`에 넘기고 돌아오는 과거 `session/update`는 활성 턴에 섞지 않는다.",
+        "- 복원이 안 되면 기본은 `THREAD_RESUME_UNAVAILABLE`다. `EGDESK_ENGINE_ANTIGRAVITY_RESUME=on`에서만 비인증 실패나 미지원 때 새 세션을 열고 첫 `session/prompt`에 최근 공개 24마디, 한 마디 1,200자, 전체 12,000자 이내 이력을 신뢰하지 않는 데이터로 넣는다.",
+        "- 현재 진행 중인 메시지, 비공개 생각, 중간 도구 결과는 복원 요약에 넣지 않는다. 401은 `ENGINE_LOGIN_REQUIRED`로 알린다. 세션을 그대로 잇는 `session_load`와 공개 메시지만 넘기는 `summary_fallback`은 서로 다른 상태로 남긴다."
+      ],
+      "sources": [
+        {
+          "path": "apps/firefox-ui-demo/docs/design/EGDESK_ENGINE_ANTIGRAVITY.md",
+          "headings": [
+            "신규 모듈 (`apps/firefox-ui-demo/helper/`)",
+            "4. ACP 프로토콜 매핑 상세",
+            "실제 `agy acp` 1.5.24 확인 결과 (빈 임시 폴더, 단회 실행)",
+            "남은 한계 및 다음 단계"
+          ],
+          "sha256": "e18fafb97cb3d2cb5714aedc7ebc5edeec0617a973a58a6bb716c886a54ef2a9"
+        }
+      ],
+      "links": [
+        "rule/bridge-engines"
+      ]
+    },
+    {
+      "id": "protocol/antigravity-cancel-and-errors",
+      "kind": "protocol",
+      "area": "chat",
+      "rankTier": 4,
+      "docStatus": "Locked",
+      "title": "Antigravity 중단이 끝나는 때와 남는 오류 종류",
+      "readWhen": "Antigravity 작업 중 멈춤을 눌러도 말풍선이 남거나, 한도 초과와 로그인 또는 프로세스 종료를 화면에서 구별할 때",
+      "aliases": [
+        "interruptSettleMs",
+        "ANTIGRAVITY_QUOTA_EXCEEDED",
+        "Antigravity 중단",
+        "session/cancel"
+      ],
+      "summary": "취소와 오류를 현재 실행에만 반영하고 다른 엔진은 계속 쓰게 한다.",
+      "body": [
+        "- `session/prompt` 시작에서 작업 중 표시를 내고 들어오는 메시지 조각을 대화 본문에 이어 준다. 생각 조각은 본문에 내지 않고, 도구 활동은 내용을 복사하지 않은 메타데이터로 번역한다.",
+        "- 중단 요청은 `session/cancel`로 보내고 15초 안에 닫히지 않으면 그 프로세스를 끝내고 턴을 `interrupted`로 마무리한다. `cancelled` 결과를 완료 성공으로 읽지 않는다.",
+        "- 401은 `ENGINE_LOGIN_REQUIRED`, 429나 `RESOURCE_EXHAUSTED`는 `ANTIGRAVITY_QUOTA_EXCEEDED`다. 예상치 못한 프로세스 종료는 현재 진행 턴의 `RUNTIME_LOST`와 대기 승인 정리로 제한한다. 이 상태를 전체 브리지의 실패로 표시하지 않는다."
+      ],
+      "sources": [
+        {
+          "path": "apps/firefox-ui-demo/docs/design/EGDESK_ENGINE_ANTIGRAVITY.md",
+          "headings": [
+            "4. ACP 프로토콜 매핑 상세"
+          ],
+          "sha256": "c26ddd3eba119c3d23be847b9b73ddf0478069e9b59baaf4f82a6e814cb8f111"
+        }
+      ],
+      "links": [
+        "rule/bridge-engines"
+      ]
+    },
+    {
+      "id": "protocol/antigravity-once-approval",
+      "kind": "protocol",
+      "area": "chat",
+      "rankTier": 4,
+      "docStatus": "Locked",
+      "title": "Antigravity 도구 요청과 한 번만 승인하는 카드",
+      "readWhen": "Antigravity가 명령이나 파일 변경을 요청할 때 승인 카드를 띄우거나, 읽기 도구의 자동 허용 범위와 거절을 고칠 때",
+      "aliases": [
+        "session/request_permission",
+        "allow_once Antigravity",
+        "allowSingleToolReadOnlyMcp",
+        "Antigravity 승인 카드"
+      ],
+      "summary": "변경 요청은 기존 승인 카드에서 한 번만 받으며, 확인할 수 없는 요청은 거절한다.",
+      "body": [
+        "- `execute`는 명령 실행 승인 카드, `edit`·`delete`·`move`는 파일 변경 승인 카드로 보낸다. 사용자가 승인하면 정확한 `allow_once` 옵션, 거절이면 `reject_once` 또는 취소, 취소면 `cancelled`를 보낸다.",
+        "- 지원하지 않는 종류, 일회성 옵션 누락, 잘못된 형식, 기다림 한도를 넘은 요청은 거절하고 비민감 활동에 기록한다. 이 승인 흐름에 영구 허용을 자동으로 위임하지 않는다.",
+        "- 단일 `egdesk` 환경에서는 해당 읽기 정책이 켜진 때에만 지침 호출과 허용 목록의 카드·온톨로지 읽기를 한 번 허용한다. 이름과 동작 종류가 모두 맞아야 한다. 클릭·입력·파일 변경 권한으로 확대하지 않는다."
+      ],
+      "sources": [
+        {
+          "path": "apps/firefox-ui-demo/docs/design/EGDESK_ENGINE_ANTIGRAVITY.md",
+          "headings": [
+            "4. ACP 프로토콜 매핑 상세",
+            "7. 단일 도구 MCP 자동 주입 연동 동작 (2026-12-15)"
+          ],
+          "sha256": "bbd2c3b930be36d978e93ff04153c8bd7e5e7737ac2a30e13f8a9d8704864766"
+        }
+      ],
+      "links": [
+        "rule/bridge-engines",
+        "protocol/desk-mcp"
+      ]
+    },
+    {
+      "id": "protocol/antigravity-live-card-reading",
+      "kind": "protocol",
+      "area": "browser",
+      "rankTier": 4,
+      "docStatus": "Locked",
+      "title": "Antigravity가 실제 본문을 읽을 수 있는 브라우저 카드",
+      "readWhen": "옆에 열린 페이지가 제목만 나오거나, 로그인으로 이동한 카드의 본문을 반환하거나, 읽기 선택없이 DOM을 읽으려 할 때",
+      "aliases": [
+        "BROWSER_CARD_OPAQUE",
+        "metadata_only Antigravity",
+        "ANTIGRAVITY_MCP_LIVE",
+        "egdesk_browser_observe"
+      ],
+      "summary": "명시 선택된 읽기 카드만 관찰하고 본문을 읽지 못하면 메타데이터와 오류를 구별한다.",
+      "body": [
+        "- 상위 엔진이 켜지고 `EGDESK_ENGINE_ANTIGRAVITY_MCP`와 `EGDESK_ENGINE_ANTIGRAVITY_MCP_LIVE`가 모두 `on`이며 사용자가 읽기(`observe`)로 고른 브라우저만 `egdesk_browser_observe`에 연결한다. 읽기는 120줄, 줄당 240자, 합계 12,000자까지 반환한다.",
+        "- 연결 전, 관찰 전후에 로그인·불투명 URL과 http(s) 밖을 걸러 낸다. 관찰 도중 그곳으로 이동하면 본문을 비우고 `BROWSER_CARD_OPAQUE`를 반환한다. UI가 끊기거나 늦으면 알려진 자료만 `metadata_only`와 빈 본문으로 반환하고 이유를 남긴다.",
+        "- 종료나 중단은 바인딩을 해제한다. §6의 확인 범위는 이 경로의 스텁 시험과 실물 대기다. 현재 실제로 읽었는지는 해당 카드와 도구 왕복에서 확인한다."
+      ],
+      "sources": [
+        {
+          "path": "apps/firefox-ui-demo/docs/design/EGDESK_ENGINE_ANTIGRAVITY.md",
+          "headings": [
+            "신규 모듈 (`apps/firefox-ui-demo/helper/`)",
+            "4. ACP 프로토콜 매핑 상세",
+            "남은 한계 및 다음 단계"
+          ],
+          "sha256": "e7cb8f3f77bffb83c1cfb69b5eabe70fafabd3a822812e8520c245d69acc4ed1"
+        }
+      ],
+      "links": [
+        "rule/bridge-engines",
+        "protocol/browser-agent"
+      ]
+    },
+    {
+      "id": "protocol/antigravity-mcp-transport",
+      "kind": "protocol",
+      "area": "bridge",
+      "rankTier": 4,
+      "docStatus": "Locked",
+      "title": "Antigravity에 붙는 카드 MCP의 전송과 수명",
+      "readWhen": "agy가 HTTP MCP를 광고하지 않거나 루프백 연결을 놓칠 때, MCP flags를 끈 뒤 등록과 상태가 어떻게 달라지는지 고칠 때",
+      "aliases": [
+        "McpServerStdio Antigravity",
+        "mcpCapabilities.http",
+        "X-EGDesk-Mcp-Nonce",
+        "egdesk-cards"
+      ],
+      "summary": "ACP가 지원을 밝힌 전송만 사용하고 카드 읽기 서버는 해당 세션에 한정한다.",
+      "body": [
+        "- HTTP를 ACP가 지원하면 루프백 HTTP, 지원하지 않으면 공식 MCP stdio 항목으로 Node 중계기를 붙인다. 카드 서버는 127.0.0.1 임시 포트에만 뜨고 Host와 세션의 24바이트 난수 논스를 검사한다. 세션 해제, 프로세스 종료, `dispose`에서 논스를 버린다.",
+        "- 원래의 카드 서버는 목록과 읽기만 등록한다. 미지원 선택 메서드의 `-32601`과 실제 도구 거부를 같은 카운터로 합치지 않는다. 단일 도구 래퍼를 쓰면 지침을 먼저 받은 뒤 허용된 읽기 action으로 접근한다.",
+        "- `EGDESK_ENGINE_ANTIGRAVITY`를 끄면 등록, 라우트와 상태가 빠진다. 하위 읽기·재개 플래그는 정확히 `on`이어야 켜진다. 설정 문구는 `ANTIGRAVITY_UI_TEXT`에 묶는다."
+      ],
+      "sources": [
+        {
+          "path": "apps/firefox-ui-demo/docs/design/EGDESK_ENGINE_ANTIGRAVITY.md",
+          "headings": [
+            "4. ACP 프로토콜 매핑 상세",
+            "5. 플래그 꺼짐 동일성 및 회귀 보호",
+            "7. 단일 도구 MCP 자동 주입 연동 동작 (2026-12-15)"
+          ],
+          "sha256": "4d0777cee461388b82ca686a00321542d3662c26f042b2d64d77502176b8e695"
+        }
+      ],
+      "links": [
+        "rule/bridge-engines",
+        "protocol/desk-mcp"
+      ]
+    }
+  ]
+}

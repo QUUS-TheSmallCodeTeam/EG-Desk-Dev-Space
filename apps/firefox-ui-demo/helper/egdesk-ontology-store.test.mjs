@@ -252,3 +252,32 @@ test('two open connections seed once without overwriting, and archive damage fai
   rejects(() => first.exportArchive(), 'ONTOLOGY_STORE_CORRUPT');
   rejects(() => second.importGraph(graph()), 'ONTOLOGY_STORE_CORRUPT');
 });
+
+test('ontology_code_links table stays compatible with user_version=1 and never alters readGraph or archive counts', t => {
+  const { open, dbPath } = fixture(t);
+  const store = open();
+  const input = graph();
+  store.importGraph(input, { rawGraphJson: rawGraph });
+  const link = store.upsertCodeLink({
+    conceptId: input.nodes[0].id,
+    repoId: '7453f0f3',
+    filePath: 'apps/firefox-ui-demo/helper/egdesk-ontology-store.mjs',
+    symbolName: 'OntologyStore',
+    fingerprint: 'fp-store-1',
+    relation: 'implemented_in',
+  });
+  assert.equal(link.created, true);
+  assert.deepEqual(store.readGraph(), input);
+  assert.equal(store.integrity().ok, true);
+  store.close();
+
+  const db = new DatabaseSync(dbPath);
+  try {
+    assert.equal(db.prepare('PRAGMA user_version').get().user_version, ONTOLOGY_STORE_SCHEMA_VERSION);
+  } finally {
+    db.close();
+  }
+  const reopened = open();
+  assert.equal(reopened.listCodeLinks({ conceptId: input.nodes[0].id }).length, 1);
+  assert.equal(reopened.integrity().ok, true);
+});

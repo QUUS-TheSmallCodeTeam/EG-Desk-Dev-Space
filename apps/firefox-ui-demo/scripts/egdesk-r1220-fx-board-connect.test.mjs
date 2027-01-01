@@ -11,7 +11,7 @@ function between(first, last) {
   return source.slice(i, j);
 }
 const setup = between('    const atomicUndoSnapshots = new Map();', '    const undoLayout = () =>');
-const connect = between("    if (op === 'connect') {", "    if (op === 'annotate') {");
+const connect = between("    if (op === 'connect') {", "    if (op === 'annotate' || op === 'annotate_target') {");
 const edge = (id, from = 'a', to = 'b') => ({ id, from:{kind:'card', id:from}, to:{kind:'card', id:to}, label:'old' });
 function fixture() {
   const raw = CanvasConnectors.createCanvasConnectorStore();
@@ -20,11 +20,13 @@ function fixture() {
   const state = { canvasConnectors:store };
   const history = CanvasLayout.createLayoutHistory();
   const tool = new Function('state','history','CanvasConnectors','CanvasLayout', `
+    const window = globalThis;
     const cloneJson = structuredClone, stripProtoKeys = structuredClone, sanitizeDeskSafeId = x => x;
     const refreshDeskMinimap = () => {}, scheduleDeskSessionSave = () => {};
     ${setup}
     return (safePayload, token) => {
-      const op = 'connect', activeBoardId = 'board', enforceVpcBoardScope = () => null, safeUndoGroupId = () => token;
+      const op = 'connect', activeBoardId = 'board', rollbackBoardId = 'board', hand = null, isCardHumanLocked = () => false, enforceVpcBoardScope = () => null, safeUndoGroupId = () => token;
+      const document = { getElementById: () => null }, isDeskCanvasCard = () => true; // every card joined here is on the desk
       ${connect}
     };`)(state,history,CanvasConnectors,CanvasLayout);
   const apply = dir => {
@@ -35,7 +37,7 @@ function fixture() {
   function recordSnapshot(id, token) {
     const before = store.serialize();
     assert.ok(store.update(id,{label:'new'}).ok);
-    state.recordAtomicUndoGroup(token,{before:{connectors:before}, after:{connectors:store.serialize()}});
+    state.recordAtomicUndoGroup(token,{rollbackBoardId:'board', before:{connectors:before}, after:{connectors:store.serialize()}}); // the same Board as the step it joins
   }
   return { store,history,apply,recordSnapshot,run: (payload, token = 'group') => assert.ok(tool(payload, token).ok) };
 }

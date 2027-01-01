@@ -3,24 +3,56 @@ import assert from 'node:assert/strict'
 import { fixtureRepo, hookRunner, bytesContain, fakeSecrets, mcpClient } from './helpers.mjs'
 import { runAntigravityHook } from '../src/hooks.mjs'
 import { openDevWikiStore } from '../src/store.mjs'
-import { actionGuidance, beforeActionGuidance, directFeedbackGuidance, feedbackCue, questionGuidance,
-  resourceInstruction, workingPrinciple } from '../src/resource-guidance.mjs'
+import { beforeActionGuidance, directFeedbackGuidance, feedbackCue, questionGuidance,
+  resourceInstruction, resourcePointer, RESOURCE_PAGE, workingPrinciple } from '../src/resource-guidance.mjs'
 
-test('일의 목적과 시간, 기회비용, 검증의 가치를 자원 단어 없이도 시작할 때 전달한다', () => {
+const generalAdvice = /최신 지시|예고한 검사|예고와 적용|가설을 재검토|되돌릴 비용|기다림과 재작업/
+
+test('대화를 열 때 다음 행동을 고르는 기준이 어디 있는지 한 번만 알린다', () => {
   const { env, root } = fixtureRepo()
   const run = hookRunner(env, root)
-  for (const part of ['최신 지시', '관측과 가정', '예고와 적용', '사용자가 원하는 결과', '품질', '기다림과 재작업', '미뤄질 일', '기기 여력과 비용', 'API', '구독 주기', '필수 검증']) {
-    assert.ok(workingPrinciple.includes(part))
-  }
   const start = run('SessionStart')
-  assert.ok(start.includes(workingPrinciple) && start.length <= 4500)
+  assert.ok(start.includes(resourcePointer) && start.length <= 4500)
   assert.equal(run('SessionStart', { source: 'resume' }), '')
   const child = { agent_id: 'w', agent_type: 'review' }
   const assigned = run('SubagentStart', child)
-  assert.ok(assigned.includes(workingPrinciple) && assigned.length <= 6000)
+  assert.ok(assigned.includes(resourcePointer) && assigned.length <= 6000)
   assert.equal(run('SubagentStart', child), '')
-  assert.ok(run('SessionStart', { source: 'compact' }).includes(workingPrinciple))
+  for (const text of [start, assigned]) assert.doesNotMatch(text, generalAdvice)
+  assert.ok(run('SessionStart', { source: 'compact' }).includes(resourcePointer))
   assert.equal(hookRunner({ ...env, EGDESK_DEV_WIKI_HOOKS: 'off' }, root)('SessionStart'), '')
+  // 알려 준 자리에는 실제로 그 기준이 있다.
+  const store = openDevWikiStore({ env })
+  try { assert.match(store.getPage(RESOURCE_PAGE).body, /조사·구현·검증 중 고른다/) } finally { store.close() }
+})
+
+test('시험, 커밋, 올리기 앞에는 일반 충고를 붙이지 않고 동시 실행 수가 빠진 시험 명령만 한 번 짚는다', async () => {
+  const { env, root } = fixtureRepo()
+  const form = '이 저장소의 시험은 이렇게 돌려요: node --test --test-concurrency=2 <시험 파일>'
+  for (const extra of [{}, { CLAUDE_PROJECT_DIR: root }]) {
+    const run = hookRunner({ ...env, ...extra }, root), session_id = 'plain' + Object.keys(extra).length
+    run('SessionStart', { session_id })
+    const before = command => run.tool('Bash', { command }, { session_id })
+    for (const command of ['node --test --test-concurrency=2 a.test.mjs', 'npm test', 'npm run build', 'git commit -m x', 'git push', 'gh pr create']) {
+      assert.equal(before(command), '', command)
+    }
+    assert.equal(before('echo "node --test a.test.mjs"'), '')
+    assert.equal(before('node --test a.test.mjs'), form)
+    assert.equal(before('node --test b.test.mjs'), '')
+    // 시작 글을 받지 않은 대화에는 규칙 전문이 온다.
+    const fresh = run.tool('Bash', { command: 'git commit -m x' }, { session_id: session_id + '-fresh' })
+    assert.match(fresh, /\[rule\/hygiene-tests, 1판\]/)
+    assert.doesNotMatch(fresh, generalAdvice)
+  }
+  const agy = async (event, fields) => {
+    const raw = await runAntigravityHook(event, JSON.stringify({ conversationId: 'plain-agy', workspacePaths: [root], ...fields }), { env })
+    return raw ? JSON.parse(raw).injectSteps?.[0].systemMessage.systemMessage ?? '' : ''
+  }
+  assert.doesNotMatch(await agy('SessionStart'), generalAdvice)
+  for (const [n, CommandLine] of ['npm test', 'git commit -m x', 'git push'].entries()) {
+    await agy('PreToolUse', { toolCall: { name: 'run_command', args: { CommandLine, Cwd: root } } })
+    assert.equal(await agy('PreInvocation', { invocationNum: n + 1 }), '', CommandLine)
+  }
 })
 
 test('같은 판단이 반복되면 한 번만 짚고 다른 유형의 질문으로 바뀌면 다시 판단한다', () => {
@@ -106,10 +138,6 @@ test('검토와 구현을 어느 쪽으로 전환할지, 무엇을 확인했는�
   for (const prompt of ['관측이야 가정이야?', '예고만 했어, 적용도 했어?', '할당량 설정이 실제로 반영됐어?']) {
     assert.match(questionGuidance(prompt), /관측과 가정.*예고.*구현.*실제 적용.*직접 확인한 동작/)
   }
-  assert.match(actionGuidance('test'), /필수 검증.*가설.*수정/)
-  assert.match(actionGuidance('commit'), /최신 지시.*예고한 검사.*실행한 검사.*통과한 검사/)
-  assert.match(actionGuidance('push'), /권한.*실행 예고.*실제 적용/)
-  assert.equal(actionGuidance('unknown'), '')
 })
 
 test('직접 피드백은 이번 발화의 근거에 맞는 고정 문구로만 전달한다', () => {
@@ -763,29 +791,17 @@ test('판단할 단서가 없거나 예약·알림·비밀값이면 문구를 �
   for (const secret of Object.values(fakeSecrets())) assert.equal(questionGuidance('할당량 ' + secret), '')
 })
 
-test('셸 행동별로 판단 기준을 덧붙이고 같은 시험은 되풀이하지 않는다', () => {
-  const { env, root } = fixtureRepo()
-  const run = hookRunner(env, root)
-  const command = cmd => run('PreToolUse', { tool_name: 'exec_command', tool_input: { cmd } })
-  for (const [cmd, part] of [['node --test', '다음 행동'], ['npm run build', '가설'], ['git commit -m abc', '통과한 검사'], ['git push', '권한']]) {
-    const reply = command(cmd)
-    assert.ok(reply.includes(part) && reply.length <= 2000)
-    assert.equal(command(cmd), '')
-  }
-  assert.equal(command('echo "npm run build"'), '')
-})
-
-test('Antigravity는 도구를 건드리지 않고 다음 호출에만 해당 검증 기준을 싣는다', async () => {
+test('Antigravity는 도구를 건드리지 않고, 시작 글을 받은 대화의 시험 뒤에는 아무것도 싣지 않는다', async () => {
   const { env, root } = fixtureRepo()
   const run = (event, data) => runAntigravityHook(event, JSON.stringify({ conversationId: 'a1', cwd: root, ...data }), { env })
-  assert.ok((await run('SessionStart')).includes(workingPrinciple))
+  assert.ok((await run('SessionStart')).includes(resourcePointer))
   assert.match(await run('PreInvocation', { invocationNum: 0, lastUserInput: '문서 확인만 반복하고 있네' }), /장애물/)
   assert.equal(await run('PreToolUse', { toolCall: { name: 'run_command', args: { CommandLine: 'npm test' } } }), '')
-  assert.ok((await run('PreInvocation', { invocationNum: 1 })).includes(actionGuidance('test')))
+  assert.equal(await run('PreInvocation', { invocationNum: 1 }), '')
   assert.equal(await run('PreInvocation', { invocationNum: 2 }), '')
 })
 
-test('MCP에서도 같은 기본 원칙과 상황별 판단 기준을 주고 최신 원문을 가리킨다', async t => {
+test('MCP에서 직접 물으면 기본 원칙과 상황별 판단 기준을 주고 최신 원문을 가리킨다', async t => {
   const { env, root } = fixtureRepo()
   const mcp = mcpClient(t, { env, cwd: root })
   const first = await mcp.call('wiki_bootstrap')

@@ -63,6 +63,9 @@ trap cleanup_tmp_files EXIT
 # Validate before the writer, overlay copy, or startup-cache cleanup can touch
 # any profile. The writer repeats this check for direct invocations.
 PROFILE="$(node "$SCRIPT_DIR/validate-firefox-profile.mjs" "$PROFILE")"
+if [[ -f "${HOME:-}/.local/share/egdesk-dev-wiki/bridge/config.json" ]]; then
+  node "$REPO_ROOT/helper/egdesk-managed-bridge.mjs" yield
+fi
 # Refuse an unbound or differently bound existing bridge before any
 # profile/overlay write. An older bridge of this same folder and profile is
 # ended the ordinary way (SIGTERM) only when no work runs in it and no window
@@ -205,7 +208,7 @@ if [[ "$BRIDGE_STATE" == absent ]]; then
   [[ -n "$BRIDGE_LOG_DIR" ]] || BRIDGE_LOG_DIR="/tmp"
   BRIDGE_LOG="$(mktemp "${BRIDGE_LOG_DIR}/egdesk-codex-bridge.log.XXXXXX")"
   echo "[info] codex-bridge not running — starting in background (log: $BRIDGE_LOG)"
-  EGDESK_FIREFOX_PROFILE="$PROFILE" nohup "$SCRIPT_DIR/run-codex-bridge.sh" >> "$BRIDGE_LOG" 2>&1 &
+  EGDESK_BRIDGE_APP_PRIORITY=on EGDESK_FIREFOX_PROFILE="$PROFILE" nohup "$SCRIPT_DIR/run-codex-bridge.sh" >> "$BRIDGE_LOG" 2>&1 &
 elif [[ "$BRIDGE_STATE" == compatible ]]; then
   echo "[info] codex-bridge already running on :${EGDESK_BRIDGE_PORT:-39218}"
 else

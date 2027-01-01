@@ -1,0 +1,26 @@
+[
+  {
+    "query": "브리프에 코드 복사 카드와 체크리스트를 붙이던 걸 어디에 옮겨야 돼?",
+    "page": "protocol/desk-briefing-widget-choice"
+  },
+  {
+    "query": "같은 결과를 다시 그릴 때마다 책상에 카드가 쌓여. 어디에 놓는 게 맞아?",
+    "page": "protocol/board-aware-widget-placement"
+  },
+  {
+    "query": "흐름을 만든 뒤 화면도 바로 가리키게 움직여도 돼?",
+    "page": "protocol/desk-storyline-opt-in"
+  },
+  {
+    "query": "도식 두 개가 똑같은 arrow ID를 쓰는데 한쪽 화살촉이 엉뚱해. 어떻게 분리해?",
+    "page": "rule/desk-artboard-id-scope"
+  },
+  {
+    "query": "결정 모델을 기록만으로 두고 forceDecisionAudit를 켜면 그래도 외부에 물어?",
+    "page": "rule/desk-audit-decision-consent"
+  },
+  {
+    "query": "시각 검수에서 위치는 괜찮다는데 decision_mode_off가 떴어. 다시 돌리면 통과해?",
+    "page": "protocol/desk-audit-board-geometry"
+  }
+]

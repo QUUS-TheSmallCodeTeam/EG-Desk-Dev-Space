@@ -1,0 +1,258 @@
+{
+  "version": 6,
+  "about": "책상 복원, 창 실행 수명과 보드 소속",
+  "pages": [
+    {
+      "id": "protocol/board-membership-edit",
+      "kind": "protocol",
+      "area": "canvas",
+      "rankTier": 4,
+      "docStatus": "Locked",
+      "title": "카드를 어느 보드에 넣을지 정하기",
+      "readWhen": "창을 보드 안에 열거나 끌었는데 이름표·저장 상태가 바뀌는 때를 볼 때",
+      "aliases": [
+        "offerBoardMembershipSuggestion",
+        "bindSavedBoardInPlace",
+        "EGDeskBoardMembership",
+        "카드 보드 소속"
+      ],
+      "summary": "좌표로 소속을 짐작하지 않고 제목 줄에서 사람이 넣을 보드를 고른다.",
+      "body": [
+        "- 창 제목 줄은 저장된 소속을 표시한다. 기록이 없으면 소속 없음, 기록이 충돌하면 이름을 찍지 않고 열린 보드를 고르는 메뉴를 둔다. 카드 하나는 보드 하나까지 속하며 다른 보드에 넣으면 앞 보드를 떠난다.",
+        "- Board 안에서 열거나 놓으면 넣을지 묻는다. 선택한 창으로 Board를 만들 때는 기존 창을 현재 자리에 둔 채 소속을 기록한다. 추가·제거·연결 변경은 Board 저장 안 됨 상태에 반영한다.",
+        "- 지금 코드와 다름: 문서의 이전 startup drift는 당시 기록이다. 현재 창 자동 복구에는 `restoreDeskSession` 경로가 있다. Board 저장과 Desk 복구는 각각 기록하며 이동과 배치 확인으로 권한이나 업무 관계를 추론하지 않는다."
+      ],
+      "sources": [
+        {
+          "path": "apps/firefox-ui-demo/docs/DESK_AGENDA_CARD_RUNTIME_MODEL.md",
+          "headings": [
+            "Saved Board, Automatic Desk Session, and Live Runtime",
+            "Board Model"
+          ],
+          "sha256": "c685cf8155e46f2a8c1bf8470d020fac49d0522b826a1059270c77ec4074989b"
+        }
+      ],
+      "links": [
+        "concept/desk-board-card",
+        "protocol/canvas-selection-arrange"
+      ]
+    },
+    {
+      "id": "protocol/desk-recovery-generations",
+      "kind": "protocol",
+      "area": "runtime",
+      "rankTier": 4,
+      "docStatus": "Locked",
+      "title": "복구 기록에서 이전 책상을 열거나 지금에 합치기",
+      "readWhen": "자동 저장이 몇 판 남는지, 이전 배치 복원과 지금 작업에 합치기가 무엇을 보존하는지 볼 때",
+      "aliases": [
+        "autosaveWindowMerges",
+        "DESK_RETENTION",
+        "missingDeskRecoveryViews",
+        "복구 기록"
+      ],
+      "summary": "책상 자체의 복구 판을 보관하며 복원 직전의 현재 작업도 기록한다.",
+      "body": [
+        "- 브리지 Desk store가 준비된 동안 60초 이내 자동 저장은 같은 창의 head autosave에 합칠 수 있다. 명시 저장·복원·가져오기는 새 판이고 다른 창이 읽거나 경합한 head도 덮어쓰지 않는다. pref는 오프라인 대체 경로다.",
+        "- 기본 보관은 최신 200개와 최근 30일의 지역 날짜별 최신 하나, 디스크 512 MiB 안이다. head는 유지하고 공유 채팅 메시지는 용량에 한 번 센다. 조정할 수치는 `DESK_RETENTION`에 있다.",
+        "- 복구 기록은 시점마다 그때의 책상을 작은 그림으로 보이고, 고른 시점을 지금과 나란히 놓는다. 적힌 글은 보이지 않는다. 전체 복원은 현재 Desk를 먼저 별도 저장하고 선택 판을 새 restore로 만든다. 합치기는 지금 빠진 창만 추가한다. 채팅방과 Board 리비전은 별도로 유지한다."
+      ],
+      "sources": [
+        {
+          "path": "apps/firefox-ui-demo/docs/DESK_AGENDA_CARD_RUNTIME_MODEL.md",
+          "headings": [
+            "Desk recovery journal (CTX-02, decision D-R1)",
+            "Desk, Viewport, and Card State"
+          ],
+          "sha256": "938f4e16a1ef893cb1790ad86e538b72c806611dc9a5dfb846a71e808c087b78"
+        }
+      ],
+      "links": [
+        "concept/desk-board-card"
+      ]
+    },
+    {
+      "id": "protocol/board-place-members-and-topics",
+      "kind": "protocol",
+      "area": "canvas",
+      "rankTier": 4,
+      "docStatus": "Locked",
+      "title": "Board에 저장한 부모·Agent 범위·장소 주제",
+      "readWhen": "읽을 수 있는 상하위 Board 범위, Agent 표시나 온톨로지 주제 칩의 저장과 삭제를 확인할 때",
+      "aliases": [
+        "EGDESK_BOARD_DRAW",
+        "EGDESK_BOARD_AGENTS",
+        "place_topics",
+        "boardAgents"
+      ],
+      "summary": "Board는 부모와 영역, Agent의 볼 범위를 본문에 두고 실제 사용한 주제를 별도로 기록한다.",
+      "body": [
+        "- Board body의 region으로 빈 보드도 다시 그린다. parentBoardId는 보드 경로에 쓰고 보관한 부모 아래 자식은 데이터 변경 없이 최상위처럼 읽는다. 그리기와 제목 끌기는 protocol/board-draw-place에서 확인한다.",
+        "- 기본 꺼짐 BOARD_AGENTS에서 Agent를 영역에 올리고 마크에서 board·up·down·tree 범위를 정한다. 프로필당 한 항목이다. 저장이 거절되면 새 보드는 되돌리고 기존 보드는 저장 안 됨을 표시한다.",
+        "- PLACE_TOPICS를 켜면 끝난 턴에 실제 첨부한 온톨로지 항목을 place_topics:<boardId>에 기록한다. 머리에 최대 네 칩을 표시한다. 보관·복원에는 두고 영구 삭제 때 지운다."
+      ],
+      "sources": [
+        {
+          "path": "apps/firefox-ui-demo/docs/DESK_AGENDA_CARD_RUNTIME_MODEL.md",
+          "headings": [
+            "Board tree, drawn region, and Agents on a Board (round i, 2026-11-30)"
+          ],
+          "sha256": "82dd1330eb3a056bafd387f6f96f3906490694c596fefa5febfc1e7124bd59c5"
+        }
+      ],
+      "links": [
+        "concept/desk-board-card",
+        "protocol/board-membership-edit",
+        "protocol/board-draw-place"
+      ]
+    },
+    {
+      "id": "protocol/desk-window-shell-lifecycle",
+      "kind": "protocol",
+      "area": "canvas",
+      "rankTier": 4,
+      "docStatus": "Locked",
+      "title": "공용 제목 줄에서 창을 열고 닫는 순서",
+      "readWhen": "온톨로지 창을 닫을 때 책상까지 비거나, 어댑터에서 지울 DOM과 셸이 내릴 root를 확인할 때",
+      "aliases": [
+        "spawnDeskWindowShell",
+        "DeskWindowAdapter",
+        "registerCleanup",
+        "Desk Window Shell",
+        "온톨로지 창 닫기",
+        "어댑터 DOM 정리",
+        "닫을 때 책상이 사라짐"
+      ],
+      "summary": "셸은 창의 수명과 좌표를 처리하고 어댑터는 본문과 실행 상태를 맡는다.",
+      "body": [
+        "- 공용 셸은 프레임·초점·z·제목 드래그·8방향 크기 조절·sourceRef를 맡는다. Browser의 29px 제목과 35px 탐색 줄은 허용된 변형이다. Ontology 무대는 privileged chrome DOM을 셸 본문에 마운트한다.",
+        "- 닫기는 표시 모드 해제, adapter beforeClose, cleanup 1회, sourceRef 해제와 셸 root 제거, 초점 대체와 화면 동기, 변경 표시 순이다. 어댑터는 닫기를 요청하며 셸만 root를 제거한다. 마운트 실패에는 해당 창에서 재시도와 닫기를 준다.",
+        "- 복원은 kind, 새 셸, 월드 기하·sourceRef, 어댑터 마운트, 재구성 가능한 runtimeState, 옵저버, 마지막 활성 창 순이다. 복원 자체로 Board를 dirty 처리하지 않으며 DOM·actor·풀스크린 복원 사각형은 영속화하지 않는다."
+      ],
+      "sources": [
+        {
+          "path": "apps/firefox-ui-demo/docs/DESK_AGENDA_CARD_RUNTIME_MODEL.md",
+          "headings": [
+            "Desk Window Shell and Adapter Contract",
+            "Shell ownership",
+            "Adapter ownership",
+            "Persistence boundary",
+            "Lifecycle sequence",
+            "Migration and acceptance"
+          ],
+          "sha256": "a221b67f070ba972a3b61d014abf1420595ba67c8c272b1a8eeb8aceddc55caf"
+        }
+      ],
+      "links": [
+        "protocol/viewport-layers",
+        "concept/desk-board-card"
+      ]
+    },
+    {
+      "id": "protocol/browser-runtime-reattach",
+      "kind": "protocol",
+      "area": "browser",
+      "rankTier": 4,
+      "docStatus": "Proposed",
+      "title": "브라우저 창과 살아 있는 웹 세션을 따로 다루기",
+      "readWhen": "가려진 브라우저를 다시 붙일 때 입력과 세션이 보존되는지, 살아 있는 창의 비용을 볼 때",
+      "aliases": [
+        "BrowserRuntime",
+        "background-live browser",
+        "browsingContext 재연결",
+        "hidden runtime host"
+      ],
+      "summary": "같은 browsingContext와 액터의 전후 상태를 증명한 뒤에만 재연결이라고 부른다.",
+      "body": [
+        "- 재연결 방향은 살아 있는 XUL browser를 숨은 호스트에서 보관하고 앞 창으로 투영하는 것이다. 숨은 호스트에서 폼을 수정하고 붙임·떼기·재부착 후 매번 URL·DOM·browsingContext ID·Agent actor가 같은지 확인해야 한다.",
+        "- 현재 문서에 적힌 일반 Browser 복원은 URI와 재구성 가능한 메타데이터로 새 XUL browser를 만든다. 계정·컨테이너가 같아도 입력이나 페이지의 내부 상태를 보존했다고 표시하지 않는다.",
+        "- 백그라운드 창은 DOM·JS·네트워크·저장·worker·콘텐츠 프로세스 비용이 남는다. 방향은 기다리는 작업·최근 분리 작업만 작은 풀에 두고 유휴는 정지, 명시 종료 뒤에는 필요한 스냅샷만 보존하는 것이다."
+      ],
+      "sources": [
+        {
+          "path": "apps/firefox-ui-demo/docs/DESK_AGENDA_CARD_RUNTIME_MODEL.md",
+          "headings": [
+            "Browser Runtime Attach",
+            "Persistence boundary"
+          ],
+          "sha256": "d33c25ab38f25435c747968401508a82b2fd0620b1fd125a972de5ee4654a013"
+        }
+      ],
+      "links": [
+        "protocol/desk-window-shell-lifecycle",
+        "protocol/browser-agent"
+      ]
+    },
+    {
+      "id": "concept/source-ref-identity-boundary",
+      "kind": "concept",
+      "area": "runtime",
+      "rankTier": 4,
+      "docStatus": "Locked",
+      "title": "SourceRef에서 자료와 계정 및 화면을 식별하기",
+      "readWhen": "SourceRef가 같은 파일 검색 결과에서 기존 창으로 갈지 새 뷰를 열지, Tab과 Enter를 구별할 때",
+      "aliases": [
+        "SourceRef Primitive",
+        "sourceRef accountId",
+        "sourceRef profileId",
+        "카드 출처 동일성",
+        "이미 열린 파일 창",
+        "검색 결과에서 파일 열기",
+        "Tab 기존 창"
+      ],
+      "summary": "내용의 동일성, 접근에 쓴 계정, 화면 인스턴스를 각각 기록한다.",
+      "body": [
+        "- SourceRef는 kind와 필요에 따라 uri, path, id, scope, accountId, profileId, openMode를 담는다. URL 외에 프로필·계정·컨테이너가 다른 뷰를 구별한다. 내용과 버전의 동일성, 자원 위치, 접근 권한, 사용 중인 화면과 runtime은 각각 비교한다.",
+        "- 같은 검증 내용을 여러 계정에서 읽어도 근거 사실의 중복은 제거할 수 있다. 각 계정에서 보이는 추가 데이터와 할 수 있는 행동은 그때 권한과 출처를 따른다.",
+        "- 같은 SourceRef의 창에 Tab·초점 동작은 기존 창을 열고 Enter·명시 열기는 새 뷰를 허용한다. 새 창의 좌표는 안전한 빈 화면을 찾은 뒤 카메라의 역변환을 적용해 월드 좌표로 저장한다."
+      ],
+      "sources": [
+        {
+          "path": "apps/firefox-ui-demo/docs/DESK_AGENDA_CARD_RUNTIME_MODEL.md",
+          "headings": [
+            "SourceRef Primitive",
+            "Card Creation and Placement",
+            "Viewport and Zoom Coordinates"
+          ],
+          "sha256": "3f0586d29c0c97465f7e5360e81c3e7f1c670ae0b13589a33b6c14d43f851e3e"
+        }
+      ],
+      "links": [
+        "concept/desk-board-card"
+      ]
+    },
+    {
+      "id": "protocol/dev-board-bundle-reversal",
+      "kind": "protocol",
+      "area": "runtime",
+      "rankTier": 4,
+      "docStatus": "Locked",
+      "title": "개발 창 묶음을 저장하기 전과 되돌릴 때 확인",
+      "readWhen": "개발 Board 번들 CLI에서 dry-run과 적용, 되돌림 상태 파일을 판단할 때",
+      "aliases": [
+        "egdesk-dev-board.mjs",
+        "STATE_FILE_MISSING",
+        "WINDOW_NOT_READ",
+        "개발 Board 묶기"
+      ],
+      "summary": "기존 세 창을 새 Board에 묶고 되돌리기는 적용 전 상태 파일과 열린 화면을 대조한다.",
+      "body": [
+        "- CLI는 포트를 명시하며 기본은 조회 계획이다. 적용 시 기존 세 개발 창을 기존 화면 API로 한 Board에 묶는다. Browser Console 방식은 창을 먼저 읽지 못하므로 실제 창과 중복 ID 확인은 스니펫 실행 때 이뤄진다. Marionette는 격리된 테스트 Firefox에서만 허용한다.",
+        "- 되돌림 적용은 기존 pre-apply 상태 파일을 확인하고 없거나 무효면 STATE_FILE_MISSING으로 멈춘다. 명시 예외 없이 닫힌 동명 Board를 지우지 않는다. 상태 파일은 포트·Board ID에 묶이고 0700 폴더, 0600 파일에 저장한다.",
+        "- 창에서 닫고 쓰레기통에 보내도 브리지의 이전 리비전은 남는다. 라이브 대상은 CLI의 별도 live 옵션과 소유자 승인을 따르며 임시 이름은 문서에 승인 대기로 적혀 있다."
+      ],
+      "sources": [
+        {
+          "path": "apps/firefox-ui-demo/docs/DESK_AGENDA_CARD_RUNTIME_MODEL.md",
+          "headings": [
+            "Development Board Bundling Script Behavior (2026-12-15)"
+          ],
+          "sha256": "2835a45547de2a4820cbcedbf8992369f116e61bd208a181357caf3b87c67591"
+        }
+      ],
+      "links": [
+        "protocol/board-membership-edit"
+      ]
+    }
+  ]
+}

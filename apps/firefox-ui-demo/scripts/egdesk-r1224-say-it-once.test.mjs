@@ -9,13 +9,13 @@ const surface = read('JS/eg-desk-surface.uc.js'), css = read('CSS/eg-desk-surfac
 const cut = name => { const i = surface.indexOf(`  function ${name}(`); assert.ok(i > 0, name); return surface.slice(i, surface.indexOf('\n  }\n', i) + 5); };
 const attrs = node => Object.assign(node, { on: new Set(), toggleAttribute(name, want) { if (want) node.on.add(name); else node.on.delete(name); } });
 
-test('a memo is called by the first line written on it; an empty one keeps its number', () => {
+test('a memo is called by the first line written on it; one with nothing on it is called an empty memo, not a number no memo shows', () => {
   const memo = text => ({ seq: 3, text });
   assert.equal(Memo.memoName(memo('바다산업 담당자\n설치비 포함인지 전화로 확인')), '바다산업 담당자');
   assert.equal(Memo.memoName(memo('\n  \n## 납기   1주 차이\n1월 8일')), '납기 1주 차이');
   assert.equal(Memo.memoName(memo('- 부품 확인')), '부품 확인');
-  for (const empty of ['', ' \n ', undefined]) assert.equal(Memo.memoName(memo(empty)), '메모 #3');
-  assert.equal(Memo.memoName({ text: '' }), '메모');
+  for (const empty of ['', ' \n ', undefined]) assert.equal(Memo.memoName(memo(empty)), '빈 메모');
+  assert.equal(Memo.memoName({ ...memo(''), replies: [{}] }), '메모', 'an answer hangs on it: it is not empty');
   assert.equal(Memo.memoName(null), '메모');
   assert.equal(Memo.memoName(memo('가'.repeat(50))), `${'가'.repeat(39)}…`);
   assert.equal(Memo.memoName(memo('바다산업 담당자 전화 확인하고 회신'), 10), '바다산업 담당자…');
@@ -29,8 +29,8 @@ test('the name follows the writing, is not kept in the record, and is marked as 
   sync(root); assert.deepEqual([title.textContent, title.title, [...title.on]], ['첫 줄', '첫 줄', ['data-egd-said-below']]);
   assert.equal(JSON.stringify(root._memoRecord), before);
   root._memoRecord = Memo.editMemoText(root._memoRecord, '고친 줄'); sync(root); assert.equal(title.textContent, '고친 줄');
-  root._memoRecord = Memo.editMemoText(root._memoRecord, ''); sync(root); assert.deepEqual([title.textContent, [...title.on]], ['메모 #1', []]);
-  assert.match(surface, /root\._memoTextDirty = true;\n\s+syncMemoName\(root\);/, 'while typing, not only after saving');
+  root._memoRecord = Memo.editMemoText(root._memoRecord, ''); sync(root); assert.deepEqual([title.textContent, [...title.on]], ['빈 메모', []]);
+  assert.match(surface, /root\._memoTextDirty = true;\n\s+saveFeedback\.edit\(next\.text\);\n\s+syncMemoName\(root\);/, 'while typing, not only after saving');
 });
 
 test('look on: what the card says below is not said again in the head, but stays for a screen reader', () => {

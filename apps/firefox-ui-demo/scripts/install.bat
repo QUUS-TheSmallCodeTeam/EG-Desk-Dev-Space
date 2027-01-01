@@ -118,6 +118,11 @@ echo   1. about:config - toolkit.legacyUserProfileCustomizations.stylesheets = t
 echo   2. about:support - Clear startup cache... button
 echo   3. Restart Firefox
 echo.
+echo Check the result (button labels are in Korean):
+echo   - The desk shows Board List and Minimap at the top and Files on the left.
+echo   - Ontology view: New Card in the desk toolbar, then Memory Map.
+echo   - Its content appears once the local bridge is connected to this profile.
+echo.
 echo Uninstall: scripts\uninstall.bat
 endlocal
 exit /b 0

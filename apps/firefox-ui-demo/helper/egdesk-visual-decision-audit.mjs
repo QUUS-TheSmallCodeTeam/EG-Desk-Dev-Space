@@ -1002,6 +1002,35 @@ function buildGeometryFailureSummary(geometryAudit) {
   };
 }
 
+const UNJUDGED_BECAUSE = Object.freeze({
+  decision_mode_off: 'the person does not have the decision model set to use, so nothing was sent out',
+  not_configured: 'no key is saved for the selected decision model, so nothing was sent out',
+});
+
+/**
+ * unjudgedHints({ code, reason?, retryable?, retryAfterMs?, judged?, fixFirst? }) → string[]
+ *
+ * What the Agent is told when Layer A passed but the decision model did not judge the content: what was
+ * checked, why the rest was not, and where to stop. `pass` stays false, so without the last part an Agent
+ * told to audit until it passes would ask forever about something only the person can change.
+ * judged: the lines from the part that was judged, kept in front; fixFirst: some of them are faults to fix.
+ */
+export function unjudgedHints({ code, reason = '', retryable = false, retryAfterMs = null, judged = [], fixFirst = false } = {}) {
+  const report = 'report these cards as checked for overlap and clipping only, content not judged';
+  const wait = Number.isFinite(retryAfterMs) && retryAfterMs > 0 ? ` after ${Math.ceil(retryAfterMs / 1000)} seconds` : '';
+  const next = fixFirst
+    ? `Fix the faults named above and check once more. If that also comes back not judged, stop: ${report}.`
+    : retryable
+      ? `You may ask once more${wait}. If that also comes back not judged, stop: ${report}.`
+      : `Do not repeat this check for the same cards: ${report}. For later cards, runDecisionAudit: false gives pass or fail for the overlap and clipping check alone.`;
+  return [
+    ...judged,
+    'Layer A passed: the overlap, clipping and text size check on this computer found no defect in these cards.',
+    `The content was not judged (${code}): ${UNJUDGED_BECAUSE[code] ?? (reason || 'the decision model gave no usable answer')}.`,
+    next,
+  ];
+}
+
 /**
  * runTwoLayerVisualAudit({ geometryAudit, goal, evidenceItems, topographySummary, layoutPhotoSummary, decisionClient, thresholds })
  *
@@ -1053,7 +1082,7 @@ export async function runTwoLayerVisualAudit({
       decisionAudit: null,
       failedElements: [],
       boardIssues: [],
-      revisionHints: ['Decision model client is not configured; cannot verify element-by-element content quality.'],
+      revisionHints: unjudgedHints({ code: 'not_configured' }),
       decisionError: {
         code: 'not_configured',
         message: 'Decision model client is not configured',
@@ -1092,7 +1121,7 @@ export async function runTwoLayerVisualAudit({
       decisionAudit: null,
       failedElements: [],
       boardIssues: [],
-      revisionHints: [`Decision model unavailable (${decisionError.code}); cannot certify visual quality without blind critique.`],
+      revisionHints: unjudgedHints({ ...decisionError, reason: 'the decision model could not be used' }),
       decisionError,
       usage: null,
       latencyMs: 0,
@@ -1110,7 +1139,7 @@ export async function runTwoLayerVisualAudit({
       decisionAudit: null,
       failedElements: [],
       boardIssues: [],
-      revisionHints: ['Decision model returned no usable answers; cannot certify visual quality.'],
+      revisionHints: unjudgedHints({ code: 'bad_response' }),
       decisionError: {
         code: 'bad_response',
         message: 'Decision response contained no answers object',
@@ -1155,12 +1184,12 @@ export async function runTwoLayerVisualAudit({
       decisionAudit,
       failedElements: decisionAudit.failedElements,
       boardIssues: decisionAudit.boardIssues,
-      revisionHints: answeredCount === 0
-        ? ['Decision model returned only refused/missing answers; cannot certify visual quality.']
-        : [
-          ...decisionAudit.revisionHints,
-          `Decision model did not produce sufficient accepted judgments (${reasonMsg}); cannot certify visual quality.`,
-        ],
+      revisionHints: unjudgedHints({
+        code: answeredCount === 0 ? 'bad_response' : 'insufficient_decisions',
+        reason: `the decision model did not give enough sure answers (${reasonMsg})`,
+        judged: answeredCount === 0 ? [] : decisionAudit.revisionHints,
+        fixFirst: hasAcceptedFailures,
+      }),
       decisionError: {
         code: answeredCount === 0 ? 'bad_response' : 'insufficient_decisions',
         message: reasonMsg,

@@ -16,11 +16,11 @@ const FREE = new Set(['invalid_key', 'no_credit', 'spend_limit_reached', 'rate_l
 
 export const monthlyCapUsd = (env = process.env) => {
   const cap = Number(env.EGDESK_DEV_WIKI_MONTHLY_USD_CAP)
-  return env.EGDESK_DEV_WIKI_MONTHLY_USD_CAP?.trim() && Number.isFinite(cap) && cap >= 0 ? cap : MONTHLY_USD_CAP
+  return env.EGDESK_DEV_WIKI_MONTHLY_USD_CAP?.trim() && Number.isFinite(cap) && cap >= 0 ? Math.min(cap, MONTHLY_USD_CAP) : MONTHLY_USD_CAP
 }
 const usd = tokens => (tokens * PRICE_PER_1M_USD) / 1e6
 const isTokenCount = value => Number.isSafeInteger(value) && value >= 0
-const SPENT = "SUM(CASE status WHEN 'reserved' THEN reserved_tokens WHEN 'settled' THEN input_tokens WHEN 'unmetered' THEN estimated_tokens ELSE 0 END)"
+const SPENT = "SUM(CASE status WHEN 'reserved' THEN reserved_tokens WHEN 'unmetered' THEN reserved_tokens WHEN 'settled' THEN input_tokens ELSE 0 END)"
 
 export function createDecisionLedger(db, now = Date.now) {
   const iso = (at = now()) => new Date(at).toISOString()
@@ -31,7 +31,7 @@ export function createDecisionLedger(db, now = Date.now) {
     const cap = Math.round((capUsd / PRICE_PER_1M_USD) * 1e6) * (optional ? OPTIONAL_SHARE : 1)
     return transaction(db, () => {
       if (db.prepare('SELECT 1 FROM decision_ledger WHERE request_id = ?').get(id)) return { code: 'duplicate' }
-      db.prepare("UPDATE decision_ledger SET status = 'unmetered', error_code = 'abandoned', cost_usd = estimated_tokens * price_per_1m_usd / 1e6, settled_at = ? WHERE status = 'reserved' AND created_at < ?").run(iso(), iso(now() - ABANDONED_MS))
+      db.prepare("UPDATE decision_ledger SET status = 'unmetered', error_code = 'abandoned', cost_usd = reserved_tokens * price_per_1m_usd / 1e6, settled_at = ? WHERE status = 'reserved' AND created_at < ?").run(iso(), iso(now() - ABANDONED_MS))
       const spent = db.prepare(`SELECT ${SPENT} AS tokens FROM decision_ledger WHERE month = ?`).get(month()).tokens ?? 0
       const valid = isTokenCount(estimate)
       const code = !valid ? 'invalid_request' : estimate > RESERVE_TOKENS ? 'input_too_large'
@@ -42,15 +42,19 @@ export function createDecisionLedger(db, now = Date.now) {
     })
   }
 
-  /** 끝난 요청을 적는다. 쓴 토큰을 알면 그 값, 보내지 않았거나 공급자가 돌려보냈으면 0, 보냈는데 모르면 어림값이다. */
-  function settle(id, { inputTokens, code = null, dispatched = true, estimated, model = null, latencyMs = null }) {
+  /** 이만큼(ms) 안에 보내 놓고 아직 답을 기다리는 물음인지. */
+  const isOpen = (id, withinMs) => db.prepare('SELECT status FROM decision_ledger WHERE request_id = ? AND created_at >= ?').get(id, iso(now() - withinMs))?.status === 'reserved'
+
+  /** 사용량을 모르는 전송은 예약액을 유지한다. 추정 토큰과 캐시 토큰은 비용과 별도로 기록한다. */
+  function settle(id, { inputTokens, cachedTokens, code = null, dispatched = true, estimated, model = null, latencyMs = null }) {
     const known = isTokenCount(inputTokens)
     const status = known ? 'settled' : dispatched && !FREE.has(code) ? 'unmetered' : 'denied'
     const { estimated_tokens: guess } = db.prepare('SELECT estimated_tokens FROM decision_ledger WHERE request_id = ?').get(id)
     // 중계 추정치가 잘못됐으면 예약 때의 추정치를 쓴다. 둘 다 불명이면 예약량을 유지한다.
     const tokens = Math.min(RESERVE_TOKENS, [estimated, guess].find(isTokenCount) ?? RESERVE_TOKENS)
-    db.prepare("UPDATE decision_ledger SET status = ?, input_tokens = ?, estimated_tokens = ?, cost_usd = ?, model = coalesce(?, model), latency_ms = ?, error_code = ?, settled_at = ? WHERE request_id = ? AND status = 'reserved'")
-      .run(status, known ? inputTokens : 0, tokens, usd(status === 'settled' ? inputTokens : status === 'unmetered' ? tokens : 0), model, latencyMs, code, iso(), id)
+    const cached = known && isTokenCount(cachedTokens) && cachedTokens <= inputTokens ? cachedTokens : 0
+    db.prepare("UPDATE decision_ledger SET status = ?, input_tokens = ?, estimated_tokens = ?, cost_usd = ?, model = coalesce(?, model), latency_ms = ?, error_code = ?, settled_at = ?, cached_tokens = ? WHERE request_id = ? AND status = 'reserved'")
+      .run(status, known ? inputTokens : 0, tokens, usd(status === 'settled' ? inputTokens : status === 'unmetered' ? RESERVE_TOKENS : 0), model, latencyMs, code, iso(), cached, id)
   }
 
   /** 이번 UTC 달의 장부. requests는 전송 전 거절도 포함한 행 수다. 거절 기록만으로 전송 여부를 알 수 없다. */
@@ -58,10 +62,13 @@ export function createDecisionLedger(db, now = Date.now) {
     const current = month()
     // 입력량이 확인된 형식 오류도 settled다. 오류 없이 끝난 응답만 세고, 목차와 본문은 각각 한 건으로 센다.
     const total = db.prepare(`
-      SELECT count(*) AS requests, sum(input_tokens) AS input, sum(estimated_tokens) FILTER (WHERE status = 'unmetered') AS estimated, sum(cost_usd) AS cost,
+      SELECT count(*) AS requests, sum(input_tokens) AS input, sum(cached_tokens) AS cached, sum(estimated_tokens) FILTER (WHERE status = 'unmetered') AS estimated, sum(cost_usd) AS cost,
         count(*) FILTER (WHERE usable AND kind = 'classify_turn') AS turn,
         count(*) FILTER (WHERE usable AND kind IN ('pick_s1', 'pick_s2')) AS page,
-        count(*) FILTER (WHERE usable AND kind = 'delegate') AS work,
+        count(*) FILTER (WHERE usable AND kind IN ('delegate', 'plan')) AS work,
+        count(*) FILTER (WHERE usable AND kind = 'search') AS search,
+        count(*) FILTER (WHERE usable AND kind = 'review_answer') AS review,
+        count(*) FILTER (WHERE usable AND kind = 'asked_before') AS asked,
         count(*) FILTER (WHERE status = 'denied') AS denied,
         count(*) FILTER (WHERE status = 'reserved') AS pending,
         count(*) FILTER (WHERE status = 'settled' AND error_code IS NOT NULL) AS failed,
@@ -70,18 +77,27 @@ export function createDecisionLedger(db, now = Date.now) {
           ORDER BY created_at DESC, rowid DESC LIMIT 1) AS lastFallbackReason
       FROM (SELECT *, status = 'settled' AND error_code IS NULL AS usable FROM decision_ledger WHERE month = ?)
     `).get(current, current)
-    const { requests, turn, page, work, denied, pending, failed } = total
-    const usableResponses = turn + page + work
+    const { requests, turn, page, work, search, review, asked, denied, pending, failed } = total
+    const usableResponses = turn + page + work + search + review + asked
     // 어림값만 남은 행과 용도를 모르는 과거 기록은 성공으로 간주하지 않는다.
     const unknown = requests - usableResponses - denied - pending - failed
+    const newest = where => db.prepare(`SELECT kind, model, settled_at AS at, latency_ms AS latencyMs, error_code AS reason
+      FROM decision_ledger WHERE settled_at IS NOT NULL AND ${where} ORDER BY settled_at DESC, rowid DESC LIMIT 1`).get() ?? null
     return {
-      month: current, requests, ledgerRows: requests, usableResponses, usableByPurpose: { turn, page, work }, denied, unknown, pending, failed,
-      inputTokens: total.input ?? 0, estimatedTokens: total.estimated ?? 0, costUsd: Math.round((total.cost ?? 0) * 1e6) / 1e6,
+      month: current, requests, ledgerRows: requests, usableResponses, usableByPurpose: { turn, page, work, ...(search && { search }), ...(review && { review }), ...(asked && { asked }) }, denied, unknown, pending, failed,
+      inputTokens: total.input ?? 0, cachedTokens: total.cached ?? 0, estimatedTokens: total.estimated ?? 0, costUsd: Math.round((total.cost ?? 0) * 1e6) / 1e6,
       fallbackCount: total.fallbacks, lastFallbackReason: total.lastFallbackReason,
+      lastResponse: newest("status = 'settled' AND error_code IS NULL"),
+      lastOutcome: newest('1 = 1'),
     }
   }
 
+  /** 마지막으로 답을 받은 뒤 이 까닭들로 거절됐으면 가장 최근의 까닭과 그 까닭으로 처음 거절된 때. 아니면 null. */
+  const refused = codes => db.prepare(`SELECT error_code AS code, min(created_at) AS at FROM decision_ledger WHERE error_code IN (${codes.map(() => '?').join(', ')})
+    AND created_at > coalesce((SELECT max(created_at) FROM decision_ledger WHERE status = 'settled' AND error_code IS NULL), '')
+    GROUP BY error_code ORDER BY max(created_at) DESC LIMIT 1`).get(...codes) ?? null
+
   const prune = (days = 100) => db.prepare('DELETE FROM decision_ledger WHERE created_at < ?').run(iso(now() - days * 86_400_000))
 
-  return { reserve, settle, summary, prune }
+  return { reserve, isOpen, settle, summary, refused, prune }
 }

@@ -954,7 +954,7 @@ test('Settings Tab 1 local quota reset windows: countdown, validation, payload c
   // Exact plain Korean description + D1 합니다체 + zero em-dash + zero dev jargon
   assert.equal(
     View.LOCAL_QUOTA_SETTINGS_COPY.description,
-    '초기화 전 남은 구독 사용량을 적어두면 자원 현황과 기억 시간축에 함께 반영됩니다.',
+    '초기화 전 남은 구독 사용량을 적어두면 자원 현황과 기억 지도의 기기·사용량에 함께 반영됩니다.',
   );
   const collectCopy = obj => Object.values(obj).flatMap(v => typeof v === 'string' ? [v] : typeof v === 'function' ? [v('Claude 주간')] : (v && typeof v === 'object' ? collectCopy(v) : []));
   const allCopy = collectCopy(View.LOCAL_QUOTA_SETTINGS_COPY).join('\n');

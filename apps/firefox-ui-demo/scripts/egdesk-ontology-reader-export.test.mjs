@@ -109,7 +109,7 @@ test('missing or mismatched pins, app storage and restricted or empty projection
   }
 })
 
-function history(f, listing = null, earlier) {
+function history(f, listing = null, earlier, providers = ['antigravity', 'codex'], arrange = parts => parts) {
   f.save(store => {
     const capture = (timeSlice, at, continuesFrom) => {
       const current = timeSlice === 'present'
@@ -133,11 +133,11 @@ function history(f, listing = null, earlier) {
         subject: listing ? 'workspace-wiki-settings' : 'local-workspace',
         concept: 'development-workspace', layer: 'virtual', timeSlice,
         continuesFrom, expectedGraphHash: store.status().graphHash,
-        parts: [
+        parts: arrange([
           part('host', null, 'apple', 'mac15-4', 'computer', 'unversioned', 'device', 'a'),
           part('os', 'host', 'apple', 'macos', 'operating-system', current ? '14.3' : '14.2', 'device', current ? 'c' : 'b'),
-          ...(current || listing ? [hook('antigravity')] : []), hook('codex'), ...stages,
-        ],
+          ...providers.filter(name => name === 'codex' || current || listing).map(hook), ...stages,
+        ]),
       }, { root: f.root })
     }
     if (earlier) capture('past', earlier)
@@ -259,7 +259,7 @@ const boxes = {
   'ontology-reader-dial': [80, 496, 720, 64], 'ontology-reader-history-target': [100, 430, 680, 50],
   'ontology-reader-history-receipt': [100, 600, 300, 80], 'ontology-reader-history-citation': [480, 600, 300, 80],
   host: [80, 308, 680, 84], os: [112, 236, 624, 68],
-  codex: [144, 124, 216, 120], antigravity: [488, 140, 216, 104],
+  codex: [144, 124, 216, 120], antigravity: [488, 140, 216, 104], claude: [712, 132, 100, 112],
   list: [256, 60, 184, 68], approval: [444, 64, 80, 60], activation: [528, 64, 80, 60],
 }
 
@@ -480,13 +480,13 @@ test('a single current listing keeps the session, list and finding inspection co
 })
 
 // Both settings were declared at both instants. Only the later Codex list was measured.
-async function workspaceFixture(t, { earlier } = {}) {
+async function workspaceFixture(t, { earlier, providers, arrange } = {}) {
   const f = fixture(t)
   // Current declarations are rechecked against the bytes in this checkout.
-  const settings = (folder, content) => {
+  const settings = (folder, content, name = 'hooks.json') => {
     const dir = path.join(f.root, folder)
     mkdirSync(dir)
-    writeFileSync(path.join(dir, 'hooks.json'), JSON.stringify(content), { flag: 'wx' })
+    writeFileSync(path.join(dir, name), JSON.stringify(content), { flag: 'wx' })
   }
   settings('.codex', { hooks: Object.fromEntries(codexEvents.map(event => [
     event, [{ hooks: [{ type: 'command', command: wikiCommand(f.root, event) }] }],
@@ -494,9 +494,12 @@ async function workspaceFixture(t, { earlier } = {}) {
   settings('.agents', { 'egdesk-dev-wiki': { SessionStart: [
     { type: 'command', command: '"' + f.root + '/plugins/egdesk-dev-wiki/bin/egdesk-dev-wiki" hook-agy SessionStart' },
   ] } })
+  if (providers?.includes('claude')) settings('.claude', { hooks: { SessionStart: [
+    { hooks: [{ type: 'command', command: wikiCommand(f.root, 'SessionStart') }] },
+  ] } }, 'settings.json')
   const listing = await measuredList(t, f.root, { trusted: 6, enabled: true })
   assert.equal(listing.error, null)
-  history(f, listing, earlier)
+  history(f, listing, earlier, providers, arrange)
   return f
 }
 
@@ -522,8 +525,8 @@ const activity = {
 const activityPeriod = '2026.12.14 09:00 – 2026.12.27 09:00 KST 조회'
 
 // Keep the projected topic and event handlers. An alternate engine only affects this in-memory display fixture.
-async function liveWorkspace(t, engine) {
-  const { env, dataDir } = await workspaceFixture(t)
+async function liveWorkspace(t, engine, providers) {
+  const { env, dataDir } = await workspaceFixture(t, { providers })
   const graph = createWikiReader(env, dataDir)({ includeActivity: false })
   const { focusedTopic: topic } = buildOntologyWorldLoopModel(graph)
   if (engine) {
@@ -1258,6 +1261,72 @@ test('the CLI creates a private standalone file and refuses to overwrite an exis
   assert.equal(refused.status, 1)
   assert.equal(readFileSync(existing, 'utf8'), 'keep these bytes')
   assert.ok(![refused.stdout, refused.stderr].join('').includes(f.dir))
+})
+
+// Runs the CLI in a temporary folder. A refusal prints one fixed line and no path.
+function folderFixture(t) {
+  const base = mkdtempSync(path.join(tmpdir(), 'reader-folder-'))
+  const dir = realpathSync.native(base)
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const real = path.join(dir, 'real'), elsewhere = path.join(dir, 'elsewhere')
+  mkdirSync(path.join(real, 'inner'), { recursive: true })
+  mkdirSync(elsewhere)
+  const run = (args, preload) => spawnSync(process.execPath, [
+    ...(preload ? ['--no-warnings', '--import', 'data:text/javascript,' + encodeURIComponent(preload)] : []), exporter, ...args,
+  ], {
+    cwd: dir, encoding: 'utf8', timeout: 15000,
+    env: { HOME: dir, TMPDIR: dir, REAL: real, ELSEWHERE: elsewhere, NODE_OPTIONS: '--max-old-space-size=832' },
+  })
+  const refuse = (args, preload) => {
+    const result = run(args, preload)
+    assert.deepEqual([result.status, result.stdout], [1, ''], args.join(' '))
+    assert.match(result.stderr, /^Could not export [^\n]*\n$/)
+    assert.ok(!result.stderr.includes(dir))
+  }
+  return { base, dir, real, elsewhere, run, refuse }
+}
+
+test('the CLI refuses a path with parent steps or a linked folder anywhere above the file', { skip: process.platform === 'win32' }, t => {
+  const { base, dir, real, run, refuse } = folderFixture(t)
+  const alias = path.join(dir, 'alias'), dangling = path.join(dir, 'dangling'), file = path.join(dir, 'file')
+  fs.symlinkSync(real, alias, 'dir')
+  fs.symlinkSync(path.join(dir, 'nowhere'), dangling, 'dir')
+  writeFileSync(file, 'keep these bytes')
+  for (const target of [
+    real + '/../copy.html', real + '/inner/../copy.html', real + '/./copy.html', real + '//copy.html',
+    alias + '/copy.html', alias + '/inner/copy.html', alias + '/../copy.html', dangling + '/copy.html', file + '/copy.html',
+  ]) refuse(['--demo', target])
+  for (const mode of ['--demo-plan', '--this-mac']) refuse([mode, alias + '/copy.html'])
+  assert.deepEqual(readdirSync(dir).sort(), ['alias', 'dangling', 'elsewhere', 'file', 'real'])
+  assert.deepEqual([readdirSync(real), readdirSync(path.join(real, 'inner'))], [['inner'], []])
+  assert.equal(readFileSync(file, 'utf8'), 'keep these bytes')
+  // macOS reaches its temporary folder through a system link, which is allowed.
+  for (const [name, folder] of [['given.html', base], ['resolved.html', dir]]) {
+    const saved = run(['--demo', path.join(folder, 'real', name)])
+    assert.equal(saved.status, 0, saved.stderr)
+  }
+  assert.deepEqual(readdirSync(real).sort(), ['given.html', 'inner', 'resolved.html'])
+})
+
+test('the CLI checks the folder before drawing and again just before saving', { skip: process.platform === 'win32' }, t => {
+  const { dir, real, elsewhere, refuse } = folderFixture(t)
+  const alias = path.join(dir, 'alias')
+  fs.symlinkSync(elsewhere, alias, 'dir')
+  rmSync(path.join(real, 'inner'), { recursive: true })
+  // Drawing the page is the first use of Function.prototype.toString.
+  const preload = [
+    "import { rmdirSync, symlinkSync } from 'node:fs'",
+    "const original = Function.prototype.toString",
+    "Function.prototype.toString = function () {",
+    "  if (process.env.REAL) { rmdirSync(process.env.REAL); symlinkSync(process.env.ELSEWHERE, process.env.REAL, 'dir'); delete process.env.REAL }",
+    "  return original.call(this)",
+    "}",
+  ].join('\n')
+  refuse(['--demo', path.join(alias, 'copy.html')], preload)
+  assert.equal(fs.lstatSync(real).isDirectory(), true, 'a linked folder is refused before anything is drawn')
+  refuse(['--demo', path.join(real, 'copy.html')], preload)
+  assert.equal(fs.lstatSync(real).isSymbolicLink(), true, 'the folder was replaced while the page was being drawn')
+  assert.deepEqual(readdirSync(elsewhere), [])
 })
 
 test('unlinked concepts share only the visible concept key, and links stay in their own frame', () => {
@@ -5146,6 +5215,357 @@ test('public and saved workspace handles show a result before details and undo b
   assertTraceUsage(openSnapshot(html))
 })
 
+const allProviders = ['antigravity', 'codex', 'claude']
+const settingsOf = one => one.all('part').filter(n => Object.hasOwn(T.providers, n.dataset.role))
+const jointLines = one => one('joint').children.map(n => n.textContent)
+
+test('a workspace of three checked settings keeps each of them as its own piece, pin and proof in the panel and the saved copy', async t => {
+  const { topic, html, saved } = pinProjections(await workspaceFixture(t, { providers: allProviders }))
+  const now = topic.reader.timeline.at(-1), copy = saved.frames.at(-1)
+  // Saving keeps the role, the reading and the place of each setting, under local keys only.
+  for (const rows of [now.parts, copy.rows.slice(1)]) {
+    const byRole = role => rows.find(p => p.proof.role === role)
+    assert.deepEqual(rows.map(p => p.proof.role), ['host', 'os', 'antigravity', 'codex', 'claude', 'list', 'approval', 'activation'])
+    for (const role of allProviders) {
+      const { proof, parentKey, label } = byRole(role)
+      assert.deepEqual([proof.engine, proof.settings, proof.verified, proof.state, label],
+        [T.providers[role], true, true, 'yes', T.hookSetting(T.providers[role])])
+      assert.equal(parentKey, byRole('os').itemKey)
+    }
+    // The listing, its approval and its activation stay with the session that was read.
+    for (const role of ['list', 'approval', 'activation']) assert.equal(byRole(role).proof.engine, 'Codex')
+    const claude = byRole('claude')
+    assert.deepEqual([claude.proof.hookList, claude.proof.observedCount, claude.proof.expectedCount], [false, undefined, undefined])
+    assert.ok(rows.every(p => p.parentKey !== claude.itemKey))
+  }
+  assert.deepEqual(copy.rows.slice(1).map(p => [p.label, p.proof.at, p.proof.result, p.proof.note]),
+    now.parts.map(p => [p.label, p.proof.at, p.proof.result, p.proof.note]))
+  assert.doesNotMatch(html, /canary|sourceHash|\.claude|settings\.json|[a-f0-9]{32}/)
+
+  for (const open of [() => mountPinTopic(topic), () => openSnapshot(html)]) {
+    const one = open()
+    assert.equal(one('table').dataset.shape, 'layers')
+    assert.ok(one('table').attrs.class.split(' ').includes('egd-reader-cutaway'))
+    assert.equal(one.all('part').length, 8)
+    for (const role of allProviders) {
+      const piece = tracePiece(one, role)
+      assert.equal(bundlePart(piece, 'piece-name').textContent, T.providers[role])
+      assert.equal(bundlePart(piece, 'piece-meta').textContent, T.hookRegistered)
+      assert.equal(piece.dataset.observed, 'yes')
+      assert.ok(piece.attrs['aria-label'].startsWith(T.hookSetting(T.providers[role])))
+    }
+    tracePiece(one, 'os').fire('pointerenter')
+    checkWorkspacePeers(one, 'os', 'host', 'codex', 'antigravity', 'claude', 'list')
+    tracePiece(one, 'os').fire('pointerleave')
+    // Every pair can be pinned, in either order, and each pin returns to its own piece.
+    for (const [a, b] of [['claude', 'codex'], ['antigravity', 'claude'], ['codex', 'antigravity']]) {
+      const pinned = open()
+      for (const role of [a, b]) {
+        tracePiece(pinned, role).fire('click')
+        pinned('keep').fire('click')
+      }
+      assertPinIdentity(pinned, 'distinct', 'virtual')
+      for (const [slot, role] of [a, b].entries()) {
+        const pin = pinned('pin', n => n.dataset.readerKey === 'pin:' + slot)
+        assert.ok(pin.attrs['aria-label'].includes(T.hookSetting(T.providers[role])))
+        pin.fire('click')
+        assert.deepEqual(pinned.all('part').filter(n => n.attrs['aria-pressed'] === 'true').map(n => n.dataset.role), [role])
+      }
+    }
+    tracePiece(one, 'claude').fire('click')
+    one('evidence').fire('click')
+    const origin = one('origin').textContent
+    assert.ok(origin.includes(T.hookSetting('Claude')) && origin.includes(T.declarationOnly))
+    assert.ok(!origin.includes('Codex') && !origin.includes('Antigravity') && !origin.includes(T.settingLimit))
+    // The same checkout had all three earlier, without the session's stages.
+    one('origin-close').fire('click')
+    one('dial').fire('keydown', 'Home')
+    assert.deepEqual(one.all('part').map(n => n.dataset.role).sort(), ['antigravity', 'claude', 'codex', 'host', 'os'])
+  }
+  for (const width of [304, 430, 560, 900, 1100]) atPlaneWidth(width, () => {
+    const pieces = openSnapshot(html).all('part').map(n => ({ role: n.dataset.role, ...unitSeat(n) }))
+    assert.equal(pieces.length, 8)
+    for (const [i, a] of pieces.entries()) for (const b of pieces.slice(i + 1)) {
+      assert.ok(!crosses(a, b), [width, a.role, b.role].join(' '))
+    }
+  })
+})
+
+test('a Claude setting takes its role only from an inspected file, never from a document, a plan or a session row', async t => {
+  const { graph } = pinProjections(await workspaceFixture(t, { providers: allProviders }))
+  const rows = graph.readerEvidence.filter(row => row.provider === 'claude')
+  assert.ok(rows.length && rows.every(row => row.source === 'inspection' && row.target === 'workspace-settings'))
+  const mount = patch => {
+    const { focusedTopic } = buildOntologyWorldLoopModel({ ...graph,
+      readerEvidence: graph.readerEvidence.map(row => rows.includes(row) ? { ...row, role: 'claude', name: 'Claude', ...patch } : row) })
+    return { topic: focusedTopic, roles: focusedTopic.reader.timeline.at(-1).parts.map(p => p.proof?.role) }
+  }
+  assert.ok(mount({}).roles.includes('claude'))
+  for (const patch of [...Object.keys(T.proofSource).filter(source => source !== 'inspection').map(source => ({ source })),
+    { source: undefined }, { kind: 'plan', source: 'roadmap' }, { kind: 'plan' }, { kind: 'document_claim', source: 'readme' },
+    { stale: true }, { environment: 'session' }, { environment: 'simulation' }, { aspect: 'activation' }, { feature: 'computer' },
+    { target: 'codex-hook-list', aspect: 'presence', environment: 'session' }, { target: 'egdesk-dev-wiki' }, { provider: 'gemini' }]) {
+    const { topic, roles } = mount(patch)
+    assert.ok(!roles.includes('claude'), JSON.stringify(patch))
+    assert.equal(roles.filter(role => role === 'list').length, 1, JSON.stringify(patch))
+    // Without a role for every piece there is no cutaway to join or trace in.
+    const one = mountPinTopic(topic)
+    assert.ok(!one.all('part').some(n => n.dataset.role === 'claude'), JSON.stringify(patch))
+    for (const name of ['match', 'trace-handle']) assert.equal(one.all(name).length, 0, name)
+  }
+})
+
+test('each of three settings can be held against either of the others, one result at a time', async t => {
+  const { topic, html } = pinProjections(await workspaceFixture(t, { providers: allProviders }))
+  const engine = role => T.providers[role]
+  for (const one of [mountPinTopic(topic), openSnapshot(html)]) {
+    const key = (role, value) => tracePiece(one, role).fire('keydown', value)
+    const targets = () => Object.fromEntries(settingsOf(one).filter(n => n.dataset.trace).map(n => [n.dataset.role, n.dataset.trace]))
+    const samples = () => one.all('trace-sample').map(n => bundlePart(n, 'trace-name').textContent)
+    assert.deepEqual(one.all('trace-handle').map(n => n.dataset.source).sort(), ['antigravity', 'claude', 'codex', 'host'])
+    const used = new Set()
+    const checkUsed = () => {
+      for (const n of one.all('trace-handle')) assert.equal(n.dataset.used, String(used.has(n.dataset.source)), n.dataset.source)
+    }
+    // On the plane they stand as Antigravity, Codex, Claude. Arrows follow that order.
+    for (const [source, left, right] of [['codex', 'antigravity', 'claude'], ['antigravity', 'codex', 'claude'], ['claude', 'antigravity', 'codex']]) {
+      checkUsed()
+      assert.ok(traceHandle(one, source).attrs.title.endsWith(engine(left) + ' 또는 ' + engine(right) + '에 놓아 보세요.'))
+      assert.equal(key(source, ' ').defaultPrevented, true)
+      assert.deepEqual(targets(), { [source]: 'source', [left]: 'target', [right]: 'available' })
+      assert.equal(traceHint(one).textContent, T.traceAt(engine(left)))
+      assert.ok(one('trace-carry').textContent.startsWith(engine(source) + '\n'))
+      key(source, 'ArrowLeft')
+      assert.equal(targets()[left], 'target')
+      key(source, 'ArrowRight')
+      assert.deepEqual(targets(), { [source]: 'source', [left]: 'available', [right]: 'target' })
+      assert.equal(traceHint(one).textContent, T.traceAt(engine(right)))
+      key(source, 'ArrowRight')
+      assert.equal(targets()[right], 'target')
+      assert.equal(one('table').dataset.shifted, 'false')
+      key(source, 'Escape')
+      assert.deepEqual(targets(), {})
+      checkUsed()
+      for (const [steps, target] of [[0, left], [1, right]]) {
+        key(source, ' ')
+        for (let i = 0; i < steps; i++) key(source, 'ArrowRight')
+        key(source, ' ')
+        used.add(source)
+        assert.equal(one('trace-finding').textContent, T.traceDistinct)
+        assert.equal(one('trace-result').dataset.identity, 'distinct')
+        assert.deepEqual(samples(), [engine(source), engine(target)])
+        assert.doesNotMatch(one('trace-result').textContent, new RegExp([T.listed, T.admission, T.active].join('|')))
+        checkUsed()
+        one('trace-open').fire('click', { detail: 0 })
+        assert.equal(one('identity').textContent, T.pinOtherSetting)
+        assert.deepEqual(bundleParts(one('board'), 'sample').map(n => n.dataset.stage), [source, target])
+        one('pin-undo').fire('click')
+        assert.equal(one.all('board').length, 0)
+        assert.equal(tracePiece(one, source).focused, true)
+      }
+    }
+    // A pull lands on the setting under the pointer. A second pull replaces the result.
+    const pull = (role, x, y, end = 'pointerup') => {
+      const handle = traceHandle(one, role), rect = tracePiece(one, role).getBoundingClientRect()
+      pointer(handle, 'pointerdown', rect.right - 10, rect.top + 10)
+      pointer(handle, 'pointermove', 420, 40)
+      assert.ok(traceHint(one).textContent.endsWith('에 놓아 보세요.'))
+      assert.equal(one('trace-carry').dataset.snapped, 'false')
+      pointer(handle, 'pointermove', x, y)
+      assert.equal(one('trace-carry').dataset.snapped, 'true')
+      pointer(handle, end, x, y)
+    }
+    pull('codex', 760, 180, 'pointercancel')
+    assert.equal(one.all('trace-result').length, 0)
+    pull('codex', 760, 180)
+    assert.deepEqual(samples(), ['Codex', 'Claude'])
+    pull('claude', 540, 180)
+    assert.deepEqual(samples(), ['Claude', 'Antigravity'])
+    // A tap on the third setting picks that one, not the first in the list.
+    traceHandle(one, 'antigravity').fire('click', { detail: 1 })
+    tracePiece(one, 'claude').fire('click')
+    assert.deepEqual(samples(), ['Antigravity', 'Claude'])
+    one('pin-undo').fire('click')
+    assert.equal(one.all('trace-result').length, 0)
+    assert.equal(one('table').dataset.shifted, 'false')
+  }
+})
+
+test('joining three settings takes in all of them and leaves the listed stages with Codex', async t => {
+  const { topic, html } = pinProjections(await workspaceFixture(t, { providers: allProviders }))
+  for (const one of [mountPinTopic(topic), openSnapshot(html)]) {
+    const seat = role => tracePiece(one, role).style
+    const stages = [T.listed, T.admission, T.active].join(' · ')
+    const joined = () => {
+      assert.equal(one('table').dataset.joined, 'true')
+      assert.equal(one('match').attrs['aria-pressed'], 'true')
+      assert.deepEqual(jointLines(one), [T.tagConcept, T.allDeclared, T.allInside('macOS 14.3'),
+        T.onlyHere('Codex', stages), T.unseenHere('Antigravity'), T.unseenHere('Claude')])
+      assert.ok(one('position').textContent.includes('Codex, Antigravity와 Claude의 훅 설정'))
+      assert.ok(one('position').textContent.includes(T.sameLayers))
+      assert.equal(one.all('part').length, 8)
+      // Each seat follows the previous one, and the note on the gap stands over the last two.
+      const lefts = ['codex', 'antigravity', 'claude'].map(role => seat(role)['--x'])
+      assert.deepEqual(lefts.map(x => x.match(/ - (\d) \* min/)[1]), ['3', '2', '1'])
+      assert.equal(new Set(['codex', 'antigravity', 'claude'].map(role => seat(role)['--w'])).size, 1)
+      assert.deepEqual(['codex', 'antigravity', 'claude'].map(role => seat(role).borderRadius), ['12px 0 0 12px', '0', '0 12px 12px 0'])
+      const note = one('unseen')
+      assert.equal(note.textContent, stages + T.noStages)
+      assert.ok(note.style.left.includes(lefts[1]) && note.style.width.includes('2 * min') && note.style.top.includes('--check-top'))
+      for (const role of ['host', 'os', 'list']) assert.equal(seat(role)['--x'], undefined, role)
+    }
+    one('match').fire('click')
+    joined()
+    // The outline left behind by a pull has the same seat as its piece.
+    const release = drag(tracePiece(one, 'claude'), 10, 200)
+    assert.equal(one('drag-origin').style['--x'], seat('claude')['--x'])
+    release('pointercancel')
+    joined()
+    one('table').fire('keydown', 'Escape')
+    assert.equal(one('table').dataset.joined, 'false')
+    assert.equal(one.all('joint').length, 0)
+    assert.ok(allProviders.every(role => seat(role).borderRadius == null))
+
+    // A small step away from close neighbours only moves the piece.
+    const offset = role => [seat(role)['--dx'], seat(role)['--dy']]
+    tracePiece(one, 'claude').fire('keydown', 'ArrowRight')
+    assert.equal(one('table').dataset.joined, 'false')
+    assert.deepEqual(offset('claude'), ['1.5%', '0%'])
+    for (const role of ['codex', 'antigravity', 'os', 'list']) assert.deepEqual(offset(role), ['0%', '0%'], role)
+    tracePiece(one, 'claude').fire('keydown', 'ArrowUp')
+    assert.deepEqual(offset('claude'), ['1.5%', '-3%'])
+    one('reset').fire('click')
+    // A step towards one neighbour joins the whole row, and undoing it returns every seat.
+    tracePiece(one, 'claude').fire('keydown', 'ArrowLeft')
+    joined()
+    one('match').fire('click')
+    for (const role of allProviders) assert.deepEqual(offset(role), ['0%', '0%'], role)
+    drag(tracePiece(one, 'codex'), 120, 0)('pointerup')
+    joined()
+    tracePiece(one, 'claude').fire('click')
+    assert.equal(one('table').dataset.joined, 'true')
+    assert.ok(one('position').textContent.includes(T.hookSetting('Claude')))
+    one('match').fire('click')
+    one('dial').fire('keydown', 'Home')
+    one('match').fire('click')
+    assert.deepEqual(jointLines(one), [T.tagConcept, T.allDeclared, T.allInside('macOS 14.2')])
+    assert.equal(one.all('unseen').length, 0)
+    assert.match(seat('codex')['--x'], /^calc\(50% \+ -1\.5 \* min/)
+  }
+})
+
+test('two settings that already stand close join only when one is moved towards the other', async t => {
+  for (const [providers, first, second] of [[undefined, 'codex', 'antigravity'], [['claude', 'codex'], 'codex', 'claude'],
+    [['claude', 'antigravity'], 'antigravity', 'claude']]) {
+    const { topic, html } = pinProjections(await workspaceFixture(t, { providers }))
+    const seats = [boxes[first], boxes[second]]
+    // On a narrow card 12px lie between them, less than the reach of the snap.
+    boxes[first] = [144, 124, 216, 120]
+    boxes[second] = [372, 140, 216, 104]
+    try {
+      for (const one of [mountPinTopic(topic), openSnapshot(html)]) {
+        const piece = role => tracePiece(one, role), table = () => one('table').dataset
+        const offset = role => [piece(role).style['--dx'], piece(role).style['--dy']]
+        for (const [role, dx, dy, x, y] of [[first, -40, 0, '-5%', '0%'], [second, 40, 0, '5%', '0%'],
+          [first, -8, 20, '-1%', '5%'], [second, 8, -20, '1%', '-5%']]) {
+          const release = drag(piece(role), dx, dy), where = [role, dx, dy].join(' ')
+          assert.equal(table().snap, 'false', where)
+          release('pointerup')
+          assert.deepEqual([table().joined, one('match').attrs['aria-pressed'], one.all('joint').length], ['false', 'false', 0], where)
+          assert.deepEqual(offset(role), [x, y], where)
+          assert.deepEqual(offset(role === first ? second : first), ['0%', '0%'], where)
+          one('reset').fire('click')
+        }
+        // Up and down keeps the distance. So does an arrow key that leads away.
+        drag(piece(first), 0, -20)('pointerup')
+        assert.equal(table().joined, 'false')
+        one('reset').fire('click')
+        for (const [role, key, x] of [[first, 'ArrowLeft', '-1.5%'], [second, 'ArrowRight', '1.5%']]) {
+          piece(role).fire('keydown', key)
+          assert.deepEqual([table().joined, offset(role)[0]], ['false', x], key)
+          one('reset').fire('click')
+        }
+        // A piece that was moved away joins on its way back, and so does each step towards the other.
+        drag(piece(second), 40, 0)('pointerup')
+        const back = drag(piece(second), -40, 0)
+        assert.equal(table().snap, 'true')
+        back('pointerup')
+        assert.equal(table().joined, 'true')
+        one('match').fire('click')
+        assert.equal(table().joined, 'false')
+        for (const [role, key] of [[first, 'ArrowRight'], [second, 'ArrowLeft']]) {
+          piece(role).fire('keydown', key)
+          assert.equal(table().joined, 'true', key)
+          one('match').fire('click')
+        }
+      }
+    } finally {
+      [boxes[first], boxes[second]] = seats
+    }
+  }
+})
+
+test('Claude pairs with either other setting on the terms of a pair, and an unverified one never joins', async t => {
+  for (const [providers, first, second, stages] of [
+    [['claude', 'codex'], 'codex', 'claude', true], [['claude', 'antigravity'], 'antigravity', 'claude', false],
+  ]) {
+    const { topic, html } = pinProjections(await workspaceFixture(t, { providers }))
+    for (const one of [mountPinTopic(topic), openSnapshot(html)]) {
+      assert.deepEqual(one.all('trace-handle').map(n => n.dataset.source).sort(), [first, 'host'])
+      assert.ok(traceHandle(one, first).attrs.title.endsWith(' · Claude에 놓아 보세요.'))
+      tracePiece(one, second).fire('keydown', ' ')
+      assert.equal(one('trace-carry').hidden, true)
+      tracePiece(one, first).fire('keydown', ' ')
+      assert.equal(traceHint(one).textContent, T.traceSetting)
+      tracePiece(one, first).fire('keydown', ' ')
+      assert.equal(one('trace-finding').textContent, T.traceDistinct)
+      assert.deepEqual(one.all('trace-sample').map(n => bundlePart(n, 'trace-name').textContent), [T.providers[first], 'Claude'])
+      one('pin-undo').fire('click')
+      one('match').fire('click')
+      // The listing was read in a Codex session. It says nothing about a pair without Codex.
+      assert.deepEqual(jointLines(one), [T.tagConcept, T.bothDeclared, T.bothInside('macOS 14.3'),
+        ...(stages ? [T.onlyHere('Codex', [T.listed, T.admission, T.active].join(' · ')), T.unseenHere('Claude')] : [])])
+      assert.ok(one('position').textContent.includes(T.pairTitle(T.providers[first], 'Claude')))
+      assert.ok(one('position').textContent.includes(T.sameLayer))
+      assert.equal(one.all('unseen').length, stages ? 1 : 0)
+      assert.deepEqual([first, second].map(role => tracePiece(one, role).style['--x']), ['var(--left-paper)', 'var(--right-paper)'])
+      assert.deepEqual([first, second].map(role => tracePiece(one, role).style.borderRadius), ['12px 0 0 12px', '0 12px 12px 0'])
+    }
+  }
+  // A readable Claude file without the hook is an unresolved check. It keeps its piece, outside the pair.
+  const { graph } = pinProjections(await workspaceFixture(t, { providers: allProviders }))
+  const { focusedTopic } = buildOntologyWorldLoopModel({ ...graph,
+    readerEvidence: graph.readerEvidence.map(row => row.provider === 'claude' ? { ...row, state: 'unknown' } : row) })
+  const one = mountPinTopic(focusedTopic)
+  assert.equal(tracePiece(one, 'claude').dataset.observed, 'unsure')
+  assert.ok(!tracePiece(one, 'claude').textContent.includes(T.hookRegistered))
+  assert.deepEqual(one.all('trace-handle').map(n => n.dataset.source).sort(), ['codex', 'host'])
+  one('match').fire('click')
+  assert.deepEqual(jointLines(one).slice(1, 3), [T.bothDeclared, T.bothInside('macOS 14.3')])
+  assert.deepEqual(jointLines(one).slice(4), [T.unseenHere('Antigravity')])
+  assert.ok(!one('joint').textContent.includes('Claude'))
+  assert.deepEqual(['antigravity', 'claude'].map(role => tracePiece(one, role).style.borderRadius), ['0 12px 12px 0', '10px'])
+})
+
+test('a leaf dropped on any of three settings names that setting without assigning it a share', async t => {
+  const mount = await liveWorkspace(t, null, allProviders)
+  const one = mount({ coverage, activity })
+  one('bundle-handle').fire('click')
+  for (const [role, x, y] of [['codex', 250, 180], ['antigravity', 600, 180], ['claude', 760, 180]]) {
+    leaf(one, 'hookEvidence').fire('click')
+    bundleLayout(one)
+    const node = leaf(one, 'hookEvidence'), rect = node.getBoundingClientRect()
+    pointer(node, 'pointerdown', rect.left + rect.width / 2, rect.top + rect.height / 2)
+    pointer(node, 'pointermove', x, y)
+    pointer(node, 'pointerup', x, y)
+    assertLeaves(one)
+    assert.equal(bundlePart(one('bundle'), 'bundle-note').textContent,
+      '공통과 Antigravity를 함께 센 횟수라 ' + T.providers[role] + ' 몫을 따로 알 수 없어요.')
+    assert.doesNotMatch(tracePiece(one, role).textContent, /\d+회/)
+    assert.equal(one.all('pin').length, 0)
+  }
+})
+
 test('the immediately preceding host remains reachable when a 39-frame dial samples its ticks', async t => {
   const { topic } = pinProjections(await workspaceFixture(t, { earlier: '2025-03-01T00:00:00.000Z' }))
   const [oldest, previous, current] = topic.reader.timeline
@@ -5357,6 +5777,15 @@ test('public and saved direct comparisons distinguish one reused reading from tw
   assert.notEqual(pastMinute.slice(0, 5), currentMinute.slice(0, 5))
   assert.notEqual(clock.slice(5, 16), currentMinute)
   for (const open of [() => mountPinTopic(topic), () => openSnapshot(html)]) {
+    const drilled = open()
+    tracePiece(drilled, 'host').fire('click')
+    drilled('drill').fire('click')
+    const reading = () => bundlePart(tracePiece(drilled, 'host'), 'piece-clock').textContent
+    assert.equal(reading(), T.pieceCheckedAt(clock, topic.reader.timeline[2].time))
+    drilled('dial').fire('keydown', 'ArrowLeft')
+    assert.equal(drilled('dial').attrs['aria-valuenow'], '1')
+    assert.deepEqual(drilled.all('part').map(n => n.dataset.role).sort(), ['host', 'os'])
+    assert.equal(reading(), T.pieceCheckedAt(clock, topic.reader.timeline[1].time))
     for (const slot of [1, 0]) {
       const one = open()
       tracePiece(one, 'host').fire('click')
@@ -6006,6 +6435,173 @@ test('the private rail separates a matched turn, preparation alone and host evid
   assert.equal(position(), matching)
 })
 
+test('훅 출처', async t => {
+  const f = await workspaceFixture(t), trace = conversationTrace()
+  const [matched, prepared, host] = trace.entries
+  const entries = [
+    { ...matched, hookReceipt: true }, sequenceEntry(2500), { ...sequenceEntry(2000), hookReceipt: 'true' },
+    { ...prepared, hookReceipt: true }, { ...host, hookReceipt: true },
+  ]
+  const provenance = { type: 'harness', hook: true, id: 'provenance-canary' }
+  const raw = {
+    sessionId: 'session-canary', metadata: { client_authored: false, source: 'metadata-canary' }, provenance,
+    payload: {
+      internal_chat_message_metadata_passthrough: { turn_id: 'turn-canary', content_item_metadata: [{ provenance }] },
+      content: [{ type: 'input_image', detail: 'original', image_url: 'data:image/png;base64,Y2FuYXJ5' }],
+    },
+  }
+  const view = openConversation(f, { ...trace, ...raw, entries: entries.map(row => ({ ...row, ...raw })) })
+  assertConversationPrivate(view.html, f)
+  const clean = { ...trace, entries: [entries[0], sequenceEntry(2500), sequenceEntry(2000), prepared, host] }
+  assert.ok(view.html === renderWikiConversationSnapshot({ ...f, trace: clean }))
+
+  for (const [i, row] of entries.entries()) {
+    if (i) view.click('next')
+    view.select(3)
+    const stop = view.stop(3)
+    assert.equal(view.active(), 3)
+    assert.equal(stop.dataset.kind, 'delivery')
+    assert.equal(stop.dataset.known, String(row.status !== 'prepared'))
+    const detail = view.control('detail').textContent
+    if (row.status === 'matched' && row.hookReceipt === true) {
+      assert.match(detail, /훅.*2쪽/)
+      assert.match(stop.attrs['aria-label'], /훅/)
+      assert.match(detail, /붙였|들어왔|도착|전달|수신|받았/)
+      assert.doesNotMatch(detail, /(?:이행|성공|준수|반영)(?:했어요|됐어요|했습니다|됐습니다| 완료)/)
+    } else {
+      assert.doesNotMatch(detail + stop.attrs['aria-label'], /훅/)
+    }
+  }
+})
+
+test('질문 층을 훑는 손을 놓거나 취소하면 해당 질문과 전달 지점만 남는다', async t => {
+  const f = await workspaceFixture(t), trace = conversationTrace()
+  const entries = Array.from({ length: 4 }, (_, i) => ({ ...sequenceEntry(4000 - i * 500), hookReceipt: i !== 1 }))
+  const { control, active, select, click } = openConversation(f, { ...trace, entries })
+  const stack = control('stack')
+  stack.getBoundingClientRect = () => ({ left: 10, top: 40, width: 192, height: 44 })
+  const fire = (name, at, more) => stack.fire('pointer' + name, {
+    pointerId: 7, button: 0, clientX: 10 + (at - .5) * 48, clientY: 62, ...more,
+  })
+  const status = () => [stack.attrs['aria-valuenow'], stack.dataset.preview, active()]
+  select(1)
+  fire('down', 2, { isPrimary: false })
+  assert.deepEqual(status(), ['1','false',1])
+  for (const cancel of [
+    () => fire('cancel', 4), () => stack.fire('lostpointercapture', { pointerId: 7 }),
+    () => fire('up', 4, { clientY: 85 }), () => stack.fire('keydown', 'Escape'),
+    () => stack.fire('blur'), () => { click('wiki'); click('tab') },
+  ]) {
+    fire('down', 2)
+    assert.equal(stack.captured, 7)
+    assert.deepEqual(status(), ['2','true',3])
+    fire('move', 4)
+    fire('up', 3, { pointerId: 8 })
+    assert.deepEqual(status(), ['4','true',3])
+    cancel()
+    fire('up', 4)
+    assert.deepEqual(status(), ['1','false',1])
+  }
+  fire('down', 1)
+  fire('up', 3)
+  assert.deepEqual(status(), ['3','false',3])
+  fire('down', 4)
+  fire('up', 4)
+  assert.deepEqual(status(), ['4','true',3])
+  fire('down', 4)
+  fire('up', 4)
+  assert.deepEqual(status(), ['4','false',3])
+})
+
+test('질문 층', async t => {
+  const f = await workspaceFixture(t), trace = conversationTrace()
+  const open = entries => openQuestionStack(f, { ...trace, entries })
+  const check = (view, hooks, position, preview = false) => {
+    const stack = view.control('stack'), chooser = view.control('chooser')
+    assert.ok(!chooser.hidden && historyElements(chooser).includes(stack))
+    assert.equal(stack.tag, 'div')
+    assert.equal(stack.attrs.role, 'slider')
+    assert.equal(stack.attrs.tabindex, '0')
+    assert.equal(stack.attrs['aria-valuemin'], '1')
+    assert.equal(stack.attrs['aria-valuemax'], String(hooks.length))
+    assert.equal(stack.attrs['aria-valuenow'], String(position))
+    assert.equal(view.control('index').textContent, position + ' / ' + hooks.length)
+    assert.equal(stack.dataset.preview, String(preview))
+    const sheets = view.one.all('conversation-sheet')
+    assert.equal(sheets.length, hooks.length)
+    const contents = historyElements(stack)
+    for (const [i, sheet] of sheets.entries()) {
+      assert.ok(contents.includes(sheet))
+      assert.equal(sheet.tag, 'span')
+      assert.equal(sheet.dataset.hook, String(hooks[i]))
+      assert.equal(sheet.dataset.chosen, String(i + 1 === position))
+    }
+  }
+  const [matched, prepared, host] = trace.entries
+  // Supply the rows out of order. Only the second and sixth in time order
+  // have a matching receipt with a boolean hook marker.
+  const view = open([
+    { ...host, hookReceipt: true }, { ...sequenceEntry(2000), hookReceipt: 'true', included: 1 },
+    sequenceEntry(-4000), { ...prepared, hookReceipt: true }, matched,
+    { ...sequenceEntry(-3000), hookReceipt: true, included: 5 },
+    { ...sequenceEntry(2500), hookReceipt: true, included: 3 },
+  ])
+  const hooks = [false, true, false, false, false, true, false]
+  const { control, active, select, click } = view
+  const press = key => control('stack').fire('keydown', key)
+  const reading = () => [active(), ...['index', 'when', 'detail', 'summary'].map(name => control(name).textContent)]
+  const preview = (key, position, pages) => {
+    press(key)
+    check(view, hooks, position, true)
+    assert.equal(active(), 3)
+    assert.match(control('when').textContent, /^전달/)
+    const detail = control('detail').textContent
+    assert.ok(detail.includes(pages + '쪽'))
+    assert.equal(detail.includes('훅'), hooks[position - 1])
+  }
+  check(view, hooks, 1)
+  select(2)
+  const original = reading()
+  preview('ArrowRight', 2, 3)
+  preview('ArrowDown', 6, 5)
+  preview('ArrowUp', 2, 3)
+  preview('ArrowRight', 3, 1)
+  press('Escape')
+  check(view, hooks, 1)
+  assert.deepEqual(reading(), original)
+
+  preview('ArrowDown', 2, 3)
+  const delivery = reading()
+  assert.match(delivery.at(-1), /\d\d:\d\d.*훅 수신 확인/)
+  press('Enter')
+  check(view, hooks, 2)
+  assert.deepEqual(reading().slice(0, -1), delivery.slice(0, -1))
+  assert.match(control('summary').textContent, /^솟은 2개 층.*훅 수신/)
+  select(1)
+  const committed = reading()
+  preview('End', 7, 2)
+  preview('ArrowLeft', 6, 5)
+  preview('Home', 1, 2)
+  control('stack').fire('blur')
+  check(view, hooks, 2)
+  assert.deepEqual(reading(), committed)
+  click('previous')
+  check(view, hooks, 1)
+  click('next')
+  check(view, hooks, 2)
+
+  for (const count of [2, 32]) {
+    const rows = Array.from({ length: count }, (_, i) => ({ ...sequenceEntry(i * 1000), hookReceipt: i === 0 }))
+    const boundary = open(rows), flags = rows.map(row => row.hookReceipt).reverse()
+    check(boundary, flags, 1)
+    boundary.control('stack').fire('keydown', 'End')
+    check(boundary, flags, count, true)
+  }
+  const single = open([matched])
+  assert.equal(single.control('chooser').hidden, true)
+  assert.equal(single.one.all('conversation-stack').length, 0)
+})
+
 test('an unreadable conversation and an empty interval do not create question stops or block the wiki', async t => {
   const f = await workspaceFixture(t)
   for (const hostAvailable of [true, false]) {
@@ -6345,6 +6941,44 @@ function checkPlanOverlay(one, state, pressed = state === 'on') {
   else assert.equal(live.textContent, '')
 }
 
+test('a narrow mounted plan settles its small projection and handle seat synchronously before ResizeObserver fires', t => {
+  const { html } = planOverlayFixture(t)
+  const measureAt = width => {
+    const observers = []
+    const one = openSnapshot(html, {
+      beforeMount(document, main) {
+        const connected = node => {
+          for (let cur = node; cur; cur = cur.parentNode) if (cur === main) return true
+          return false
+        }
+        document.defaultView = {
+          ResizeObserver: class {
+            constructor(fn) { this.fn = fn; observers.push(this) }
+            observe() {}
+            disconnect() {}
+          },
+        }
+        const wrap = base => tag => {
+          const node = base(tag)
+          node.ownerDocument = document
+          Object.defineProperty(node, 'isConnected', { get() { return connected(this) } })
+          Object.defineProperty(node, 'clientWidth', { get() { return connected(this) ? width : 0 } })
+          return node
+        }
+        document.createElement = wrap(document.createElement)
+      },
+    })
+    showPlan(one)
+    const table = one('table'), plane = bundlePart(table, 'plane')
+    return { spatial: plane.dataset.spatial, seatX: table.style['--plan-seat-x'], observers: observers.length }
+  }
+  const narrow = measureAt(320), wide = measureAt(950)
+  assert.ok(narrow.observers > 0 && wide.observers > 0, 'ResizeObserver was registered without firing')
+  assert.equal(narrow.spatial, 'small', 'narrow mounted scene settles small projection synchronously')
+  assert.equal(wide.spatial, 'wide', 'wide mounted scene stays wide')
+  assert.notEqual(narrow.seatX, wide.seatX, 'narrow handle seat is already settled before the next animation frame')
+})
+
 test('only the future table gets a separate inert measured outline and a six-dot comparison button', t => {
   const { topic, saved, html } = planOverlayFixture(t)
   const original = structuredClone(topic.reader)
@@ -6419,6 +7053,47 @@ test('only the future table gets a separate inert measured outline and a six-dot
     checkPlanOverlay(one, 'off')
   }
   assert.deepEqual(structuredClone(topic.reader), original)
+})
+
+test('plan outlines and their shared contact follow projected seats across a resize', t => {
+  const { topic } = planOverlayFixture(t)
+  const [host, os] = planExampleParts(topic.reader.timeline[1])
+  const doc = planGestureDocument(), observers = new Map()
+  doc.defaultView.ResizeObserver = class {
+    constructor(callback) { this.callback = callback }
+    observe(node) {
+      if (!observers.has(node)) observers.set(node, [])
+      observers.get(node).push(this.callback)
+    }
+  }
+  const one = mountPinTopic(topic, doc)
+  showPlan(one)
+  const table = one('table'), plane = bundlePart(table, 'plane')
+  table.isConnected = true
+  const guide = bundlePart(table, 'plan-guide'), underlay = one('plan-underlay')
+  const check = () => {
+    for (const [index, part] of [host, os].entries()) {
+      const mark = planMark(one, part)
+      const x = parseFloat(mark.style.left) * 8, y = parseFloat(mark.style.top) * 5.4
+      const seat = bundleParts(plane, 'occurrence')[index]
+      const outline = bundlePart(seat, 'layer-face').attrs.d
+      assert.match(outline, /^M/)
+      for (const group of [bundleParts(guide, 'plan-imprint')[index], bundleParts(underlay, 'plan-anchor')[index]]) {
+        const [, tx, ty] = group.attrs.transform.match(/^translate\((\S+) (\S+)\)$/)
+        assert.ok(Math.abs(tx - x) < .01 && Math.abs(ty - y - 24) < .01)
+        assert.equal(bundlePart(group, 'measure-face').attrs.d, outline)
+      }
+    }
+    return bundlePart(underlay, 'plan-link').attrs.d
+  }
+  const wide = check()
+  one('plan-handle').fire('click')
+  for (const width of [390, 800]) {
+    Object.assign(plane, { clientWidth: width, isConnected: true })
+    for (const resize of observers.get(plane)) resize()
+    assert.equal(check() === wide, width === 800)
+    assert.equal(table.dataset.planOverlay, 'on')
+  }
 })
 
 test('a horizontal plan pull previews without announcing or moving time, then commits exactly once', t => {
@@ -6708,24 +7383,28 @@ test('dragging a plan layer follows the pointer, commits past halfway and preser
   }
 })
 
+// The buttons are fixed hit targets. Their SVG pieces move independently.
+function layerElement(tag) {
+  const node = new Element(tag)
+  if (tag === 'svg') node.querySelector = selector => {
+    if (selector === '.egd-reader-plan-base') return bundleParts(node, 'plan-base')[0] ?? null
+    const prop = selector.match(/^\[data-prop="(\d+)"\]$/)
+    assert.ok(prop, selector)
+    return historyElements(node).find(n => String(n.dataset.prop) === prop[1]) ?? null
+  }
+  return node
+}
+
+function openLayerSnapshot(html, offline) {
+  return openSnapshot(html, { offline, beforeMount(document) {
+    document.createElementNS = (_, tag) => layerElement(tag)
+  } })
+}
+
 test('plan pairs select one verified or unknown part in place in the panel and its local-key copy', t => {
   const { topic, saved, html } = planOverlayFixture(t)
-  // Resolve the same SVG pieces as the renderer. The buttons are fixed hit
-  // targets, while the base and the two tokens can move independently.
-  const createElement = tag => {
-    const node = new Element(tag)
-    if (tag === 'svg') node.querySelector = selector => {
-      if (selector === '.egd-reader-plan-base') return bundleParts(node, 'plan-base')[0] ?? null
-      const prop = selector.match(/^\[data-prop="(\d+)"\]$/)
-      assert.ok(prop, selector)
-      return historyElements(node).find(n => String(n.dataset.prop) === prop[1]) ?? null
-    }
-    return node
-  }
-  const panel = mountPinTopic(topic, { body: new Element('body'), createElement })
-  const copy = openSnapshot(html, { beforeMount(document) {
-    document.createElementNS = (_, tag) => createElement(tag)
-  } })
+  const panel = mountPinTopic(topic, { body: new Element('body'), createElement: layerElement })
+  const copy = openLayerSnapshot(html)
   for (const [one, [observed, plan]] of [[panel, topic.reader.timeline], [copy, saved.frames]]) {
     const [host, os, guest] = planExampleParts(plan)
     const [device, system] = planExampleParts(observed)
@@ -7358,17 +8037,21 @@ test('offline sibling ordinals keep each shared OS observation reachable by its 
   }
 })
 
-test('the local Mac snapshot opens both captured layers offline without a live probe or editing controls', async t => {
-  const f = fixture(t)
-  t.mock.timers.enable({ apis: ['Date'], now: Date.parse(first) })
-  const calls = []
-  const render = version => renderLocalMacSnapshot({
-    root: f.root, platform: 'darwin',
+function macLayerSnapshot(root, version, calls = []) {
+  return renderLocalMacSnapshot({
+    root, platform: 'darwin',
     run(file, args) {
       calls.push([file, ...args])
       return file === '/usr/sbin/sysctl' ? 'Mac17,2\n' : version
     },
   })
+}
+
+test('the local Mac snapshot opens both captured layers offline without a live probe or editing controls', async t => {
+  const f = fixture(t)
+  t.mock.timers.enable({ apis: ['Date'], now: Date.parse(first) })
+  const calls = []
+  const render = version => macLayerSnapshot(f.root, version, calls)
   const html = await render('26.6.2\n')
   assert.deepEqual(calls.toSorted(), [['/usr/bin/sw_vers', '-productVersion'], ['/usr/sbin/sysctl', '-n', 'hw.model']])
   assertConversationPrivate(html, f)
@@ -7409,6 +8092,306 @@ test('the local Mac snapshot opens both captured layers offline without a live p
   await assert.rejects(render('26.6.2\nprivate-canary\n'), { message: 'HOST_OBSERVATION_UNAVAILABLE' })
   assert.deepEqual(readdirSync(f.root), [])
   assert.deepEqual(readdirSync(f.folder), [])
+})
+
+// Use the saved mark positions in the scene's 800 x 540 coordinate space.
+function measureLayerScene(one) {
+  const plane = bundlePart(one('table'), 'plane')
+  const box = { left: 0, top: 0, width: 800, height: 540 }
+  Object.assign(plane, { isConnected: true, clientWidth: box.width, getClientRects: () => [box], getBoundingClientRect: () => box })
+  for (const mark of one.all('part')) mark.getBoundingClientRect = () => {
+    const width = parseFloat(mark.style.width) * 8, height = parseFloat(mark.style.height) * 5.4
+    return { width, height, left: parseFloat(mark.style.left) * 8 - width / 2, top: parseFloat(mark.style.top) * 5.4 - height / 2 }
+  }
+  // The names of the layers, and the one name of several siblings, stand on the planes beside the parts.
+  for (const name of [...bundlePart(plane, 'strata').children, ...bundleParts(plane, 'place-group')]) name.getBoundingClientRect = () =>
+    ({ width: 30, height: 16, left: parseFloat(name.style.left) * 8 - 15, top: parseFloat(name.style.top) * 5.4 - 8 })
+}
+
+function checkLayerTies(one, focus, ...links) {
+  const plane = bundlePart(one('table'), 'plane'), art = bundlePart(plane, 'art')
+  const peers = new Map(links.map(([part, kind]) => [planMark(one, part), kind]))
+  const active = focus && planMark(one, focus)
+  for (const [i, mark] of one.all('part').entries()) {
+    const piece = art.querySelector(mark.dataset.role === 'shell' ? '.egd-reader-plan-base' : '[data-prop="' + i + '"]')
+    const kind = peers.get(mark)
+    assert.equal(piece.tag, 'g')
+    for (const node of [mark, piece]) {
+      assert.equal(node.dataset.relate, mark === active ? 'focus' : kind ? 'peer' : undefined)
+      if (kind) assert.deepEqual(node.dataset.kinds.split(' ').sort(), [...new Set(['contains', kind])].sort())
+      else assert.equal(node.dataset.kinds, undefined)
+    }
+  }
+  const paths = one.all('tie')
+  assert.deepEqual(paths.map(n => [n.dataset.kind, n.dataset.direction]).sort(), links.map(([, k, d]) => [k, d]).sort())
+  // At rest the planes carry no words. A piece that is pointed at or chosen has one on every line.
+  const words = one.all('relation-word')
+  assert.deepEqual(bundleParts(plane, 'relation-word'), words)
+  assert.deepEqual(words.map(n => n.textContent), paths.map(n => n.dataset.kind === 'contains' ? '구성' : T.link[n.dataset.kind]))
+  if (!links.length) return
+  for (const [peer, kind] of peers) {
+    const label = kind === 'contains' ? '구성' : T.link[kind]
+    for (const mark of [active, peer]) assert.ok(mark.attrs['aria-description']?.includes(label), label)
+  }
+  for (const kind of ['runs_on', 'implemented_by']) {
+    assert.equal(active.attrs['aria-description'].includes(T.link[kind]), links.some(([, k]) => k === kind))
+  }
+  const ties = bundlePart(plane, 'ties')
+  assert.equal(ties.tag, 'svg')
+  assert.deepEqual(bundleParts(ties, 'tie'), paths)
+  assert.ok(paths.every(n => n.tag === 'path' && /^M/.test(n.attrs.d) && !/NaN|Infinity/.test(n.attrs.d)))
+  assert.ok(!historyElements(ties).some(n => n.tag === 'text'))
+  assert.doesNotMatch(JSON.stringify(historyElements(plane).map(n => n.dataset)), /canary|capability-evidence\.|evidenceId|sourceHash|[a-f0-9]{32}/)
+}
+
+function checkLayerPerspective(one, pov) {
+  const plane = bundlePart(one('table'), 'plane'), scene = one('perspective')
+  assert.ok(bundlePart(plane, 'perspective') === scene)
+  assert.equal(scene.tag, 'svg')
+  assert.equal(scene.dataset.pov, pov)
+  assert.equal(bundleParts(plane, 'relation-word').length, one.all('tie').length)
+  const center = one.all('sheet').filter(n => n.dataset.position === 'center')
+  assert.deepEqual(center.map(n => n.dataset.layer).sort(), ['physical', 'virtual'])
+  const corners = layer => {
+    const sheet = center.find(n => n.dataset.layer === layer)
+    assert.ok(historyElements(scene).includes(sheet))
+    assert.equal(sheet.tag, 'polygon')
+    assert.equal(sheet.dataset.slice, 'present')
+    const points = sheet.attrs.points.trim().split(/\s+/).map(pair => pair.split(',').map(v => v ? Number(v) : NaN))
+    assert.equal(points.length, 4)
+    assert.ok(points.every(p => p.length === 2 && p.every(Number.isFinite)))
+    const [[left, back], [right, backRight], [nearRight, front], [nearLeft, frontLeft]] = points
+    assert.equal(back, backRight)
+    assert.equal(front, frontLeft)
+    assert.ok(back < front && nearLeft < left && left < right && right < nearRight)
+    return points
+  }
+  const upper = corners('virtual'), lower = corners('physical')
+  // The same stack is translated in depth. Both rims remain exposed.
+  const depth = lower[0][1] - upper[0][1]
+  assert.ok(depth > 0 && depth < (upper[3][1] - upper[0][1]) / 2)
+  for (const [i, [x, y]] of upper.entries()) {
+    assert.equal(lower[i][0], x)
+    assert.ok(Math.abs(lower[i][1] - y - depth) < 0.01)
+  }
+  return { upper, lower }
+}
+
+test('offline layer relations keep selection and move both surfaces with the POV in captured and measured parts', async t => {
+  const mac = await macLayerSnapshot(fixture(t).root, '26.6.2\n')
+  const measured = pinObservationFixture(t, [{ timeSlice: 'present', osAt: last, pluginAt: last }])
+  for (const [html, offline] of [[mac, '층을 아래로 끌어 탁자에 놓아 보세요'], [measured.html]]) {
+    const one = openLayerSnapshot(html, offline)
+    const parts = topics(html)[0].frames[0].rows.slice(1)
+    const host = parts.find(p => p.layer === 'physical'), os = parts.find(p => p.parentKey === host.itemKey)
+    const child = parts.find(p => p.parentKey === os.itemKey)
+    const initial = checkLayerPerspective(one, 'virtual')
+    planMark(one, host).fire('click')
+    const physicalView = checkLayerPerspective(one, 'physical')
+    // Moving down one depth step brings the whole lower face into the former upper position.
+    assert.deepEqual(physicalView.lower, initial.upper)
+    measureLayerScene(one)
+    assert.equal(planMark(one, host).dataset.relate, 'focus')
+    const system = planMark(one, os)
+    for (const [start, end] of [['pointerenter', 'pointerleave'], ['focus', 'blur']]) {
+      system.fire(start)
+      checkLayerTies(one, os, [host, 'contains', 'in'], ...(child ? [[child, 'contains', 'out']] : []))
+      assert.equal(planMark(one, host).attrs['aria-pressed'], 'true')
+      system.fire(end)
+      checkLayerTies(one, host, [os, 'contains', 'out'])
+    }
+    system.fire('click')
+    assert.deepEqual(checkLayerPerspective(one, 'virtual'), initial)
+  }
+})
+
+test('offline layer relations distinguish the two identically named practice parts before comparison', () => {
+  const html = renderWikiReaderDemo('plan'), one = openLayerSnapshot(html)
+  const [host, os, guest] = planExampleParts(topics(html).find(t => t.label === '계획과 실측').frames[1])
+  assert.equal(one('table').dataset.planOverlay, 'off')
+  assert.equal(os.label, guest.label)
+  measureLayerScene(one)
+  for (const [part, kind] of [[os, 'runs_on'], [guest, 'implemented_by']]) {
+    planMark(one, part).fire('pointerenter')
+    checkLayerTies(one, part, [host, kind, 'out'])
+    planMark(one, part).fire('pointerleave')
+    checkLayerTies(one)
+  }
+  planMark(one, host).fire('focus')
+  checkLayerTies(one, host, [os, 'runs_on', 'in'], [guest, 'implemented_by', 'in'])
+  planMark(one, host).fire('blur')
+  checkLayerTies(one)
+})
+
+test('a part that slides under a resting pointer is not pointed at, and a plan taken off leaves nothing lit', () => {
+  const html = renderWikiReaderDemo('plan'), one = openLayerSnapshot(html)
+  const [host, os] = planExampleParts(topics(html).find(t => t.label === '계획과 실측').frames[1])
+  measureLayerScene(one)
+  let reader = one('table')
+  while (reader.dataset.testid !== 'ontology-reader') reader = reader.parentNode
+  const handle = one('plan-handle'), system = planMark(one, os), resting = { screenX: 420, screenY: 260 }
+  reader.fire('pointermove', resting)
+  for (const mode of ['on', 'off']) {
+    handle.fire('click')
+    assert.equal(one('table').dataset.planOverlay, mode)
+    system.fire('pointerenter', resting)
+    checkLayerTies(one)
+    assert.equal(one('table').dataset.pointing, undefined)
+  }
+  // The first move on it points at it, and so does coming from elsewhere.
+  system.fire('pointermove', { screenX: 423, screenY: 260 })
+  checkLayerTies(one, os, [host, 'runs_on', 'out'])
+  system.fire('pointerleave')
+  checkLayerTies(one)
+  system.fire('pointerenter', { screenX: 460, screenY: 260 })
+  checkLayerTies(one, os, [host, 'runs_on', 'out'])
+  system.fire('pointerleave')
+  // What was pointed at before the plan was laid on does not come back with the plan.
+  system.fire('focus')
+  checkLayerTies(one, os, [host, 'runs_on', 'out'])
+  handle.fire('click')
+  handle.fire('click')
+  assert.equal(one('table').dataset.planOverlay, 'off')
+  checkLayerTies(one)
+})
+
+function workspacePlanes(one, slice, pov) {
+  const field = one('field'), scene = one('perspective')
+  assert.equal(one('table').dataset.presentation, 'workspace')
+  assert.equal(one('table').dataset.slice, slice)
+  assert.ok(field.attrs.class.split(' ').includes('egd-cut-field'))
+  assert.ok(bundlePart(field, 'perspective') === scene)
+  assert.equal(scene.tag, 'svg')
+  assert.equal(scene.dataset.pov, pov)
+  const center = one.all('sheet').filter(n => n.dataset.position === 'center')
+  assert.deepEqual(center.map(n => n.dataset.layer).sort(), ['physical', 'virtual'])
+  for (const sheet of center) {
+    assert.ok(historyElements(scene).includes(sheet) && sheet.tag === 'polygon' && sheet.attrs.points)
+    assert.equal(sheet.dataset.slice, slice)
+  }
+  return Object.fromEntries(center.map(n => [n.dataset.layer, n.attrs.points]))
+}
+
+function checkWorkspacePeers(one, focus, ...peers) {
+  const part = role => tracePiece(one, role)
+  for (const node of one.all('part')) {
+    const { role, relate, kinds } = node.dataset
+    assert.ok(node.attrs.class.split(' ').includes('egd-cut-piece'))
+    assert.equal(relate, role === focus ? 'focus' : peers.includes(role) ? 'peer' : undefined, role)
+    assert.equal(kinds, peers.includes(role) ? 'contains' : undefined, role)
+    assert.doesNotMatch(node.attrs['aria-description'] ?? '', /실행 환경|구현 수단/)
+  }
+  const lit = one.all('joint-path').filter(n => n.dataset.axis !== 'time' && n.dataset.bright === 'true')
+  assert.deepEqual(lit.map(n => n.dataset.axis).sort(),
+    peers.map(role => part(role).dataset.layer === part(focus).dataset.layer ? 'local' : 'layer').sort())
+  assert.equal(bundleParts(one('field'), 'relation-word').length, 0)
+}
+
+test('offline workspace layers follow direct neighbours, clear stale focus and return after both comparisons', async t => {
+  const { one: saved, part } = await workProfile(t)
+  const practice = openSnapshot(renderWikiReaderDemo())
+  practice('history-receipt').fire('click')
+  assertComparison(practice, 'receipt')
+  for (const one of [saved, practice]) {
+    const initial = workspacePlanes(one, 'present', 'virtual')
+    const system = tracePiece(one, 'os')
+    system.fire('pointerenter')
+    checkWorkspacePeers(one, 'os', 'host', 'codex', 'antigravity', 'list')
+    system.fire('pointerleave')
+    checkWorkspacePeers(one)
+
+    const compare = (toggle, mode, pov, before) => {
+      toggle()
+      assert.equal(one('table').dataset[mode], 'true')
+      for (const name of ['perspective', 'sheet', 'joint-path']) assert.equal(one.all(name).length, 0, name)
+      toggle()
+      assert.equal(one('table').dataset[mode], 'false')
+      assert.deepEqual(workspacePlanes(one, 'present', pov), before)
+    }
+    compare(() => tracePiece(one, 'activation').fire('click'), 'layered', 'virtual', initial)
+    tracePiece(one, 'host').fire('click')
+    const physical = workspacePlanes(one, 'present', 'physical')
+    assert.notEqual(physical.physical, initial.physical)
+    assert.notEqual(physical.virtual, initial.virtual)
+    assert.equal(physical.physical, initial.virtual)
+    checkWorkspacePeers(one, 'host', 'os')
+
+    // The host has an explicit continuation. The temporary OS highlight does not.
+    const selected = tracePiece(one, 'host').dataset.readerKey
+    tracePiece(one, 'os').fire('pointerenter')
+    one('dial').fire('keydown', 'Home')
+    workspacePlanes(one, 'past', 'physical')
+    assert.notEqual(tracePiece(one, 'host').dataset.readerKey, selected)
+    checkWorkspacePeers(one, 'host', 'os')
+    one('dial').fire('keydown', 'End')
+    assert.equal(tracePiece(one, 'host').dataset.readerKey, selected)
+    checkWorkspacePeers(one, 'host', 'os')
+    compare(() => one('match').fire('click'), 'joined', 'physical', physical)
+  }
+
+  // Approval has no earlier observation. Change time while the OS is still under the pointer.
+  part('approval').fire('click')
+  part('os').fire('pointerenter')
+  checkWorkspacePeers(saved, 'os', 'host', 'codex', 'antigravity', 'list')
+  saved('dial').fire('keydown', 'Home')
+  workspacePlanes(saved, 'past', 'virtual')
+  assert.deepEqual(saved.all('part').map(n => n.dataset.role).sort(), ['antigravity', 'codex', 'host', 'os'])
+  checkWorkspacePeers(saved)
+  part('os').fire('pointerenter')
+  checkWorkspacePeers(saved, 'os', 'host', 'codex', 'antigravity')
+})
+
+test('workspace drill-down keeps only the current branch in both readers', async t => {
+  const { topic, html } = pinProjections(await workspaceFixture(t))
+  for (const one of [mountPinTopic(topic), openSnapshot(html)]) {
+    const piece = role => tracePiece(one, role)
+    const check = (expected, bridges) => {
+      assert.deepEqual(one.all('part').map(n => n.dataset.role).sort(), expected)
+      assert.equal(one.all('joint-path').filter(n => n.dataset.axis === 'layer').length, bridges)
+      assert.equal(one.all('wing').filter(n => n.dataset.slice === 'future').length, 0)
+      assert.equal(one.all('sheet').filter(n => n.dataset.slice === 'future').length, 0)
+      assert.equal(one.all('drill').length, 0)
+    }
+    piece('host').fire('click')
+    one('drill').fire('click')
+    check(['host', 'os'], 1)
+    const host = workspacePlanes(one, 'present', 'physical')
+    const wings = () => one.all('wing').filter(n => n.dataset.kind === 'part').map(n => n.textContent)
+    const initialWings = wings()
+    assert.equal(initialWings.length, 2)
+    piece('os').fire('click')
+    check(['antigravity', 'codex', 'list', 'os'], 0)
+    const system = workspacePlanes(one, 'present', 'virtual')
+    assert.equal(host.physical, system.virtual)
+    piece('list').fire('click')
+    check(['activation', 'approval', 'list'], 0)
+    assert.deepEqual(wings(), [])
+    one('table').fire('keydown', 'Escape')
+    assert.deepEqual(workspacePlanes(one, 'present', 'virtual'), system)
+    check(['antigravity', 'codex', 'list', 'os'], 0)
+    one('back').fire('click')
+    check(['host', 'os'], 1)
+    assert.deepEqual(wings(), initialWings)
+    assert.deepEqual(workspacePlanes(one, 'present', 'physical'), host)
+  }
+})
+
+test('a carried device reading keeps its observation time when entering the next configuration', t => {
+  const { topic, html } = pinObservationFixture(t, [
+    { timeSlice: 'present', osAt: first },
+    { timeSlice: 'present', osAt: new Date(Date.parse(last) + 86_400_000).toISOString() },
+  ])
+  const device = frame => frame.parts.find(part => part.layer === 'physical').proof
+  const [previous, current] = topic.reader.timeline
+  assert.equal(device(previous).observationKey, device(current).observationKey)
+  assert.notEqual(device(current).clock, current.time)
+  for (const one of [mountPinTopic(topic), openSnapshot(html)]) {
+    one('part', n => n.dataset.layer === 'physical').fire('click')
+    one('drill').fire('click')
+    const stamp = bundlePart(one('position'), 'stamp').textContent
+    assert.ok(stamp.includes(device(previous).clock))
+    assert.ok(!stamp.includes(current.time))
+  }
 })
 
 test('offline time path', t => {
@@ -7595,4 +8578,1848 @@ test('Parent move requires both host continuations even when the OS itself conti
       assert.doesNotMatch(one('table').textContent, /위치 이동/)
     }
   }
+})
+
+function openQuestionStack(f, trace) {
+  const view = openConversation(f, trace)
+  if (trace.entries.length > 1) {
+    view.control('stack').getBoundingClientRect = () => ({ left: 10, top: 40, width: 272, height: 44 })
+  }
+  return view
+}
+
+test('질문 층은 32건에서 가까운 다섯 장을 같은 자리에 확대하고 취소하면 이전 단계로 돌아간다', async t => {
+  const f = await workspaceFixture(t), trace = conversationTrace()
+  const entries = Array.from({ length: 32 }, (_, i) => ({
+    ...sequenceEntry((32 - i) * 1000), selected: 32, included: i + 1, hookReceipt: [1, 8, 17, 28].includes(i + 1),
+  }))
+  const open = rows => {
+    const view = openQuestionStack(f, { ...trace, entries: rows })
+    const stack = view.control('stack'), sheets = view.one.all('conversation-sheet')
+    const weights = () => sheets.map(s => Number(s.style['--egd-sheet-weight'] ?? 1))
+    const large = () => sheets.flatMap((s, i) => s.dataset.magnified === 'true' ? [i + 1] : [])
+    return { ...view, stack, weights, large, summary: () => view.control('summary').textContent }
+  }
+  const { stack, control, active, select, weights, large, summary } = open(entries)
+  const fire = (phase, x) => pointer(stack, 'pointer' + phase, 10 + x, 62)
+  const tap = x => { fire('down', x); fire('up', x) }
+  const check = (position, preview, step = 3) => {
+    assert.equal(stack.attrs['aria-valuenow'], String(position))
+    assert.equal(stack.dataset.preview, String(preview))
+    assert.equal(active(), step)
+    if (step === 3) assert.ok(control('detail').textContent.includes(position + '쪽'))
+  }
+  assert.equal(weights().length, 32)
+  assert.equal(new Set(weights()).size, 1)
+  assert.deepEqual(large(), [])
+  assert.match(summary(), /솟은 4개 층.*훅 수신/)
+  const middle = 16.5 * 272 / 32
+  tap(middle)
+  check(17, true)
+  assert.deepEqual(large(), [15, 16, 17, 18, 19])
+  assert.match(summary(), /훅 수신 확인/)
+  const expanded = weights()
+  const before = (middle - 2.5 * 28) / 14, after = (272 - middle - 2.5 * 28) / 13
+  assert.equal(expanded[16], 28)
+  assert.ok(expanded.every((w, i) => Math.abs(w - (i < 14 ? before : i > 18 ? after : 28)) < 0.01))
+  const right = middle + 28, left = middle - 28
+  tap(right)
+  check(18, true)
+  assert.match(summary(), /훅 출처 미확인/)
+  assert.deepEqual(weights(), expanded)
+  tap(right)
+  check(18, false)
+  assert.deepEqual(large(), [])
+  select(2)
+  for (const end of ['outside', 'cancel', 'up']) {
+    tap(middle)
+    fire('down', middle)
+    fire('move', left)
+    check(16, true)
+    if (end === 'outside') fire('up', 280)
+    else fire(end, left)
+    if (end === 'up') check(16, false)
+    else check(18, false, 2)
+  }
+  for (const [key, position] of [['Home', 1], ['ArrowDown', 8], ['End', 32], ['ArrowUp', 28]]) {
+    stack.fire('keydown', key)
+    check(position, true)
+    assert.ok(large().includes(position))
+  }
+
+  // The fifth and twenty-eighth centres used to land on a neighbour after
+  // magnification. A second tap at the exact same pixel must always commit.
+  stack.fire('keydown', 'Escape')
+  for (let i = 0; i < entries.length; i++) {
+    const x = Math.round((i + 0.5) * 272 / entries.length)
+    tap(x)
+    check(i + 1, true)
+    const start = weights().slice(0, i).reduce((sum, value) => sum + value, 0)
+    assert.ok(start <= x && x < start + weights()[i])
+    tap(x)
+    check(i + 1, false)
+  }
+
+  const [, prepared, host] = trace.entries
+  const notice = { ...prepared, origin: 't3Completion', at: conversationTime(2000), preparedAt: conversationTime(2010) }
+  const nine = open([...entries.slice(0, 6), notice, prepared, host])
+  for (const key of ['End', 'ArrowLeft', 'ArrowLeft']) {
+    nine.stack.fire('keydown', key)
+    assert.deepEqual(nine.large(), [])
+    assert.equal(new Set(nine.weights()).size, 1)
+  }
+  assert.match(nine.summary(), /자동 알림/)
+  nine.stack.fire('keydown', 'Enter')
+  assert.match(nine.summary(), /자동 알림.*질문으로 처리/)
+  nine.click('next')
+  assert.match(nine.summary(), /들어왔는지는 확인되지 않/)
+  nine.click('next')
+  assert.match(nine.summary(), /판정 기록과는 연결되지 않/)
+})
+
+function editionEntry(ms, ...editions) {
+  return { ...sequenceEntry(ms), hookReceipt: true, selected: editions.length, included: editions.length, editions }
+}
+
+function priorEdition({ submittedAt, receivedAt }, slot) {
+  return { submittedAt, receivedAt, slot }
+}
+
+function visibleEditions(view) {
+  const list = bundlePart(view.one('conversation'), 'conversation-editions')
+  assert.ok(view.control('finding').nextElementSibling === list)
+  assert.equal(list.tag, 'div')
+  assert.ok(!list.hidden)
+  assert.equal(view.active(), 3)
+  return bundleParts(list, 'conversation-edition')
+}
+
+test('전달 판은 글 순번을 따라 다른 판과 같은 판을 직접 왕복하고 다른 질문으로 이동하면 돌아가기를 지운다', async t => {
+  const f = await workspaceFixture(t)
+  const oldest = editionEntry(1000, { rev: 2, stale: false })
+  const older = editionEntry(3000, { rev: 1, stale: false }, { rev: 4, stale: true })
+  const latest = editionEntry(5000, { rev: 5, stale: false, prior: priorEdition(older, 2) },
+    { rev: 2, stale: true, prior: priorEdition(oldest, 1) })
+  const trace = { ...conversationTrace(), entries: [older, latest, oldest, sequenceEntry(4000)] }
+  const view = openConversation(f, trace)
+  assertConversationPrivate(view.html, f)
+  assert.ok(renderWikiReaderSnapshot({ ...f, trace }) === renderWikiReaderSnapshot(f))
+  const index = () => view.control('index').textContent
+  const rows = () => visibleEditions(view)
+  const texts = name => bundleParts(view.one('conversation'), 'conversation-edition-' + name).map(node => {
+    assert.equal(node.tag, 'span')
+    return node.textContent
+  })
+  const warning = '받을 때 원문 변경·누락 표시가 있었어요.'
+  view.select(2)
+  assert.ok(bundlePart(view.one('conversation'), 'conversation-editions').hidden)
+  assert.deepEqual(view.stops().filter(n => Object.hasOwn(n.dataset, 'editions')).map(n => n.dataset.position), ['3'])
+  assert.equal(view.stop(3).dataset.editions, 'true')
+  assert.equal(bundlePart(view.stop(3), 'conversation-label').textContent, '전달')
+  view.select(3)
+  assert.deepEqual(rows().map(n => n.tag), ['button', 'button'])
+  assert.deepEqual(texts('name'), ['1번째 글 · 5판', '2번째 글 · 2판'])
+  assert.deepEqual(texts('hop'), ['앞서 4판 · 14:06:10', '앞서 같은 판 · 14:06:08'])
+  assert.deepEqual(texts('source'), [warning])
+  assert.equal(bundlePart(rows()[1], 'conversation-edition-source').textContent, warning)
+
+  for (const [from, to, position, keyboard] of [[0, 1, '3 / 4', false], [1, 0, '4 / 4', true]]) {
+    if (keyboard) rows()[from].fire('keydown', 'Enter')
+    else rows()[from].fire('click')
+    assert.equal(index(), position)
+    const lift = rows()[to]
+    assert.equal(lift.tag, 'button')
+    assert.equal(lift.dataset.lift, 'true')
+    assert.ok(lift.focused)
+    assert.match(lift.textContent, /14:06:12로 돌아가기/)
+    assert.deepEqual(texts('name'), from === 1 ? ['2판'] : ['1번째 글 · 1판', '2번째 글 · 4판'])
+    assert.deepEqual(texts('source'), from === 1 ? [] : [warning])
+    if (keyboard) lift.fire('keydown', 'Escape')
+    else lift.fire('click')
+    assert.equal(index(), '1 / 4')
+    assert.ok(rows()[from].focused)
+    assert.ok(rows().every(n => n.dataset.lift !== 'true'))
+  }
+  rows()[0].fire('click')
+  view.click('previous')
+  assert.equal(index(), '2 / 4')
+  assert.ok(!Object.hasOwn(view.stop(3).dataset, 'editions'))
+  assert.ok(bundlePart(view.one('conversation'), 'conversation-editions').hidden)
+  view.click('next')
+  view.select(3)
+  assert.deepEqual(rows().map(n => n.tag), ['div', 'div'])
+  assert.deepEqual(texts('name'), ['1번째 글 · 1판', '2번째 글 · 4판'])
+  assert.deepEqual(texts('source'), [warning])
+  assert.doesNotMatch(view.one('conversation').textContent, /돌아가기/)
+})
+
+test('전달 판은 훅 수신이 없거나 한 글이라도 잘못되면 목록 전체를 사본에서 뺀다', async t => {
+  const f = await workspaceFixture(t), trace = conversationTrace()
+  const good = { rev: 3, stale: false }
+  const privateFields = { id: 'page-canary', title: 'title-canary', source: 'source-canary',
+    pageHash: 'a'.repeat(64), editionHash: 'c'.repeat(64) }
+  const entries = [null, { rev: 0 }, { rev: 1.5 }, { rev: 2 ** 53 }, { rev: '3' }, { stale: 1 }, privateFields]
+    .map((bad, i) => editionEntry(12000 - i * 1000, good, bad && { ...good, ...bad }))
+  const [, prepared, host] = trace.entries
+  entries.push({ ...editionEntry(5000, good), included: 2, selected: 2 },
+    { ...editionEntry(4000, good), hookReceipt: 'true' }, { ...editionEntry(3000, good), hookReceipt: false },
+    { ...prepared, hookReceipt: true, editions: [good] }, { ...host, hookReceipt: true, editions: Array(4).fill(good) })
+  const view = openConversation(f, { ...trace, entries })
+  assertConversationPrivate(view.html, f)
+  const clean = entries.map(({ editions, ...row }) => row)
+  assert.ok(view.html === renderWikiConversationSnapshot({ ...f, trace: { ...trace, entries: clean } }))
+  for (const i of entries.keys()) {
+    if (i) view.click('next')
+    view.select(3)
+    assert.equal(view.control('index').textContent, (i + 1) + ' / ' + entries.length)
+    assert.ok(!Object.hasOwn(view.stop(3).dataset, 'editions'))
+    assert.ok(bundleParts(view.one('conversation'), 'conversation-editions').every(list => list.hidden))
+  }
+})
+
+test('전달 판은 이전 질문의 시각이나 글 순번이 맞지 않으면 판은 남기고 연결만 뺀다', async t => {
+  const f = await workspaceFixture(t), trace = conversationTrace()
+  const page = { rev: 2, stale: false }
+  const older = editionEntry(1000, page), prior = priorEdition(older, 1)
+  const unmarked = { ...sequenceEntry(2000), hookReceipt: true }
+  const twice = editionEntry(3000, page)
+  const repeated = editionEntry(4000, { ...page, prior })
+  // The first attempted link was received at the exact instant of the new submission.
+  const overlap = editionEntry(4990, page), future = editionEntry(20000, page)
+  const attempts = [
+    priorEdition(overlap, 1), priorEdition(future, 1), priorEdition(unmarked, 1), priorEdition(twice, 1),
+    { ...prior, submittedAt: conversationTime(1021) }, { ...prior, receivedAt: conversationTime(1031) },
+    { ...prior, slot: 0 }, { ...prior, slot: 2 }, { ...prior, pageHash: 'd'.repeat(64) },
+  ].map((link, i) => editionEntry(5000 + i * 1000, { ...page, prior: link }))
+  const entries = [...attempts, future, overlap, older, unmarked, twice, { ...twice, receivedAt: conversationTime(3031) },
+    repeated, { ...repeated, receivedAt: conversationTime(4031) }]
+  const view = openConversation(f, { ...trace, entries })
+  assertConversationPrivate(view.html, f)
+  const clean = entries.map(row => row.editions ? { ...row, editions: [page] } : row)
+  assert.ok(view.html === renderWikiConversationSnapshot({ ...f, trace: { ...trace, entries: clean } }))
+  for (const [i, row] of entries.toSorted((a, b) => b.submittedAt.localeCompare(a.submittedAt)).entries()) {
+    if (i) view.click('next')
+    view.select(3)
+    if (row === unmarked) {
+      assert.ok(!Object.hasOwn(view.stop(3).dataset, 'editions'))
+      assert.ok(bundlePart(view.one('conversation'), 'conversation-editions').hidden)
+      continue
+    }
+    assert.equal(view.stop(3).dataset.editions, 'true')
+    assert.deepEqual(visibleEditions(view).map(n => [n.tag, n.textContent]), [['div', '2판']])
+  }
+})
+
+// Lay every element out at one CSS width before the reader measures it.
+function atPlaneWidth(width, run) {
+  Object.defineProperty(Element.prototype, 'clientWidth', { configurable: true, writable: true, value: width })
+  try { return run() } finally { delete Element.prototype.clientWidth }
+}
+
+const unitPoints = text => text.trim().split(/\s+/).map(pair => pair.split(',').map(Number))
+
+// Both scenes in the drawing's own 800 x 540 units.
+function unitSeat({ style }) {
+  if (style['--x'] == null) {
+    const w = parseFloat(style.width) * 8, h = parseFloat(style.height) * 5.4
+    const x = parseFloat(style.left) * 8, y = parseFloat(style.top) * 5.4
+    return { left: x - w / 2, right: x + w / 2, top: y - h / 2, bottom: y + h / 2 }
+  }
+  const left = parseFloat(style['--x']) * 8, top = parseFloat(style['--y']) * 5.4
+  return { left, right: left + parseFloat(style['--w']) * 8, top, bottom: top + parseFloat(style['--h']) * 5.4 }
+}
+
+const crosses = (a, b) => Math.min(a.right, b.right) - Math.max(a.left, b.left) > .01 &&
+  Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top) > .01
+
+const virtualStyles = () => {
+  const css = readFileSync(new URL('../overlay/CSS/eg-desk-surface.uc.css', import.meta.url), 'utf8')
+  return css.slice(css.indexOf('/* One camera projects both the working copy and the saved scene. */'))
+}
+
+test('a lone device rests on the exposed lower plane, and its grip and caption end inside that surface', t => {
+  const { topic, html } = planOverlayFixture(t)
+  const css = virtualStyles()
+  const rule = css.slice(css.indexOf('/* The grip rides the device it moves.'))
+  // Read the offsets that the stylesheet applies to the published seat.
+  const rise = Number(rule.match(/margin-top: calc\(var\(--table-plane\) \* var\(--plan-seat-y\) - (\d+)px\)/)[1])
+  const gap = Number(rule.match(/plan-caption \{ top: calc\(100% \+ (\d+)px\)/)[1])
+  assert.match(rule, /plan-role="shell"\] > \*\|path \{ scale: none; \}/, 'a stretched contour would leave the plane')
+  // 304px and 320px cards, the 728px and 900px desks, and a wide drawing.
+  for (const width of [277, 291, 524, 537, 648]) atPlaneWidth(width, () => {
+    for (const one of [mountPinTopic(topic), openSnapshot(html)]) {
+      showPlan(one)
+      const table = one('table'), px = width / 800
+      const marks = one.all('part'), device = marks.find(n => n.dataset.layer === 'physical')
+      const seat = unitSeat(device)
+      const center = layer => unitPoints(one('sheet', n => n.dataset.position === 'center' && n.dataset.layer === layer).attrs.points)
+      const front = center('virtual')[2][1], floor = center('physical')[2][1]
+      assert.ok(seat.top >= front && seat.bottom <= floor, 'the device stands on the strip the front plane leaves in view')
+      for (const mark of marks.filter(n => n !== device)) {
+        assert.ok(parseFloat(mark.style.top) < parseFloat(device.style.top))
+        assert.ok(unitSeat(mark).bottom < seat.top)
+      }
+      assert.ok(Math.abs(table.style['--plan-seat-x'] * 800 + 400 - seat.left) < .01)
+      assert.ok(Math.abs(table.style['--plan-seat-y'] * 800 + 270 - seat.bottom) < .01)
+      const [top, bottom] = [seat.top, seat.bottom].map(y => (y - 270) * px)
+      const grip = table.style['--plan-seat-y'] * width - rise
+      // A 44px grip with a 1px border, then one line of the 12px caption.
+      const caption = grip + 43 + gap
+      assert.ok(caption >= top && caption + 15.6 <= bottom - 2, width + 'px caption')
+      const over = Math.max(...marks.filter(n => n !== device).map(n => (unitSeat(n).bottom - 270) * px))
+      assert.ok(grip > over, width + 'px grip clears the virtual row')
+    }
+  })
+})
+
+test('layer names and a sibling name follow the projection clear of the seats, the wings and the time connectors', t => {
+  const { topic, html } = planOverlayFixture(t)
+  const measured = pinObservationFixture(t, [
+    { timeSlice: 'past', osAt: first, pluginAt: first }, { timeSlice: 'present', osAt: last, pluginAt: last },
+  ])
+  const check = (one, width) => {
+    const plane = bundlePart(one('table'), 'plane'), px = width / 800
+    const seats = one.all('part').filter(n => n.attrs.class.includes('egd-reader-mark')).map(unitSeat)
+    const sheets = one.all('sheet').map(n => [n.dataset, unitPoints(n.attrs.points)])
+    const lines = one.all('joint-path').filter(n => n.dataset.axis === 'time')
+      .map(n => n.attrs.d.slice(1).split('L').map(p => p.split(',').map(Number)))
+    const names = []
+    for (const [name, layer] of [['upper', 'virtual'], ['lower', 'physical']]) {
+      for (const node of bundleParts(plane, name)) {
+        const left = parseFloat(node.style.left) * 8, y = parseFloat(node.style.top) * 5.4
+        const size = width < 545 ? 11 : 14
+        const box = { left, right: left + 2 * size / px, top: y - (size / 2 + 2) / px, bottom: y + (size / 2 + 2) / px }
+        const [[l0, t0], , , [l1, b1]] = sheets.find(([d]) => d.position === 'center' && d.layer === layer)[1]
+        assert.ok(y > t0 && y < b1 && left > l0 + (l1 - l0) * (y - t0) / (b1 - t0), name + ' stands on its own plane')
+        const front = sheets.find(([d]) => d.position === 'center' && d.layer === 'virtual')[1][2][1]
+        if (layer === 'physical') assert.ok(box.top >= front, 'the lower name is not on the front plane')
+        for (const [d, [, [x0, y0], [x1, y1]]] of sheets) if (d.position === 'left' && y > y0 && y < y1) {
+          assert.ok(left > x0 + (x1 - x0) * (y - y0) / (y1 - y0), name + ' clears the earlier time')
+        }
+        for (const seat of seats) assert.ok(!crosses(box, seat), name + ' clears every seat at ' + width)
+        for (const route of lines) for (let i = 1; i < route.length; i++) for (let k = 0; k <= 40; k++) {
+          const [x, yy] = [0, 1].map(j => route[i - 1][j] + (route[i][j] - route[i - 1][j]) * k / 40)
+          assert.ok(x < box.left || x > box.right || yy < box.top || yy > box.bottom, name + ' clears the connector')
+        }
+        names.push(box)
+      }
+    }
+    if (names.length === 2) assert.ok(!crosses(...names))
+    for (const node of bundleParts(plane, 'place-group')) {
+      const group = one.all('part').filter(n => n.dataset.ordinal).map(unitSeat)
+      const middle = (Math.min(...group.map(s => s.left)) + Math.max(...group.map(s => s.right))) / 2
+      const gap = Math.min(...group.map(s => s.top)) - parseFloat(node.style.top) * 5.4
+      assert.ok(Math.abs(parseFloat(node.style.left) * 8 - middle) < .01)
+      assert.ok(gap * px > 10 && gap < 40, 'the shared name stays with the seats it describes')
+    }
+    return names.length
+  }
+  for (const width of [277, 291, 524, 648, 800]) atPlaneWidth(width, () => {
+    for (const one of [mountPinTopic(topic), openSnapshot(html)]) {
+      showPlan(one)
+      assert.equal(bundleParts(one('table'), 'place-group').length, 1)
+      assert.equal(check(one, width), 2)
+      one.all('part').find(n => n.dataset.layer === 'physical').fire('click')
+      assert.equal(one('perspective').dataset.pov, 'physical')
+      check(one, width)
+    }
+    for (const layer of ['physical', 'virtual']) {
+      const one = openSnapshot(measured.html)
+      assert.equal(check(one, width), 2)
+      // An opened system shows only its own plane, and only that plane's name.
+      one.all('part').find(n => n.dataset.layer === layer).fire('click')
+      assert.equal(check(one, width), new Set(one.all('part').map(n => n.dataset.layer)).size)
+    }
+  })
+})
+
+test('a side time keeps its far corners inside the drawing with one or two times on that side', t => {
+  const { topic } = planOverlayFixture(t)
+  const [observed] = topic.reader.timeline
+  const past = duplicatePlanFrame(topic.reader, observed)
+  topic.reader.columns.find(c => c.slice === 'present').frames.pop()
+  topic.reader.columns.find(c => c.slice === 'past').frames.push(past)
+  Object.assign(past, { slice: 'past', status: T.historical })
+  for (const width of [291, 800]) atPlaneWidth(width, () => {
+    const one = mountPinTopic(topic)
+    for (const [slice, left] of [['present', 1], ['future', 2], ['past', 0]]) {
+      one('time', n => n.dataset.readerKey === 'time:' + slice).fire('click')
+      for (const pov of ['virtual', 'physical']) {
+        if (one('perspective').dataset.pov !== pov) one.all('part').find(n => n.dataset.layer === pov).fire('click')
+        assert.equal(one('perspective').dataset.pov, pov)
+        const sheets = one.all('sheet')
+        assert.equal(sheets.filter(n => n.dataset.position === 'left').length, 2 * left)
+        for (const sheet of sheets) for (const [, y] of unitPoints(sheet.attrs.points)) {
+          assert.ok(y >= 4 && y <= 540, [width, slice, pov, sheet.dataset.position, y].join(' '))
+        }
+      }
+    }
+  })
+})
+
+test('a side label uses its part\'s own reading and names a cancelled plan as cancelled', t => {
+  const cancelled = planOverlayFixture(t, { cancel: true })
+  const one = mountPinTopic(cancelled.topic)
+  assert.equal(one('table').dataset.slice, 'present')
+  const wing = one('wing', n => n.dataset.kind === 'time')
+  assert.equal(wing.textContent, T.cancelled)
+  assert.ok(wing.attrs['aria-label'].startsWith(T.cancelled + ' · '))
+  assert.equal(wing.attrs.title, wing.attrs['aria-label'])
+  // The later configuration carries a device reading from the day before.
+  const later = new Date(Date.parse(last) + 86_400_000).toISOString()
+  const carried = pinObservationFixture(t, [
+    { timeSlice: 'past', hostHash: 'a', osAt: first }, { timeSlice: 'present', hostHash: 'a', osAt: later },
+  ])
+  const [, current] = carried.topic.reader.timeline
+  const device = current.parts.find(p => p.layer === 'physical')
+  assert.notEqual(device.proof.clock, current.time)
+  for (const view of [mountPinTopic(carried.topic), openSnapshot(carried.html)]) {
+    view('time', n => n.dataset.readerKey === 'time:past').fire('click')
+    const parts = view.all('wing').filter(n => n.dataset.kind === 'part')
+    const label = parts.find(n => n.textContent === device.label).attrs['aria-label']
+    assert.ok(label.includes(device.proof.clock) && !label.includes(current.time))
+    const other = parts.find(n => n.textContent !== device.label).attrs['aria-label']
+    assert.ok(other.includes(current.time))
+    assert.ok(view('wing', n => n.dataset.kind === 'time').attrs['aria-label'].includes(current.time))
+  }
+})
+
+test('a drag outline copies the projected seat, and a lifted check stays under the hand on the planes', async t => {
+  const { one, part } = await workProfile(t)
+  const seat = node => ['--x', '--y', '--w', '--h', '--pov-skew'].map(name => node.style[name])
+  for (const role of ['codex', 'os', 'activation']) {
+    const release = drag(part(role), 16, 12)
+    const ghost = one('drag-origin')
+    assert.ok(seat(ghost).every(value => value != null))
+    assert.deepEqual(seat(ghost), seat(part(role)), role)
+    release('pointercancel')
+    assert.equal(one.all('drag-origin').length, 0)
+  }
+  for (const role of ['activation', 'approval']) {
+    if (one('table').dataset.shifted === 'true') one('reset').fire('click')
+    part('activation').fire('click', { detail: 0 })
+    assert.equal(one('table').dataset.layered, 'true')
+    // The stacked scene is shorter. The two planes need a taller field.
+    const field = one('field'), chip = part(role)
+    const height = () => field.dataset.spatial ? 540 : 380
+    field.getBoundingClientRect = () => ({ left: 0, top: 0, width: 800, height: height(), right: 800, bottom: height() })
+    const place = (node, tall, spatial) => {
+      const { style } = node, n = name => parseFloat(style[name] || 0) / 100
+      const [x, y, w, h] = spatial ? [n('--x') * 800, n('--y') * tall, n('--w') * 800, n('--h') * tall] : [96, 38, 152, 72]
+      const left = x + n('--dx') * 800, top = y + n('--dy') * tall
+      return { left, top, width: w, height: h, right: left + w, bottom: top + h }
+    }
+    chip.getBoundingClientRect = () => place(chip, height(), Boolean(field.dataset.spatial))
+    const from = chip.getBoundingClientRect()
+    drag(chip, 180, 60)('pointerup')
+    assert.equal(one('table').dataset.layered, 'false')
+    // The next render is the first one with the projected coordinates.
+    const landed = place(part(role), 540, true)
+    assert.ok(Math.abs(landed.left + landed.width / 2 - (from.left + from.width / 2 + 180)) < .01, role)
+    assert.ok(Math.abs(landed.top + landed.height / 2 - (from.top + from.height / 2 + 60)) < .01, role)
+  }
+})
+
+test('a longer name wraps on the same surface instead of widening it', async t => {
+  const { html } = pinProjections(await workspaceFixture(t))
+  const name = topics(html)[0].frames.at(-1).rows.find(p => p.proof?.role === 'os').label
+  const long = name + ' 개발 작업실에서 쓰는 아주 긴 이름의 운영체제 환경'
+  const seats = source => {
+    const one = openSnapshot(source)
+    return one.all('part').map(n => [n.dataset.role, ...Object.values(unitSeat(n)).map(v => Math.round(v * 100) / 100)])
+  }
+  assert.ok(html.includes(JSON.stringify(name)))
+  const renamed = html.replaceAll(JSON.stringify(name), JSON.stringify(long))
+  for (const width of [304, 900]) atPlaneWidth(width, () => {
+    assert.ok(tracePiece(openSnapshot(renamed), 'os').textContent.includes(long))
+    assert.deepEqual(seats(renamed), seats(html))
+  })
+})
+
+test('pieces of an opened or complete workspace never share space at card, tablet or desk width', async t => {
+  const { html } = pinProjections(await workspaceFixture(t, { earlier: '2025-03-03T05:06:07.123Z' }))
+  for (const width of [304, 320, 430, 560, 640, 900, 1100]) atPlaneWidth(width, () => {
+    const one = openSnapshot(html)
+    const check = () => {
+      const pieces = one.all('part').map(n => {
+        // The lean moves the two ends sideways by half the box's height.
+        const box = unitSeat(n), tall = width <= 620 ? 566 : Math.min(620, Math.max(435, width * .6))
+        const lean = Math.abs(Math.tan(parseFloat(n.style['--pov-skew']))) * (box.bottom - box.top) * tall / 540 / 2 * 800 / width
+        return { role: n.dataset.role, ...box, left: box.left - lean, right: box.right + lean }
+      })
+      for (const [i, a] of pieces.entries()) for (const b of pieces.slice(i + 1)) {
+        assert.ok(!crosses(a, b), [width, a.role, b.role].join(' '))
+      }
+      return pieces
+    }
+    assert.equal(check().length, 7)
+    for (const role of ['host', 'os', 'list']) {
+      const piece = tracePiece(one, role)
+      assert.equal(piece.dataset.expandable, 'true')
+      piece.fire('click')
+      if (one.all('drill').length) one('drill').fire('click')
+      assert.equal(tracePiece(one, role).attrs['aria-expanded'], 'true')
+      assert.ok(check().length >= 2)
+    }
+  })
+})
+
+test('only the check that moves keeps a six-dot grip, and hints and dots keep their own space', async t => {
+  const { one, part } = await workProfile(t)
+  const check = part('activation')
+  assert.equal(check.attrs['aria-expanded'], 'false')
+  assert.equal(check.dataset.expandable, undefined)
+  for (const role of ['host', 'os', 'list']) {
+    assert.equal(part(role).attrs['aria-expanded'], 'false', role)
+    assert.equal(part(role).dataset.expandable, 'true', role)
+  }
+  assert.ok(one('table').textContent.includes(T.checkHint))
+  const css = virtualStyles()
+  const block = (start, from = 0) => {
+    const at = css.indexOf(start, from)
+    assert.ok(at >= 0, start)
+    let depth = 0
+    for (let i = css.indexOf('{', at + start.length - 1); i < css.length; i++) {
+      if (css[i] === '{') depth++
+      else if (css[i] === '}' && !--depth) return css.slice(at, i + 1)
+    }
+  }
+  assert.match(block('&[data-expandable="true"] {'), /flex-direction: column;[\s\S]*&::before \{ content: none; \}/)
+  assert.match(block('& > .egd-reader-check-hint:not([hidden]), & > .egd-reader-grab-hint {'), /transform: none;[\s\S]*text-align: center;/)
+  assert.doesNotMatch(block('& .egd-reader-pips {'), /position: absolute/)
+  assert.doesNotMatch(css.slice(0, css.indexOf('/* EGD-DESIGN-V9-ONTOLOGY-READER-END */')), /overflow-wrap: anywhere|!important/)
+})
+
+test('putting back, matching and a slipped press keep the opened level, and only the trail leaves it', async t => {
+  const { topic, html } = pinProjections(await workspaceFixture(t))
+  for (const one of [mountPinTopic(topic), openSnapshot(html)]) {
+    const piece = role => tracePiece(one, role)
+    const level = ['antigravity', 'codex', 'list', 'os']
+    const opened = selected => {
+      assert.deepEqual(one.all('part').map(n => n.dataset.role).sort(), level)
+      if (selected) assert.equal(piece(selected).attrs['aria-pressed'], 'true')
+    }
+    piece('os').fire('click')
+    opened('os')
+    // A press that slips a few pixels moves the piece without closing the level.
+    drag(piece('codex'), 5, 0)('pointerup')
+    opened('codex')
+    assert.equal(one('table').dataset.shifted, 'true')
+    one('reset').fire('click')
+    opened('os')
+    assert.equal(one('table').dataset.shifted, 'false')
+    assert.equal(one('perspective').dataset.pov, 'virtual')
+    drag(piece('codex'), 5, 0)('pointercancel')
+    opened('os')
+    piece('codex').fire('click')
+    opened('codex')
+    piece('codex').fire('click')
+    opened('os')
+    one('match').fire('click')
+    opened('os')
+    assert.equal(one('table').dataset.joined, 'true')
+    assert.ok(one('position').textContent.includes(T.sameLayer))
+    one('match').fire('click')
+    opened('os')
+    one('match').fire('click')
+    one('table').fire('keydown', 'Escape')
+    assert.equal(one('table').dataset.joined, 'false')
+    opened('os')
+    one('table').fire('keydown', 'Escape')
+    assert.deepEqual(one.all('part').map(n => n.dataset.role).sort(), ['host', 'os'])
+    // Without an opened level, putting back returns to the whole scene and its front plane.
+    one('back').fire('click')
+    piece('host').fire('keydown', 'ArrowRight')
+    assert.equal(one('perspective').dataset.pov, 'physical')
+    one('reset').fire('click')
+    assert.equal(one('perspective').dataset.pov, 'virtual')
+    assert.equal(one.all('part').length, 7)
+  }
+})
+
+test('a slipped press on an opened container in the plain scene does not leave it', async t => {
+  const html = await macLayerSnapshot(fixture(t).root, '26.6.2\n')
+  const one = openLayerSnapshot(html, '층을 아래로 끌어 탁자에 놓아 보세요')
+  const parts = topics(html)[0].frames[0].rows.slice(1)
+  const host = parts.find(p => p.layer === 'physical')
+  planMark(one, host).fire('click')
+  if (one.all('drill').length) one('drill').fire('click')
+  assert.equal(planMark(one, host).attrs['aria-expanded'], 'true')
+  measureLayerScene(one)
+  const table = one('table')
+  table.getBoundingClientRect = () => ({ left: 0, top: 0, width: 800, height: 540, right: 800, bottom: 540 })
+  bundlePart(bundlePart(table, 'plane'), 'art').getBoundingClientRect = table.getBoundingClientRect
+  drag(planMark(one, host), 5, 0)('pointerup')
+  assert.equal(planMark(one, host).attrs['aria-expanded'], 'true')
+  assert.equal(planMark(one, host).attrs['aria-pressed'], 'true')
+})
+
+// The stylesheet holds a side name inside a narrow card. Read its rules, then
+// lay each name out in card pixels exactly as those rules do.
+function sideNames(one, { card, plane, drift }) {
+  const css = virtualStyles()
+  const strip = Number(css.match(/egd-reader-wing\[data-rank\] \{ min-width: (\d+)px; \}/)[1])
+  return one.all('wing').filter(n => n.dataset.kind === 'time').map(node => {
+    const { position, rank } = node.dataset
+    const selector = 'button\\.egd-reader-wing\\[data-position="' + position + '"\\]' + (rank ? '\\[data-rank="' + rank + '"\\]' : '')
+    const rule = css.match(new RegExp('& > ' + selector +
+      ' \\{ left: (max|min)\\(var\\(--card-(start|end)\\) ([+-]) (\\d+)px, var\\(--wing-x\\)(?: ([+-]) (\\d+)px)?\\); \\}'))
+    assert.ok(rule, [position, rank].join(' '))
+    const signed = (sign, n) => sign ? Number(sign + n) : 0
+    const edge = (rule[2] === 'start' ? 0 : card) + signed(rule[3], rule[4])
+    const left = card / 2 + drift - plane / 2
+    const own = left + parseFloat(node.style['--wing-x']) / 100 * plane + signed(rule[5], rule[6])
+    const wide = Math.max(rank ? strip : 44, parseFloat(node.style.width) / 100 * plane), x = Math[rule[1]](edge, own)
+    return { name: node.textContent, position, rank, left: x - wide / 2, right: x + wide / 2 }
+  })
+}
+
+test('every side name and every sheet corner stays inside a narrow card, with one or two times on that side', t => {
+  const css = virtualStyles()
+  assert.match(css, /--card-start: calc\(50% - 50cqi - var\(--plane-shift\) - var\(--plan-offset, 0px\)\);\s*--card-end: calc\(var\(--card-start\) \+ 100cqi\);/)
+  const label = css.match(/&\[data-spatial="small"\] \{[\s\S]*?egd-reader-wing > span \{([^}]*)\}/)[1]
+  assert.match(label, /white-space: normal;/, 'a saved time wraps between its words instead of losing letters')
+  assert.match(label, /word-break: keep-all;/)
+  // The practice desk moves its plane by 9px, and by 24px more while its sheet is apart or joined.
+  assert.match(css, /&\[data-plan-parts="true"\]\[data-plan-desk="true"\] \{ --plane-shift: 9px; \}/)
+  const three = planOverlayFixture(t).topic
+  const past = duplicatePlanFrame(three.reader, three.reader.timeline[0])
+  three.reader.columns.find(c => c.slice === 'present').frames.pop()
+  three.reader.columns.find(c => c.slice === 'past').frames.push(past)
+  Object.assign(past, { slice: 'past', status: T.historical })
+  for (const card of [304, 320, 360, 390, 430]) {
+    const desk = Math.min(card * .91, 478)
+    atPlaneWidth(desk, () => {
+      const one = openSnapshot(renderWikiReaderDemo('plan'))
+      assert.equal(one('table').dataset.planDesk, 'true')
+      for (const slide of [-24, 24]) {
+        const names = sideNames(one, { card, plane: desk, drift: 9 + slide })
+        assert.ok(names.length)
+        for (const n of names) assert.ok(n.left >= 0 && n.right <= card, [card, slide, n.name, n.left, n.right].join(' '))
+      }
+      const corners = one.all('sheet').flatMap(n => unitPoints(n.attrs.points)).map(([x]) => card / 2 + 9 - 24 + (x - 400) * desk / 800)
+      assert.ok(Math.min(...corners) >= 0, card + 'px plan sheet ' + Math.min(...corners))
+    })
+    atPlaneWidth(card, () => {
+      const one = mountPinTopic(three)
+      for (const slice of ['present', 'future', 'past']) {
+        one('time', n => n.dataset.readerKey === 'time:' + slice).fire('click')
+        const names = sideNames(one, { card, plane: card, drift: 0 })
+        for (const [i, a] of names.entries()) {
+          assert.ok(a.left >= 0 && a.right <= card, [card, slice, a.name].join(' '))
+          // Two words of two syllables, each 24px wide at 12px.
+          assert.ok(a.right - a.left >= 24)
+          for (const b of names.slice(i + 1)) assert.ok(a.right <= b.left + .5 || b.right <= a.left + .5, [card, slice, a.name, b.name, a.left, a.right, b.left, b.right].join(' '))
+        }
+        const corners = one.all('sheet').flatMap(n => unitPoints(n.attrs.points)).map(([x]) => x)
+        assert.ok(Math.min(...corners) >= 0 && Math.max(...corners) <= 800)
+      }
+    })
+  }
+})
+
+test('a single capture keeps both planes, their cards and their dots inside its table in either view', async t => {
+  const f = fixture(t)
+  t.mock.timers.enable({ apis: ['Date'], now: Date.parse(first) })
+  const html = await macLayerSnapshot(f.root, '26.6.2\n')
+  const source = readFileSync(new URL('../overlay/CSS/eg-desk-surface.uc.css', import.meta.url), 'utf8')
+  const frozen = source.match(/\.egd-reader-table\[data-capture="true"\] \{\s*--table-center: 50%;\s*--table-top: (\d+)%;\s*--table-plane: min\((\d+)cqi, (\d+)px\);/)
+  assert.ok(frozen)
+  const [top, share, cap] = frozen.slice(1).map(Number)
+  const grown = source.match(/@container egd-reader \(min-width: 621px\) \{\s*:root\.egd-design-virtual \.egd-ontology-reader\.egd-reader-visual \.egd-reader-table\[data-capture="true"\] \{\s*--table-height: calc\(var\(--table-plane\) \* ([\d.]+) \+ (\d+)px\);/)
+  assert.ok(grown, 'the table height follows the drawing instead of a separate guess')
+  const [slope, rest] = grown.slice(1).map(Number)
+  for (const card of [621, 640, 664, 700, 768, 900, 1024, 1195, 1440]) {
+    const plane = Math.min(card * share / 100, cap), height = plane * slope + rest, middle = height * top / 100
+    atPlaneWidth(plane, () => {
+      const one = openSnapshot(html, { offline: '층을 아래로 끌어 탁자에 놓아 보세요' })
+      const y = units => middle + (units - 270) * plane / 800
+      const check = pov => {
+        assert.equal(one('perspective').dataset.pov, pov)
+        for (const sheet of one.all('sheet')) for (const [, v] of unitPoints(sheet.attrs.points)) {
+          assert.ok(y(v) >= 6 && y(v) <= height - 6, [card, pov, sheet.dataset.layer, y(v), height].join(' '))
+        }
+        const seats = one.all('part').map(unitSeat)
+        assert.equal(seats.length, 2)
+        for (const seat of seats) assert.ok(y(seat.bottom) <= height - 12, [card, pov, y(seat.bottom), height].join(' '))
+      }
+      check('virtual')
+      one.all('part').find(n => n.dataset.layer === 'physical').fire('click')
+      check('physical')
+    })
+  }
+})
+
+test('the source tabs keep one line, and the scene takes the rest of the card', () => {
+  const source = readFileSync(new URL('../overlay/CSS/eg-desk-surface.uc.css', import.meta.url), 'utf8')
+  assert.match(source, /\n:root\.egd-design-virtual \.egd-ontology-body:has\(> \.egd-ontology-sources\) \{ grid-template-rows: auto minmax\(0, 1fr\); \}/)
+})
+
+// Flatten the nested rules of the reader's part of the app sheet.
+function flatRules(css) {
+  const text = css.replace(/\/\*[\s\S]*?\*\//g, ''), rules = []
+  let at = 0
+  const split = list => {
+    const out = ['']
+    let depth = 0
+    for (const c of list) {
+      if ('(['.includes(c)) depth++
+      if (')]'.includes(c)) depth--
+      if (c === ',' && !depth) out.push('')
+      else out[out.length - 1] += c
+    }
+    return out.map(s => s.trim().replace(/\s+/g, ' '))
+  }
+  const block = (parents, conditions, rule) => {
+    for (let start = at; at < text.length; at++) {
+      const c = text[at]
+      if (c === '(') { for (let depth = 0; ; at++) if (text[at] === '(') depth++; else if (text[at] === ')' && !--depth) break }
+      else if (c === ';' || c === '}') {
+        const line = text.slice(start, at).trim().replace(/\s+/g, ' ')
+        if (line && rule) rule.lines.push(line)
+        start = at + 1
+        if (c === '}') return
+      } else if (c === '{') {
+        const head = text.slice(start, at++).trim()
+        if (head[0] === '@') block(parents, [...conditions, head], /^@(media|container)/.test(head) && parents ? nested(null, parents, [...conditions, head]) : null)
+        else {
+          const own = split(head)
+          const full = parents ? own.flatMap(s => parents.map(p => s.includes('&') ? s.replaceAll('&', p) : p + ' ' + s)) : own
+          block(full, conditions, nested(own, full, conditions, parents))
+        }
+        start = at + 1
+      }
+    }
+  }
+  const nested = (own, full, conditions, parents = null) => {
+    const rule = { own, full, conditions, parents, lines: [] }
+    rules.push(rule)
+    return rule
+  }
+  block(null, [], null)
+  return rules
+}
+
+const subject = selector => selector.replace(/\[[^\]]*\]|\([^()]*\)/g, m => m.replace(/[\s>+~]/g, '_')).split(/[\s>+~]+/).at(-1)
+
+test('under the app sheet\'s default namespace, every drawing rule names its SVG element and none nests under one', () => {
+  const source = readFileSync(new URL('../overlay/CSS/eg-desk-surface.uc.css', import.meta.url), 'utf8')
+  assert.match(source, /^@namespace url\("http:\/\/www\.w3\.org\/1999\/xhtml"\);$/m)
+  const js = readFileSync(new URL('../overlay/resources/surface/EGDeskSurfaceOntologyReader.mjs', import.meta.url), 'utf8')
+  const drawn = new Set(['egd-reader-plan-anchor', 'egd-reader-plan-imprint'])
+  for (const [, value] of js.matchAll(/svgEl\('\w+', \{[^{}]*?class: ?([^,{}]+)/g)) {
+    for (const [, name] of value.matchAll(/'(egd-[a-z-]*[a-z])'/g)) drawn.add(name)
+  }
+  for (const name of ['sheet', 'joint', 'port', 'far-part', 'layer-face', 'layer-edge', 'layer-shade', 'stratum', 'perspective', 'art', 'measure-face']) {
+    assert.ok(drawn.has('egd-reader-' + name), name)
+  }
+  // Pages under comparison are HTML and share the sheet's class.
+  const shared = 'egd-reader-sheet'
+  const names = compound => [...compound.replace(/:(?:not|has)\([^()]*\)/g, '').matchAll(/\.([\w-]+)/g)].map(m => m[1])
+  const compounds = selector => selector.replace(/\[[^\]]*\]|\([^()]*(?:\([^()]*\)[^()]*)*\)/g, m => m.replace(/[\s>+~]/g, '_')).split(/[\s>+~]+/).filter(Boolean)
+  // Under this namespace a nested & stands for HTML elements only, and so does a class without a prefix.
+  const unreachable = rule => {
+    const under = rule.parents?.some(p => subject(p).startsWith('*|')) && (!rule.own || rule.own.some(s => s.includes('&') || !s.startsWith('*|')))
+    return under || rule.own?.some(s => compounds(s).some(c => !c.startsWith('*|') &&
+      (/^:is\([^)]*\*\|/.test(c) || names(c).some(n => drawn.has(n) && n !== shared))))
+  }
+  const begin = source.indexOf('/* EGD-DESIGN-V9-ONTOLOGY-READER-BEGIN */'), end = source.indexOf('/* EGD-DESIGN-V9-ONTOLOGY-READER-END */')
+  const start = source.indexOf('/* The app\'s sheet declares XHTML as its default namespace.')
+  assert.ok(begin > 0 && start > begin && end > start)
+  const added = flatRules(source.slice(start, end))
+  assert.ok(added.length > 150)
+  assert.deepEqual(added.filter(unreachable).map(r => r.own?.join(', ') || r.full.join(', ')), [])
+  for (const [element, name, property] of [['polygon', 'sheet', 'fill'], ['polygon', 'sheet', 'stroke'], ['path', 'joint', 'stroke'],
+    ['circle', 'port', 'fill'], ['polygon', 'far-part', 'fill']]) {
+    assert.ok(added.some(r => r.full.some(s => s.endsWith('*|svg.egd-reader-perspective *|' + element + '.egd-reader-' + name)) &&
+      r.lines.some(line => line.startsWith(property + ': '))), name + ' ' + property)
+  }
+  // The rules above that the namespace turns off are repeated, declaration for declaration.
+  const plain = selector => compounds(selector.replace(/\s*>\s*/g, ' > ')).length && selector.replace(/\s*>\s*/g, ' > ').split(' ')
+    .map(c => !c.includes('*|') && names(c).some(n => drawn.has(n)) ? c.replace(/^(?=[.:])/, '*|*') : c).join(' ')
+    .replace('[data-plan-seat][data-plan-seat=', '[data-plan-seat=')
+  const facts = rules => rules.flatMap(r => r.full.flatMap(s => r.lines.map(line => [r.conditions.join(' '), plain(s), line].join(' | '))))
+  const repeated = new Set(facts(added))
+  const lost = facts(flatRules(source.slice(begin, start)).filter(unreachable))
+  assert.ok(lost.length > 45)
+  // Stretching the shell's contour at 428px and below was already undone for the shared projection.
+  assert.deepEqual(lost.filter(line => !repeated.has(line) && !line.startsWith('@container egd-reader (max-width: 620px) @container egd-reader (max-width: 428px)')), [])
+})
+
+// One device that holds a dozen systems, seen at two linked times.
+function crowdedFixture(t, count) {
+  const f = fixture(t)
+  f.save(store => {
+    const binding = { root: f.root }
+    let continuesFrom
+    for (const timeSlice of ['past', 'present']) {
+      const proof = (feature, target, layer, version, hash) => store.recordCapability({
+        expectedGraphHash: store.status().graphHash,
+        record: { provider: 'apple', feature, target, layer, environment: 'device', aspect: 'presence', version, state: 'yes',
+          timeSlice, kind: 'observation', source: 'device', at: timeSlice === 'past' ? first : last, sourceHash: hash.repeat(64) },
+      }, binding).id
+      const parts = [{ key: 'host', evidenceId: proof('computer', 'mac15-4', 'physical', 'unversioned', 'a') }]
+      for (let i = 1; i <= count; i++) {
+        parts.push({ key: 'os' + i, parentKey: 'host', evidenceId: proof('operating-system', 'macos', 'virtual', '14.' + i, 'b') })
+      }
+      continuesFrom = store.recordCapabilitySnapshot({ subject: 'local-workspace', concept: 'development-workspace',
+        layer: 'virtual', timeSlice, continuesFrom, parts, expectedGraphHash: store.status().graphHash }, binding).snapshotId
+    }
+  })
+  return pinProjections(f)
+}
+
+test('the saved copy pages through every part of a crowded device on its planes', t => {
+  const { html } = crowdedFixture(t, 12)
+  const labels = Array.from({ length: 12 }, (_, i) => T.os('14.' + (i + 1)))
+  for (const width of [304, 390, 476, 640]) atPlaneWidth(width, () => {
+    const one = openSnapshot(html), seen = []
+    const marks = () => one.all('part').filter(n => n.attrs.class.includes('egd-reader-mark') && !n.hidden)
+    marks().find(n => n.dataset.layer === 'physical').fire('click')
+    one('drill').fire('click')
+    const start = marks().map(n => n.dataset.readerKey).join()
+    do {
+      const shown = marks().filter(n => n.dataset.layer === 'virtual').map(n => bundlePart(n, 'inscription').textContent)
+      assert.ok(shown.length >= 4 && shown.length < 12)
+      assert.ok(one('bunch').textContent.includes('+' + (12 - shown.length)))
+      assert.ok(one('bunch').attrs['aria-label'].includes(T.layer.virtual + ' 12개 중 '))
+      seen.push(...shown)
+      one('bunch').fire('click')
+    } while (marks().map(n => n.dataset.readerKey).join() !== start && seen.length < 48)
+    assert.deepEqual([...new Set(seen)].sort(), [...labels].sort())
+  })
+})
+
+// The declarations a control takes from the rules whose whole chain of
+// compounds is met, in order, by its ancestors.
+function declaredFor(rules, chain) {
+  const has = (compound, node) => compound.replace(/^:root/, '.root').replace(/^button/, '')
+    .split('.').filter(Boolean).every(name => node.split(' ').includes(name))
+  return rules.filter(rule => !rule.conditions.length && rule.full.some(selector => {
+    if (/[:[](?!root)/.test(selector)) return false
+    const parts = selector.split(/[\s>]+/)
+    if (!has(parts.pop(), chain.at(-1))) return false
+    let at = 0
+    return parts.every(part => { while (at < chain.length - 1) if (has(part, chain[at++])) return true; return false })
+  })).flatMap(rule => rule.lines)
+}
+
+test('the personal list, the wiki tab and a saved page draw one chevron and one way back', async t => {
+  const source = readFileSync(new URL('../overlay/CSS/eg-desk-surface.uc.css', import.meta.url), 'utf8')
+  assert.match(source, /^@namespace url\("http:\/\/www\.w3\.org\/1999\/xhtml"\);$/m)
+  const reader = /\/\* EGD-DESIGN-V9-ONTOLOGY-READER-BEGIN \*\/([\s\S]*?)\/\* EGD-DESIGN-V9-ONTOLOGY-READER-END \*\//
+  const { html } = crowdedFixture(t, 3)
+  // The saved page carries this same text, so one set of rules serves all three.
+  assert.ok(html.includes(source.match(reader)[1]))
+  const rules = flatRules(source.match(reader)[1]).filter(r => r.full.some(s => /\.egd-reader-(?:chevron|home)$/.test(s)))
+  const root = 'root egd-design-virtual', drawing = 'egd-ontology-reader egd-reader-visual'
+  for (const host of ['egd-ontology-human-list-panel', 'egd-ontology-wiki-reader-host', 'saved']) {
+    const chevron = [...new Set(declaredFor(rules, [root, host, drawing, 'egd-reader-chevron']))].sort()
+    assert.deepEqual(chevron, ['flex: none', 'font-size: 16px', 'line-height: 1'], host)
+    const home = declaredFor(rules, [root, host, drawing, 'egd-reader-trail', 'egd-reader-home'])
+    assert.ok(home.includes('min-width: 44px') && home.includes('min-height: 44px'), host + ' ' + home)
+    assert.ok(!home.some(line => /^(?:position|inset|top|left|right|bottom|margin-top|translate|transform):/.test(line)), host + ' ' + home)
+  }
+  // Forced colors drop the fill that shows this is a button, so its edge takes over as it did on the table.
+  const forced = rules.filter(r => r.conditions.join() === '@media (forced-colors: active)' && r.full.some(s => /\.egd-reader-trail > button\.egd-reader-home$/.test(s)))
+  assert.deepEqual(forced.flatMap(r => r.lines), ['border-color: ButtonText'])
+})
+
+// Picks a part of the present on one of its two planes. Both leave the whole scene.
+const intoPlane = { virtual: '.egd-reader-mark[data-layer="virtual"]', physical: '.egd-reader-mark[data-layer="physical"]' }
+
+test('the way back leaves the scene on the saved page too, with the earlier time still seated in it', t => {
+  const { topic, html } = crowdedFixture(t, 3)
+  for (const width of [280, 320, 500, 620, 900]) atPlaneWidth(width, () => {
+    for (const layer of Object.keys(intoPlane)) for (const one of [mountPinTopic(topic), openSnapshot(html)]) {
+      assert.equal(one.all('home').length, 0)
+      one.all('part').find(n => n.attrs.class.includes('egd-reader-mark') && n.dataset.layer === layer).fire('click')
+      const inside = (node, name) => { while (node && !node.attrs.class?.split(' ').includes('egd-reader-' + name)) node = node.parentNode; return Boolean(node) }
+      const check = () => {
+        const home = one('home'), wing = one('wing', n => n.dataset.position === 'left' && n.dataset.kind === 'time')
+        assert.equal(bundlePart(one('table'), 'perspective').dataset.pov, layer)
+        assert.deepEqual([inside(home, 'trail'), inside(home, 'table'), inside(wing, 'trail'), inside(wing, 'table')], [true, false, false, true], width + ' ' + layer)
+      }
+      check()
+      if (layer === 'physical') {
+        one('drill').fire('click')
+        check()
+      }
+      one('home').fire('click')
+      assert.equal(one.all('home').length, 0)
+      // On a short screen the scene's own place can be out of view. It moves only then.
+      assert.equal(one('position').focused, true, width + ' ' + layer)
+      assert.deepEqual({ ...one('position').scrollRequest }, { block: 'nearest', inline: 'nearest', behavior: 'instant' }, width + ' ' + layer)
+    }
+  })
+})
+
+test('Firefox paints both planes, their pieces and their connectors from the complete app sheet', async t => {
+  const { headlessGeckoBinary, withHeadlessGecko, geckoSkipReason } = await import('./egdesk-headless-gecko.support.mjs')
+  if (!headlessGeckoBinary) return t.skip('Firefox unavailable')
+  const dir = realpathSync.native(mkdtempSync(path.join(tmpdir(), 'reader-app-sheet-')))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const source = readFileSync(new URL('../overlay/CSS/eg-desk-surface.uc.css', import.meta.url), 'utf8')
+  assert.match(source, /^@namespace url\("http:\/\/www\.w3\.org\/1999\/xhtml"\);$/m)
+  const reader = /\/\* EGD-DESIGN-V9-ONTOLOGY-READER-BEGIN \*\/([\s\S]*?)\/\* EGD-DESIGN-V9-ONTOLOGY-READER-END \*\//
+  // The saved page carries the reader's rules without the namespace. Replace
+  // them with the untouched app sheet, in a style element of its own.
+  const inApp = (name, html) => {
+    const copy = html.replace(source.match(reader)[1], '').replace('</head>', () => '<style data-app-sheet>' + source + '</style></head>')
+    assert.ok(copy.length > html.length + source.length / 2)
+    const file = path.join(dir, name + '.html')
+    writeFileSync(file, copy)
+    return pathToFileURL(file).href
+  }
+  const f = fixture(t)
+  const linked = pinObservationFixture(t, [
+    { timeSlice: 'past', osAt: first, pluginAt: first }, { timeSlice: 'present', osAt: last, pluginAt: last },
+  ])
+  const pages = { plan: inApp('plan', renderWikiReaderDemo('plan')), mac: inApp('mac', await macLayerSnapshot(f.root, '26.6.2\n')),
+    linked: inApp('linked', linked.html), crowd: inApp('crowd', crowdedFixture(t, 12).html) }
+  try {
+    await withHeadlessGecko(async session => {
+      const run = async (fn, ...args) => (await session.send('WebDriver:ExecuteScript',
+        { script: 'return (' + fn + ')(...arguments)', args })).value
+      const paints = () => run(() => {
+        const sheet = document.querySelector('style[data-app-sheet]').sheet
+        const read = selector => Array.from(document.querySelectorAll(selector), node => {
+          const { fill, stroke, strokeDasharray } = window.getComputedStyle(node)
+          return { fill, stroke, strokeDasharray, ink: node.closest('.egd-reader-plane')?.dataset.ink || '', bright: node.dataset.bright || '' }
+        })
+        return { namespaced: Array.from(sheet.cssRules).some(rule => rule.cssText.startsWith('@namespace')),
+          sheets: read('polygon.egd-reader-sheet'), faces: read('.egd-reader-art path.egd-reader-layer-face'),
+          joints: read('path.egd-reader-joint'), ports: read('circle.egd-reader-port'), far: read('polygon.egd-reader-far-part') }
+      })
+      const rgb = color => (color.match(/[\d.]+/g) || []).slice(0, 3).map(n => Number(n) / (color.startsWith('rgb') ? 255 : 1))
+      const check = (name, found, kinds) => {
+        assert.equal(found.namespaced, true, name)
+        for (const kind of kinds) {
+          assert.ok(found[kind].length, name + ' ' + kind)
+          for (const { fill, stroke } of found[kind]) {
+            assert.notEqual(fill, 'rgb(0, 0, 0)', name + ' ' + kind)
+            assert.notEqual(stroke, 'none', name + ' ' + kind)
+          }
+        }
+      }
+      await session.setViewport(900, 720)
+      await session.navigate(pages.plan)
+      const plan = await paints()
+      check('plan', plan, ['sheets', 'faces', 'joints', 'ports'])
+      assert.ok(plan.joints.every(n => n.fill === 'none'))
+      const ink = plan.faces.filter(n => n.ink === 'true')
+      assert.ok(ink.length)
+      for (const { stroke } of ink) {
+        const [r, , b] = rgb(stroke)
+        assert.ok(b > r, 'a planned surface keeps its blue edge: ' + stroke)
+      }
+      // Card names stay whole in a 320px frame.
+      await run(() => { document.body.style.width = '320px' })
+      await session.send('WebDriver:ExecuteAsyncScript', { script: 'const done = arguments[0]; requestAnimationFrame(() => requestAnimationFrame(() => done(true)));' })
+      const cut = await run(() => {
+        const table = document.querySelector('.egd-reader-table').getBoundingClientRect()
+        return Array.from(document.querySelectorAll('.egd-reader-wing[data-kind="time"] > span'), node => {
+          const box = node.getBoundingClientRect()
+          return [node.textContent, box.left >= table.left, box.right <= table.right, node.scrollWidth <= node.clientWidth + 1]
+        })
+      })
+      assert.ok(cut.length)
+      assert.deepEqual(cut.map(row => row.slice(1)), cut.map(() => [true, true, true]), JSON.stringify(cut))
+      // The Mac copy keeps both planes and both cards on its table, in either view.
+      await session.navigate(pages.mac)
+      check('mac', await paints(), ['sheets', 'faces', 'joints', 'ports'])
+      const spill = () => run(() => {
+        const table = document.querySelector('.egd-reader-table').getBoundingClientRect()
+        const nodes = document.querySelectorAll('polygon.egd-reader-sheet, .egd-reader-mark, .egd-reader-pips')
+        return Array.from(nodes, node => node.getBoundingClientRect()).filter(box => box.height &&
+          (box.bottom > table.bottom - 4 || box.top < table.top)).length
+      })
+      assert.equal(await spill(), 0)
+      await run(() => document.querySelector('.egd-reader-mark[data-layer="physical"]').click())
+      assert.equal(await run(() => document.querySelector('.egd-reader-perspective').dataset.pov), 'physical')
+      assert.equal(await spill(), 0)
+      // Linked parts at another time are painted too, and the raised layer takes its sheets along.
+      await session.navigate(pages.linked)
+      check('linked', await paints(), ['sheets', 'faces', 'joints', 'ports', 'far'])
+      const heights = () => run(() => ['polygon.egd-reader-sheet[data-position="center"]', '.egd-reader-mark'].flatMap(selector =>
+        ['virtual', 'physical'].map(layer => document.querySelector(selector + '[data-layer="' + layer + '"]').getBoundingClientRect().top)))
+      const flat = await heights()
+      await run(() => document.querySelector('.egd-reader-layers').click())
+      assert.equal(await run(() => document.querySelector('.egd-reader-table').dataset.layers), 'apart')
+      const raised = (await heights()).map((top, i) => flat[i] - top)
+      assert.ok(raised[0] > 10 && Math.abs(raised[0] - raised[2]) < 1.5, 'the sheet rises with its pieces: ' + raised)
+      assert.ok(Math.abs(raised[1]) < 1 && Math.abs(raised[3]) < 1, 'the physical layer stays: ' + raised)
+      // A dozen parts keep separate touch targets at every card width.
+      await session.navigate(pages.crowd)
+      await run(() => document.querySelector('.egd-reader-mark[data-layer="physical"]').click())
+      await run(() => document.querySelector('[data-testid="ontology-reader-drill"]').click())
+      for (const width of [680, 390, 304]) {
+        await run(w => { document.body.style.width = w + 'px' }, width)
+        // The reader measures its plane in a resize callback.
+        await new Promise(resolve => setTimeout(resolve, 250))
+        const boxes = await run(() => {
+          const table = document.querySelector('.egd-reader-table').getBoundingClientRect()
+          return Array.from(document.querySelectorAll('.egd-reader-plane > :is(.egd-reader-mark, .egd-reader-bunch)'), node => {
+            const { left, right, top, bottom, width, height } = node.getBoundingClientRect()
+            return { name: node.textContent, left: left - table.left, right: right - table.left, top, bottom, width, height, room: table.width }
+          }).filter(box => box.width)
+        })
+        assert.ok(boxes.length >= 5 && boxes.length < 14, width + 'px shows one group: ' + boxes.length)
+        for (const [i, a] of boxes.entries()) {
+          assert.ok(a.width >= 43.5 && a.height >= 43.5 && a.left >= -.5 && a.right <= a.room + .5, width + ' ' + JSON.stringify(a))
+          for (const b of boxes.slice(i + 1)) {
+            const over = Math.min(a.right - b.left, b.right - a.left, a.bottom - b.top, b.bottom - a.top)
+            assert.ok(over < 1, [width, a.name, b.name, over].join(' '))
+          }
+        }
+      }
+      // One line of source tabs above the scene, inside a card of a fixed height.
+      const rows = await run(() => {
+        const make = (name, ...children) => {
+          const node = document.createElement('div')
+          node.className = name
+          node.append(...children)
+          return node
+        }
+        const tab = document.createElement('button')
+        tab.textContent = '개인'
+        const body = make('egd-ontology-body', make('egd-ontology-sources', tab), make('egd-ontology-stage'))
+        body.style.cssText = 'height:503px;width:600px'
+        document.body.append(body)
+        const [tabs, stage] = Array.from(body.children, node => node.getBoundingClientRect().height)
+        body.remove()
+        return [tabs, stage]
+      })
+      assert.ok(rows[0] > 0 && rows[0] < 60, 'the tabs take one line: ' + rows)
+      assert.ok(Math.abs(rows[0] + rows[1] - 503) < 2, 'the scene takes the rest: ' + rows)
+    }, { prefix: 'reader-app-sheet-' })
+  } catch (error) {
+    const reason = geckoSkipReason(error)
+    if (!reason) throw error
+    t.skip(reason)
+  }
+})
+
+test('Firefox keeps the way back clear of the side times, the path and the cards at every width', async t => {
+  const { headlessGeckoBinary, withHeadlessGecko, geckoSkipReason } = await import('./egdesk-headless-gecko.support.mjs')
+  if (!headlessGeckoBinary) return t.skip('Firefox unavailable')
+  const dir = realpathSync.native(mkdtempSync(path.join(tmpdir(), 'reader-way-back-')))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const source = readFileSync(new URL('../overlay/CSS/eg-desk-surface.uc.css', import.meta.url), 'utf8')
+  assert.match(source, /^@namespace url\("http:\/\/www\.w3\.org\/1999\/xhtml"\);$/m)
+  const reader = /\/\* EGD-DESIGN-V9-ONTOLOGY-READER-BEGIN \*\/([\s\S]*?)\/\* EGD-DESIGN-V9-ONTOLOGY-READER-END \*\//
+  const { html } = crowdedFixture(t, 3)
+  const inHost = name => {
+    const copy = html.replace(source.match(reader)[1], '').replace('</head>', () => '<style data-app-sheet>' + source + '</style></head>')
+      .replace('<main class="egd-ontology-human-list-panel">', '<main class="' + name + '">')
+    assert.ok(copy.includes('<main class="' + name + '">'))
+    const file = path.join(dir, name + '.html')
+    writeFileSync(file, copy)
+    return pathToFileURL(file).href
+  }
+  try {
+    await withHeadlessGecko(async session => {
+      const run = async (fn, ...args) => (await session.send('WebDriver:ExecuteScript',
+        { script: 'return (' + fn + ')(...arguments)', args })).value
+      const chevrons = [], steps = {}
+      // The saved page forbids eval, which the resize measures with. Resize before the first one opens.
+      await session.setViewport(1000, 900)
+      for (const host of ['egd-ontology-human-list-panel', 'egd-ontology-wiki-reader-host']) {
+        const page = inHost(host)
+        for (const width of [320, 360, 500, 620, 900]) for (const [layer, part] of Object.entries(intoPlane)) {
+          await session.navigate(page)
+          await run(w => { document.body.style.cssText = 'margin: 0; width: ' + w + 'px' }, width)
+          // The reader measures its plane in a resize callback.
+          await new Promise(resolve => setTimeout(resolve, 250))
+          // A picked part, then the group inside it when it holds one.
+          for (const next of [part, 'button.egd-reader-drill']) {
+            const where = [host, width, layer, next].join(' ')
+            const pressed = await run(selector => {
+              const node = document.querySelector(selector)
+              node?.click()
+              return Boolean(node)
+            }, next)
+            if (!pressed) { assert.notEqual(next, part, where); continue }
+            steps[layer] = next
+            await new Promise(resolve => setTimeout(resolve, 250))
+            const found = await run(() => {
+              const home = document.querySelector('button.egd-reader-home')
+              home.scrollIntoView({ block: 'center', behavior: 'instant' })
+              home.focus({ focusVisible: true })
+              const box = node => {
+                const { left, right, top, bottom, width, height } = node.getBoundingClientRect()
+                return { name: node.getAttribute('class') + ' ' + node.textContent.slice(0, 20), left, right, top, bottom, width, height }
+              }
+              const drawn = selector => Array.from(document.querySelectorAll(selector), box).filter(b => b.width && b.height)
+              const own = box(home), style = window.getComputedStyle(home)
+              return { own, room: box(document.querySelector('.egd-ontology-reader')), view: document.documentElement.clientWidth,
+                pov: document.querySelector('.egd-reader-perspective').dataset.pov,
+                left: drawn('button.egd-reader-wing[data-position="left"]'), times: drawn('button.egd-reader-wing[data-kind="time"]'),
+                path: Array.from(home.parentElement.children).filter(n => n !== home).map(box).filter(b => b.width && b.height),
+                others: drawn('.egd-reader-topic-title, button.egd-reader-wing[data-position="right"], .egd-reader-mark, ' +
+                  'polygon.egd-reader-sheet, .egd-reader-dial, .egd-reader-grip'),
+                onTop: home.contains(document.elementFromPoint((own.left + own.right) / 2, (own.top + own.bottom) / 2)),
+                focus: document.activeElement === home && home.tabIndex === 0 && style.outlineStyle !== 'none' && parseFloat(style.outlineWidth) > 0 }
+            })
+            const { own, room } = found
+            assert.equal(found.pov, layer, where)
+            assert.ok(found.left.length && found.times.length && found.path.length && found.others.length > 1, where)
+            for (const other of [...found.left, ...found.path, ...found.others]) {
+              const x = Math.min(own.right, other.right) - Math.max(own.left, other.left)
+              const y = Math.min(own.bottom, other.bottom) - Math.max(own.top, other.top)
+              assert.equal(Math.max(0, Math.min(x, y)), 0, where + ' over ' + other.name)
+            }
+            for (const target of [own, ...found.times]) assert.ok(target.width >= 43.5 && target.height >= 43.5, where + ' ' + JSON.stringify(target))
+            assert.ok(own.left >= Math.max(0, room.left) - .5 && own.right <= Math.min(found.view, room.right) + .5 &&
+              own.top >= room.top - .5 && own.bottom <= room.bottom + .5, where + ' ' + JSON.stringify([own, room]))
+            assert.ok(found.onTop && found.focus, where)
+          }
+        }
+        assert.equal(steps.physical, 'button.egd-reader-drill', 'the device opens the group inside it')
+        chevrons.push(await run(() => {
+          const mark = document.createElement('span')
+          mark.className = 'egd-reader-chevron'
+          document.querySelector('.egd-ontology-reader').append(mark)
+          const { flex, fontSize, lineHeight } = window.getComputedStyle(mark)
+          return { flex, fontSize, lineHeight }
+        }))
+      }
+      assert.deepEqual(chevrons, Array(2).fill({ flex: '0 0 auto', fontSize: '16px', lineHeight: '16px' }))
+    }, { prefix: 'reader-way-back-' })
+  } catch (error) {
+    const reason = geckoSkipReason(error)
+    if (!reason) throw error
+    t.skip(reason)
+  }
+})
+
+// A plan for three programs, and a later look at them that found one, missed
+// one and could not tell about the last. The documents and a second look
+// disagree about the one that was found. Without that second look, the three
+// parts all fit on their plane.
+function verdictFixture(t, { rerun = true } = {}) {
+  const f = fixture(t)
+  f.save(store => {
+    const binding = { root: f.root }
+    const record = (target, kind, source, state) => store.recordCapability({
+      expectedGraphHash: store.status().graphHash,
+      record: { provider: 'nodejs', feature: 'runtime', target, layer: 'virtual', environment: 'session', aspect: 'presence',
+        // An unreleased build. The reader masks its version, so the server
+        // has to tell its observations apart with a group of its own.
+        version: target === 'program' ? 'a1b2c3d' : '1.3', state, kind, source, timeSlice: kind === 'plan' ? 'future' : 'present',
+        at: kind === 'observation' ? last : first, sourceHash: 'a'.repeat(64) },
+    }, binding).id
+    const take = (timeSlice, parts) => store.recordCapabilitySnapshot({ subject: 'project-wiki', concept: 'dev-wiki', layer: 'virtual',
+      timeSlice, parts: parts.map(([key, evidenceId]) => ({ key, evidenceId, parentKey: null })),
+      expectedGraphHash: store.status().graphHash }, binding)
+    take('future', ['program', 'absent', 'unsure'].map(name => [name, record(name, 'plan', 'roadmap', 'yes')]))
+    record('program', 'document_claim', 'manual', 'no')
+    record('program', 'document_claim', 'release_notes', 'yes')
+    take('present', [['program', record('program', 'observation', 'inspection', 'yes')],
+      ...(rerun ? [['rerun', record('program', 'observation', 'runtime', 'no')]] : []),
+      ['absent', record('absent', 'observation', 'inspection', 'no')],
+      ['unsure', record('unsure', 'observation', 'inspection', 'unknown')]])
+  })
+  return pinProjections(f)
+}
+const verdictText = node => node.children.filter(n => n.attrs?.class === 'egd-reader-verdict').map(n => n.textContent).join()
+
+test('the saved copy keeps each plan status and both sides of each conflict, and nothing the server used to group them', t => {
+  const { graph, saved, html, topic } = verdictFixture(t)
+  assert.ok(graph.readerEvidence.some(row => Number.isSafeInteger(row.conflictGroup)), 'the source does carry its local group')
+  const [now, plan] = saved.frames
+  assert.deepEqual(plan.rows.map(row => row.proof?.planStatus), [undefined, 'matched', 'verified_absent', 'unobserved'])
+  assert.deepEqual(plan.rows.concat(now.rows).filter(row => row.proof).map(row => Object.hasOwn(row.proof, 'planStatus')),
+    [true, true, true, false, false, false, false])
+  const papers = { kind: 'claim_vs_claim', left: { source: 'manual', state: 'no', observedAt: first }, right: { source: 'release_notes', state: 'yes', observedAt: first } }
+  const looks = { kind: 'observation_vs_observation', left: { source: 'inspection', state: 'yes', observedAt: last }, right: { source: 'runtime', state: 'no', observedAt: last } }
+  assert.deepEqual(now.rows.map(row => row.proof?.conflicts), [undefined,
+    [papers, { kind: 'claim_vs_observation', left: papers.left, right: looks.left }, looks],
+    [papers, { kind: 'claim_vs_observation', left: papers.right, right: looks.right }, looks], undefined, undefined])
+  assert.deepEqual(now.rows.map(row => row.proof?.conflicts), [topic.reader.timeline[0].root, ...topic.reader.timeline[0].parts].map(p => p.proof?.conflicts))
+  assert.ok(plan.rows.every(row => !row.proof?.conflicts))
+  assert.doesNotMatch(html, /conflictGroup|a1b2c3d|sourceHash|[a-f0-9]{32}|canary/i)
+
+  const one = openSnapshot(html)
+  const kinds = root => bundleParts(root, 'conflict').map(n => n.dataset.kind)
+  const parts = () => one.all('part')
+  assert.deepEqual(parts().map(n => [n.dataset.conflict, n.dataset.observed]), [['true', undefined], ['true', 'absent'], [undefined, 'absent'], [undefined, 'unsure']])
+  assert.deepEqual(parts().slice(0, 3).map(verdictText), ['기록 엇갈림', '없음 · 엇갈림', '없음'])
+  one('evidence').fire('click')
+  assert.deepEqual(kinds(one('origin')), ['claim_vs_claim', 'claim_vs_observation', 'observation_vs_observation', 'claim_vs_observation', 'observation_vs_observation'])
+  parts()[1].fire('click')
+  assert.deepEqual(kinds(one('findings')), ['claim_vs_claim', 'claim_vs_observation', 'observation_vs_observation'])
+  showPlan(one)
+  assert.deepEqual(parts().map(n => [n.dataset.planStatus, verdictText(n)]), [['matched', ''], ['verified_absent', '실측에 없음'], ['unobserved', '']])
+  parts()[1].fire('click')
+  assert.equal(one('findings').textContent, '실측에서 없는 것으로 확인했어요.')
+})
+
+test('freezing a view rebuilds plan statuses and conflicts from known words, whatever else the model carries', t => {
+  const { graph } = verdictFixture(t)
+  // The shipped function over a model with fields it was never meant to see.
+  const source = readFileSync(exporter, 'utf8')
+  const [body] = source.match(/^const invalid = [\s\S]*?(?=^\/\/ The browser recreates)/m)
+  const freeze = change => new Function('buildOntologyWorldLoopModel', 'T', body + '\nreturn freezeView')((...args) => {
+    const model = buildOntologyWorldLoopModel(...args)
+    for (const frame of model.focusedTopic?.reader?.timeline ?? []) for (const part of frame.parts) if (part.proof) part.proof = change(part.proof, frame)
+    return model
+  }, T)(graph)[0].frames
+  const proofs = change => freeze(change).map(frame => frame.rows.map(row => row.proof).filter(Boolean))
+  const clean = proofs(p => p)
+  const secret = { conflictGroup: 7, token: 'token-canary', path: '/private/path-canary', sourceHash: 'c'.repeat(64) }
+  const dirty = side => ({ ...side, ...secret, note: 'note-canary' })
+  assert.deepEqual(proofs(p => ({ ...p, ...secret, ...(p.conflicts ? { conflicts: p.conflicts.map(c => ({ ...dirty(c), left: dirty(c.left), right: dirty(c.right) })) } : {}) })), clean)
+  // The copy shares no object with the model it came from.
+  const live = []
+  const [now] = proofs(p => { live.push(...(p.conflicts ?? []).flatMap(c => [c, c.left, c.right])); return p })
+  assert.ok(live.length && now.flatMap(p => p.conflicts ?? []).every(c => [c, c.left, c.right].every(o => !live.includes(o))))
+
+  const pair = clean[0][0].conflicts[0]
+  const conflictsOf = conflicts => proofs(p => ({ ...p, conflicts }))[0][0]
+  for (const bad of [{ kind: 'token-canary' }, { kind: 'toString' }, { kind: undefined }, { left: null }, { right: 'manual' }, { left: { ...pair.left, source: 'token-canary' } },
+    { left: { ...pair.left, source: 'constructor' } }, { left: { ...pair.left, source: ['manual'] } }, { right: { ...pair.right, state: 'unknown' } }, { right: { ...pair.right, state: 'token-canary' } },
+    { right: { ...pair.right, observedAt: 'token-canary' } }, { right: { ...pair.right, observedAt: '2025-03-04' } }, { right: { ...pair.right, observedAt: Date.parse(first) } }]) {
+    assert.deepEqual(conflictsOf([{ ...pair, ...bad }, pair]).conflicts, [pair], JSON.stringify(bad))
+    assert.equal(Object.hasOwn(conflictsOf([{ ...pair, ...bad }]), 'conflicts'), false, JSON.stringify(bad))
+  }
+  for (const value of [null, {}, 'token-canary', [null], [[]]]) assert.equal(Object.hasOwn(conflictsOf(value), 'conflicts'), false)
+  // A status that is missing or unfamiliar stays missing. It is never an open one.
+  for (const planStatus of [undefined, null, 'token-canary', ['matched'], true, 'toString'])
+    assert.ok(proofs(p => ({ ...p, planStatus })).flat().every(p => !Object.hasOwn(p, 'planStatus')), String(planStatus))
+})
+
+test('verdicts are drawn on SVG elements by name, from the palette, and in the forced colours of the system', () => {
+  const source = readFileSync(new URL('../overlay/CSS/eg-desk-surface.uc.css', import.meta.url), 'utf8')
+  const start = source.indexOf('/* A verdict stands under the name'), end = source.indexOf('/* EGD-DESIGN-V9-ONTOLOGY-READER-END */')
+  assert.ok(start > 0 && end > start)
+  const block = source.slice(start, end), rules = flatRules(block)
+  assert.doesNotMatch(block, /!important|:has\(|#[\da-f]{3,8}\b|\b(?:rgb|hsl|oklch)a?\(/i)
+  const faces = rules.filter(rule => rule.full.some(selector => /\*\|/.test(selector)))
+  for (const rule of faces) {
+    assert.ok(!rule.parents?.some(parent => parent.includes('*|')), 'nothing nests under an SVG element: ' + rule.full)
+    // From the drawing down, every step names its element.
+    for (const selector of rule.full) assert.match(selector, /^:root[^|]*\*\|svg\.egd-reader-art \*\|g\.egd-reader-occurrence > \*\|g[^|]*\*\|path[^|]*$/)
+  }
+  const lines = (name, forced = false) => faces.filter(rule => rule.conditions.some(c => c.includes('forced-colors')) === forced &&
+    rule.full.some(s => s.includes(name) && s.endsWith('egd-reader-layer-face'))).flatMap(rule => rule.lines)
+  const [absent, unsure, conflict] = ['[data-plan-status="verified_absent"]', '[data-observed="unsure"]', '[data-conflict="true"]'].map(name => lines(name))
+  for (const [found, dash] of [[absent, '6 4'], [unsure, '0 5']]) assert.ok(found.includes('stroke-dasharray: ' + dash), found.join())
+  assert.ok(conflict.length && !conflict.some(line => line.startsWith('stroke-dasharray')), 'a conflict is a firm line')
+  for (const name of ['[data-plan-status="verified_absent"]', '[data-observed]', '[data-conflict]'])
+    assert.deepEqual(lines(name, true).sort(), ['fill: Canvas', 'stroke: CanvasText'], name)
+})
+
+test('a picked part of a plan keeps the lettering of its sheet unless it has settled on the measured stone', () => {
+  const source = readFileSync(new URL('../overlay/CSS/eg-desk-surface.uc.css', import.meta.url), 'utf8')
+  const start = source.indexOf('/* A verdict stands under the name'), end = source.indexOf('/* EGD-DESIGN-V9-ONTOLOGY-READER-END */')
+  // Classes, attributes and states, as far as these selectors use them.
+  const weight = selector => {
+    const [plain, inner] = [selector.replace(/:(?:is|not)\([^()]*\)/g, ''), selector.match(/:(?:is|not)\([^()]*\)/g) ?? []]
+    const count = s => (s.match(/\.[\w-]+|\[[^\]]*\]|:[\w-]+/g) ?? []).length
+    return count(plain) + inner.reduce((n, s) => n + Math.max(...s.slice(s.indexOf('(') + 1, -1).split(',').map(count)), 0)
+  }
+  const inscription = rules => rules.filter(rule => rule.lines.some(line => line.startsWith('color:'))).flatMap(rule =>
+    rule.full.filter(s => s.endsWith('.egd-reader-inscription')).map(selector => ({ selector, lines: rule.lines, conditions: rule.conditions })))
+  const added = inscription(flatRules(source.slice(start, end)))
+  assert.equal(added.length, 1)
+  const [{ selector, lines, conditions }] = added
+  assert.deepEqual([lines, conditions], [['color: var(--plan-letter)'], []])
+  assert.match(selector, /\.egd-reader-plane\[data-shape="layers"\]\[data-ink="true"\] > button\.egd-reader-mark:not\(\[data-registered="yes"\]\):is\(/)
+  // The ink of a picked part is set earlier in the sheet, for every plane.
+  const reader = source.slice(source.indexOf('/* EGD-DESIGN-V9-ONTOLOGY-READER-BEGIN */'), start)
+  const ink = inscription(flatRules(reader)).filter(rule => rule.lines.includes('color: var(--table-ink)') && rule.selector.includes('[aria-pressed="true"]'))
+  assert.ok(ink.length)
+  for (const rule of ink) assert.ok(weight(selector) > weight(rule.selector), rule.selector)
+})
+
+test('Firefox keeps each verdict inside its piece and clear of every name, neighbour and line below at every width', async t => {
+  const { headlessGeckoBinary, withHeadlessGecko, geckoSkipReason } = await import('./egdesk-headless-gecko.support.mjs')
+  if (!headlessGeckoBinary) return t.skip('Firefox unavailable')
+  const dir = realpathSync.native(mkdtempSync(path.join(tmpdir(), 'reader-verdict-')))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const source = readFileSync(new URL('../overlay/CSS/eg-desk-surface.uc.css', import.meta.url), 'utf8')
+  const reader = /\/\* EGD-DESIGN-V9-ONTOLOGY-READER-BEGIN \*\/([\s\S]*?)\/\* EGD-DESIGN-V9-ONTOLOGY-READER-END \*\//
+  const sheets = html => ({ saved: html, app: html.replace(source.match(reader)[1], '').replace('</head>', () => '<style data-app-sheet>' + source + '</style></head>') })
+  const { html } = verdictFixture(t), pages = sheets(html)
+  assert.ok(pages.app.length > html.length + source.length / 2)
+  for (const [name, text] of Object.entries(sheets(verdictFixture(t, { rerun: false }).html))) pages[name + ' three'] = text
+  for (const [name, text] of Object.entries(pages)) writeFileSync(path.join(dir, name + '.html'), text)
+  try {
+    await withHeadlessGecko(async session => {
+      const run = async (fn, ...args) => (await session.send('WebDriver:ExecuteScript',
+        { script: 'return (' + fn + ')(...arguments)', args })).value
+      // The reader measures its plane in a resize callback.
+      const settle = () => new Promise(resolve => setTimeout(resolve, 250))
+      const press = async selector => {
+        assert.ok(await run(selector => {
+          const node = document.querySelector(selector)
+          node?.click()
+          return Boolean(node)
+        }, selector), selector)
+        await settle()
+      }
+      const measure = () => run(() => {
+        const box = node => {
+          const { left, right, top, bottom, width, height } = node.getBoundingClientRect()
+          return { name: (node.getAttribute('class') || node.tagName) + ' ' + node.textContent.slice(0, 24), left, right, top, bottom, width, height }
+        }
+        const drawn = (root, selector) => Array.from(root.querySelectorAll(selector)).filter(n => n.getClientRects().length).map(box).filter(b => b.width && b.height)
+        // The lines of a text, as far as its own element lets them show.
+        const words = node => {
+          const range = document.createRange(), own = box(node)
+          range.selectNodeContents(node)
+          const ink = range.getBoundingClientRect()
+          return { ...own, left: Math.max(own.left, ink.left), right: Math.min(own.right, ink.right) }
+        }
+        const table = document.querySelector('.egd-reader-table')
+        const marks = Array.from(table.querySelectorAll('.egd-reader-plane > .egd-reader-mark')).filter(n => n.getClientRects().length)
+        // The drawn piece can be lower than the 44px button that stands on it.
+        const outlines = Array.from(table.querySelectorAll('svg.egd-reader-art g.egd-reader-occurrence > g > path.egd-reader-layer-face'), box).filter(b => b.width)
+        const outline = mark => {
+          const own = box(mark), far = b => Math.hypot(b.left + b.right - own.left - own.right, b.top + b.bottom - own.top - own.bottom)
+          return outlines.toSorted((a, b) => far(a) - far(b))[0]
+        }
+        const face = node => {
+          const { stroke, strokeWidth, strokeDasharray, strokeLinecap } = window.getComputedStyle(node)
+          return [stroke, parseFloat(strokeWidth), strokeDasharray.split(/[\s,]+/).map(n => parseFloat(n) || 0).join(' '), strokeLinecap].join(' | ')
+        }
+        const seat = key => face(table.querySelector('svg.egd-reader-art g.egd-reader-occurrence > g' + key + ' > path.egd-reader-layer-face'))
+        return { table: box(table), spill: document.documentElement.scrollWidth - document.documentElement.clientWidth,
+          pieces: marks.map(mark => ({ box: box(mark), face: outline(mark), told: !!mark.querySelector('.egd-reader-verdict'),
+            words: Array.from(mark.querySelectorAll('.egd-reader-inscription, .egd-reader-verdict')).filter(n => n.getClientRects().length).map(words) })),
+          verdicts: Array.from(table.querySelectorAll('.egd-reader-verdict'), n => n.textContent),
+          faces: Object.fromEntries(['[data-conflict="true"]', '[data-observed="absent"]:not([data-conflict])', '[data-observed="unsure"]', '[data-plan-status="verified_absent"]', '[data-plan-status="matched"]']
+            .filter(key => table.querySelector('g.egd-reader-occurrence > g' + key)).map(key => [key, seat(key)])),
+          around: drawn(document, '.egd-reader-dial, .egd-reader-grip, .egd-reader-topic-title, .egd-reader-ticket, button.egd-reader-home, .egd-reader-wing'),
+          below: drawn(document, '.egd-reader-findings > *'), after: drawn(document, '.egd-reader-spread > :not(.egd-reader-table, .egd-reader-findings), .egd-reader-notes') }
+      })
+      const over = (a, b) => Math.max(0, Math.min(Math.min(a.right, b.right) - Math.max(a.left, b.left), Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top)))
+      const clear = (list, where) => list.forEach((a, i) => list.slice(i + 1).forEach(b => assert.equal(over(a, b), 0, where + ': ' + a.name + ' over ' + b.name)))
+      const check = (found, where) => {
+        assert.ok(found.spill <= 0, where + ' scrolls sideways')
+        clear(found.pieces.map(p => p.box), where)
+        for (const { box, face, words, told } of found.pieces) {
+          assert.ok(box.width >= 43.5 && box.height >= 43.5, where + ' ' + box.name)
+          // Half of the firmest outline lies inside the face. No word may touch it.
+          for (const text of told ? words : []) assert.ok(text.left >= face.left + 1 && text.right <= face.right - 1 && text.top >= face.top + 1 && text.bottom <= face.bottom - 1,
+            where + ' ' + text.name + ' touches its outline ' + JSON.stringify([text, face]))
+          clear(words, where)
+        }
+        const written = found.pieces.flatMap(p => p.words)
+        for (const text of written) for (const other of found.around) assert.equal(over(text, other), 0, where + ': ' + text.name + ' over ' + other.name)
+        clear([found.table, ...found.below, ...found.after.filter(b => over(b, found.table) === 0)], where)
+        for (const line of found.below) assert.ok(line.left >= found.table.left - .5 && line.right <= found.table.right + .5 && line.top >= found.table.bottom - .5, where + ' ' + line.name)
+      }
+      // How far each name on a plan stands out from the piece below it. A part
+      // that has settled on the measured stone is no longer on that sheet.
+      const contrast = () => run(() => {
+        const canvas = document.createElement('canvas').getContext('2d', { willReadFrequently: true })
+        const paint = (...colors) => {
+          canvas.clearRect(0, 0, 1, 1)
+          for (const color of colors) {
+            canvas.fillStyle = color
+            canvas.fillRect(0, 0, 1, 1)
+          }
+          const [r, g, b] = Array.from(canvas.getImageData(0, 0, 1, 1).data, n => n / 255).map(n => n <= .04045 ? n / 12.92 : ((n + .055) / 1.055) ** 2.4)
+          return .2126 * r + .7152 * g + .0722 * b
+        }
+        const table = document.querySelector('.egd-reader-table'), style = node => window.getComputedStyle(node)
+        const middle = node => { const b = node.getBoundingClientRect(); return [b.left + b.width / 2, b.top + b.height / 2] }
+        const faces = Array.from(table.querySelectorAll('svg.egd-reader-art g.egd-reader-occurrence > g > path.egd-reader-layer-face'))
+        return Object.fromEntries(Array.from(table.querySelectorAll('.egd-reader-plane > .egd-reader-mark[data-plan-status]:not([data-registered="yes"])'), mark => {
+          const [x, y] = middle(mark), far = node => { const [a, b] = middle(node); return Math.hypot(a - x, b - y) }
+          const [face] = faces.toSorted((a, b) => far(a) - far(b))
+          // The sheet is see-through, so it takes some of the table below it.
+          const below = ['Canvas', style(table).backgroundColor, style(face).fill]
+          const [light, dark] = [paint(...below), paint(...below, style(mark.querySelector('.egd-reader-inscription')).color)].sort((a, b) => b - a)
+          return [mark.dataset.planStatus, (light + .05) / (dark + .05)]
+        }))
+      })
+      const open = async (name, width) => {
+        await session.navigate(pathToFileURL(path.join(dir, name + '.html')).href)
+        await run(w => { document.body.style.cssText = 'margin: 0; width: ' + w + 'px' }, width)
+        await settle()
+      }
+      const showFuture = () => press('[data-testid="ontology-reader-time"][data-reader-key="time:future"]')
+      // The saved page forbids eval, which the resize measures with. Resize before the first one opens.
+      await session.setViewport(1000, 900)
+      for (const name of ['saved', 'app']) for (const width of [304, 390, 500, 620, 900]) {
+        const where = name + ' ' + width
+        // What is still open is a row of round dots, unlike the dashes of an absence.
+        await open(name + ' three', width)
+        const three = await measure()
+        check(three, where + ' three')
+        assert.deepEqual([three.pieces.length, three.verdicts.map(text => text.replace('기록 ', ''))], [3, ['엇갈림', '없음', '미확인']], where)
+        assert.deepEqual(['[data-observed="unsure"]', '[data-observed="absent"]:not([data-conflict])'].map(key => three.faces[key]?.split(' | ').slice(1).join(' | ')),
+          ['2 | 0 5 | round', '1.5 | 6 4 | butt'], where)
+        await press('.egd-reader-mark[data-observed="unsure"]')
+        check(await measure(), where + ' three unsure')
+
+        await open(name, width)
+        const now = await measure()
+        check(now, where)
+        assert.ok(now.verdicts.length >= 2 && now.verdicts.every(text => /엇갈림|없음/.test(text)), where + ' ' + now.verdicts)
+        assert.notEqual(now.faces['[data-conflict="true"]'], now.faces['[data-observed="absent"]:not([data-conflict])'], where)
+        await press('.egd-reader-mark[data-conflict="true"]')
+        const picked = await measure()
+        check(picked, where + ' picked')
+        assert.equal(picked.below.length, 3, where)
+        await showFuture()
+        const plan = await measure()
+        check(plan, where + ' plan')
+        assert.equal(plan.verdicts.join(), '실측에 없음', where)
+        assert.notEqual(plan.faces['[data-plan-status="verified_absent"]'], plan.faces['[data-plan-status="matched"]'], where)
+        await press('.egd-reader-mark[data-plan-status="verified_absent"]')
+        const absent = await measure()
+        check(absent, where + ' absent')
+        assert.equal(absent.below.length, 1, where)
+      }
+      // A picked name stays as legible as its neighbours, by day and by night.
+      for (const name of ['saved', 'app']) for (const scheme of ['light', 'dark']) {
+        await open(name, 500)
+        await run(scheme => { document.documentElement.style.colorScheme = scheme }, scheme)
+        await showFuture()
+        const pick = async (status, names) => {
+          await press('.egd-reader-mark[data-plan-status="' + status + '"]')
+          assert.equal(await run(status => document.querySelector('.egd-reader-mark[data-plan-status="' + status + '"]').getAttribute('aria-pressed'), status), 'true')
+          const found = await contrast()
+          assert.deepEqual(Object.keys(found).sort(), names)
+          for (const [part, ratio] of Object.entries(found)) assert.ok(ratio >= 4.5, [name, scheme, status + ' picked', part, ratio.toFixed(2)].join(' '))
+        }
+        for (const status of ['verified_absent', 'unobserved', 'matched']) await pick(status, ['matched', 'unobserved', 'verified_absent'])
+        await open(name, 500)
+        await showFuture()
+        await press('.egd-reader-plan-handle')
+        for (const status of ['verified_absent', 'unobserved']) await pick(status, ['unobserved', 'verified_absent'])
+      }
+    // One Firefox for every width and theme. It is stopped at this limit.
+    }, { prefix: 'reader-verdict-', timeoutMs: 120000 })
+  } catch (error) {
+    const reason = geckoSkipReason(error)
+    if (!reason) throw error
+    t.skip(reason)
+  }
+})
+
+// A second device with the same system and settings. Every part is an occurrence
+// of its own. The hook list and its checks were read on the first device only.
+const stageKeys = ['presence', 'trust', 'activation']
+const secondDevice = (parts, target = 'mac17-2') => parts.filter(p => !stageKeys.includes(p.key)).map(p => ({ ...p,
+  key: p.key + '-b', parentKey: p.parentKey && p.parentKey + '-b',
+  observation: p.key === 'host' ? { ...p.observation, target, ...(target === 'mac15-4' ? {} : { sourceHash: 'f'.repeat(64) }) } : p.observation }))
+const twoDevices = parts => [...parts, ...secondDevice(parts)]
+
+// The pieces of the two devices in the drawing's units, by the parents in the record.
+function devicePieces(one, rows) {
+  const row = key => rows.find(p => p.itemKey === key)
+  return one.all('part').map(node => {
+    const key = node.dataset.readerKey.slice('part:'.length)
+    let host = row(key)
+    while (host.proof.role !== 'host') host = row(host.parentKey)
+    return { node, key, parentKey: row(key).parentKey, role: node.dataset.role, host: host.itemKey, ...unitSeat(node) }
+  })
+}
+const devicePart = (one, rows, role, slot) => devicePieces(one, rows).filter(p => p.role === role)[slot].node
+const pressedKeys = one => one.all('part').filter(n => n.attrs['aria-pressed'] === 'true').map(n => n.dataset.readerKey)
+
+test('two devices with the same roles stand side by side on both planes, each under its own parts at every width', async t => {
+  const { topic, html, saved } = pinProjections(await workspaceFixture(t, { providers: allProviders, arrange: twoDevices }))
+  const now = topic.reader.timeline.at(-1)
+  assert.deepEqual(saved.frames.at(-1).rows.slice(1).map(p => p.proof.role), ['host', 'os', ...allProviders, 'list', 'approval', 'activation', 'host', 'os', ...allProviders])
+  for (const width of [277, 304, 390, 470, 560, 640, 900, 1200]) atPlaneWidth(width, () => {
+    for (const [one, rows] of [[mountPinTopic(topic), now.parts], [openSnapshot(html), saved.frames.at(-1).rows]]) {
+      const table = one('table'), where = width + 'px '
+      assert.ok(table.attrs.class.split(' ').includes('egd-reader-cutaway'), where)
+      assert.deepEqual([table.dataset.shape, table.dataset.presentation, table.dataset.hosts, one('field').dataset.layered], ['layers', 'workspace', '2', 'true'])
+      assert.ok(bundlePart(one('position'), 'scope').textContent === '기기 2대' && one('position').textContent.includes(T.hookStageOnly))
+      workspacePlanes(one, 'present', 'virtual')
+      const pieces = devicePieces(one, rows), hosts = pieces.filter(p => p.role === 'host')
+      assert.deepEqual([pieces.length, new Set(pieces.map(p => p.key)).size, hosts.length], [13, 13, 2])
+      for (const [i, a] of pieces.entries()) for (const b of pieces.slice(i + 1)) {
+        assert.ok(!crosses(a, b), where + a.role + ' ' + b.role)
+        // Where both devices have a part at one height, the first one's comes first.
+        if (a.host !== b.host && Math.min(a.bottom, b.bottom) > Math.max(a.top, b.top)) assert.ok(a.right <= b.left + .01, where + a.role + ' ' + b.role)
+      }
+      for (const host of hosts) {
+        const os = pieces.find(p => p.role === 'os' && p.host === host.key)
+        assert.equal(host.node.dataset.layer, 'physical')
+        assert.equal(os.node.dataset.layer, 'virtual')
+        assert.ok(Math.abs(os.left - host.left) < .1 && Math.abs(os.right - host.right) < .1 && os.bottom <= host.top, where)
+      }
+      // One way for each parent and child. Both ends lie on the parts that it joins.
+      const ways = one.all('joint-path').filter(n => n.dataset.axis !== 'time')
+      const parents = pieces.filter(p => p.role !== 'host')
+      assert.deepEqual([ways.length, ways.filter(n => n.dataset.axis === 'layer').length], [parents.length, 2], where)
+      const on = ([x, y], p) => x >= p.left - 1 && x <= p.right + 1 && y >= p.top - 1 && y <= p.bottom + 1
+      for (const part of parents) {
+        const holder = pieces.find(p => p.key === part.parentKey)
+        assert.equal(holder.host, part.host)
+        assert.equal(ways.filter(n => {
+          const points = unitPoints(n.attrs.d.slice(1).replaceAll('L', ' '))
+          const [a, b] = [points[0], points.at(-1)]
+          return (on(a, part) && on(b, holder)) || (on(a, holder) && on(b, part))
+        }).length, 1, where + part.role)
+      }
+    }
+  })
+})
+
+test('no way of a second line passes behind the part beside it or into the column of the other device', async t => {
+  // Without checks above it the hook list stands beside the three settings: four
+  // parts without children. The other device holds the three alone, or the same four.
+  const listed = both => parts => {
+    const own = parts.filter(p => !['trust', 'activation'].includes(p.key))
+    return [...own, ...secondDevice(own), ...(both ? own.filter(p => p.key === 'presence') : [])
+      .map(p => ({ ...p, key: p.key + '-b', parentKey: p.parentKey + '-b' }))]
+  }
+  const paired = new Set()
+  for (const both of [false, true]) {
+    const { topic, html, saved } = pinProjections(await workspaceFixture(t, { providers: allProviders, arrange: listed(both) }))
+    for (const width of [277, 304, 390, 470, 560, 640, 760, 900, 1200]) atPlaneWidth(width, () => {
+      for (const [one, rows] of [[mountPinTopic(topic), topic.reader.timeline.at(-1).parts], [openSnapshot(html), saved.frames.at(-1).rows]]) {
+        const pieces = devicePieces(one, rows), where = [width, both, ''].join(' ')
+        assert.deepEqual([one('table').dataset.hosts, pieces.length], ['2', both ? 12 : 11], where)
+        const on = ([x, y], p) => x >= p.left - 1 && x <= p.right + 1 && y >= p.top - 1 && y <= p.bottom + 1
+        const ways = one.all('joint-path').filter(n => n.dataset.axis !== 'time').map(n => {
+          const route = unitPoints(n.attrs.d.slice(1).replaceAll('L', ' ')), ends = [route[0], route.at(-1)]
+          const points = route.slice(1).flatMap(([x, y], i) => Array.from({ length: 41 }, (_, k) =>
+            [route[i][0] + (x - route[i][0]) * k / 40, route[i][1] + (y - route[i][1]) * k / 40]))
+          const holds = (p, q) => q.key === p.parentKey && (on(ends[0], p) && on(ends[1], q) || on(ends[0], q) && on(ends[1], p))
+          return { part: pieces.find(p => pieces.some(q => holds(p, q))), points }
+        })
+        assert.equal(new Set(ways.map(w => w.part?.key)).size, pieces.length - 2, where)
+        for (const { part, points } of ways) for (const p of pieces) if (![part.key, part.parentKey].includes(p.key)) {
+          const behind = points.find(([x, y]) => x > p.left && x < p.right && y > p.top && y < p.bottom)
+          assert.equal(behind, undefined, where + part.role + ' behind ' + p.role)
+        }
+        const hosts = pieces.filter(p => p.role === 'host')
+        const [first, second] = hosts.map(h => ways.filter(w => w.part.host === h.key).flatMap(w => w.points))
+        for (const [x, y] of first) for (const [u, v] of second) if (Math.abs(y - v) < 3) assert.ok(x < u, where + [x, y, u, v])
+        // Two parts on a second line leave by the two sides of their line.
+        for (const { key } of hosts) {
+          const line = pieces.filter(p => p.host === key && ['claude', 'list'].includes(p.role)).sort((a, b) => a.left - b.left)
+          const above = pieces.filter(p => p.host === key && p.role === 'antigravity')[0].top - 1
+          if (line.length < 2 || line[0].top !== line[1].top || line[0].top > above) continue
+          paired.add(width)
+          for (const [i, side] of ['left', 'right'].entries()) {
+            const { points: [from] } = ways.find(w => w.part.key === line[i].key)
+            assert.ok(Math.abs(from[0] - line[i][side]) < 1, where + line[i].role)
+          }
+        }
+      }
+    })
+  }
+  for (const width of [390, 640, 760, 900]) assert.ok(paired.has(width), width + 'px')
+})
+
+test('of three devices the way beside the last part of each clears its upright corners and the edge of the sheet', async t => {
+  // Three settings alone on each device. One stands behind the other two, and
+  // its way to the system goes around them.
+  const three = parts => {
+    const own = parts.filter(p => !stageKeys.includes(p.key))
+    return [...own, ...secondDevice(own), ...secondDevice(own, 'mac16-1').map(p => ({ ...p, key: p.key.replace(/-b$/, '-c'), parentKey: p.parentKey?.replace(/-b$/, '-c') }))]
+  }
+  const { topic, html, saved } = pinProjections(await workspaceFixture(t, { providers: allProviders, arrange: three }))
+  const around = new Map()
+  for (const width of [700, 760, 840, 900, 960, 1040, 1100, 1200]) atPlaneWidth(width, () => {
+    for (const [one, rows] of [[mountPinTopic(topic), topic.reader.timeline.at(-1).parts], [openSnapshot(html), saved.frames.at(-1).rows]]) {
+      const pieces = devicePieces(one, rows), hosts = [...new Set(pieces.map(p => p.host))]
+      assert.deepEqual([one('table').dataset.hosts, hosts.length, pieces.length], ['3', 3, 15], width + 'px')
+      const sheet = one.all('sheet').find(n => n.dataset.layer === 'virtual' && n.dataset.position === 'center')
+      const [topLeft, topRight, right, left] = unitPoints(sheet.attrs.points)
+      const across = (a, b, y) => a[0] + (b[0] - a[0]) * (y - a[1]) / (b[1] - a[1])
+      for (const way of one.all('joint-path').filter(n => n.dataset.axis !== 'time')) {
+        const route = unitPoints(way.attrs.d.slice(1).replaceAll('L', ' '))
+        if (route.length < 5) continue
+        const [, from, to] = route, near = pieces.filter(p => p.bottom > from[1] && p.top < to[1] && !(route[0][1] > p.top && route[0][1] < p.bottom))
+        for (const y of [from[1], to[1]]) {
+          const x = across(from, to, y), edge = Math.min(x - across(topLeft, left, y), across(topRight, right, y) - x)
+          assert.ok(edge >= 1, [width, 'edge', edge].join(' '))
+        }
+        for (const p of near) for (const y of [p.top, p.bottom]) {
+          const x = across(from, to, y), gap = Math.max(x - p.right, p.left - x)
+          assert.ok(gap >= 1.9, [width, hosts.indexOf(p.host), p.role, gap].join(' '))
+          around.set(width, (around.get(width) || new Set()).add(hosts.indexOf(p.host)))
+        }
+      }
+    }
+  })
+  for (const width of [700, 760, 840]) assert.deepEqual([...around.get(width)].sort(), [0, 1, 2], width + 'px')
+})
+
+test('a part of the second device opens its own proof, pin and level, never those of the first', async t => {
+  const { topic, html, saved } = pinProjections(await workspaceFixture(t, { providers: allProviders, arrange: twoDevices }))
+  const [first, second] = [T.machine('Mac15,4'), T.machine('Mac17,2')]
+  for (const [open, frames] of [[() => mountPinTopic(topic), topic.reader.timeline.map(f => f.parts)], [() => openSnapshot(html), saved.frames.map(f => f.rows)]]) {
+    const one = open(), rows = frames.at(-1), part = (role, slot = 1) => devicePart(one, rows, role, slot)
+    const proof = () => {
+      one('evidence').fire('click')
+      const text = one('origin').textContent
+      one('origin-close').fire('click')
+      return text
+    }
+    // Hovering lights the parts around this occurrence alone.
+    part('os').fire('pointerenter')
+    const lit = devicePieces(one, rows).filter(p => p.node.dataset.relate)
+    assert.deepEqual(lit.map(p => p.role).sort(), ['antigravity', 'claude', 'codex', 'host', 'os'])
+    assert.equal(new Set(lit.map(p => p.host)).size, 1)
+    assert.ok(lit.some(p => p.node === part('os') && p.node.dataset.relate === 'focus'))
+    part('os').fire('pointerleave')
+    for (const role of ['codex', 'claude', 'host']) for (const [slot, name, other] of [[1, second, first], [0, first, second]]) {
+      const key = part(role, slot).dataset.readerKey
+      part(role, slot).fire('click')
+      assert.deepEqual(pressedKeys(one), [key], role)
+      assert.equal(one('perspective').dataset.pov, role === 'host' ? 'physical' : 'virtual')
+      assert.ok(one('position').textContent.includes(name) && !one('position').textContent.includes(other), role)
+      assert.ok(proof().includes(name) && !proof().includes(other), role)
+    }
+    // Both devices hold the same setting. Each keeps a pin and returns to its own piece.
+    const keys = [0, 1].map(slot => part('codex', slot).dataset.readerKey)
+    for (const slot of [0, 1]) {
+      part('codex', slot).fire('click')
+      one('keep').fire('click')
+    }
+    const setting = T.hookSetting('Codex')
+    assert.equal(bundlePart(one('delta'), 'delta-value').textContent, T.compareValue(setting + ' · ' + first, setting + ' · ' + second))
+    for (const [slot, name] of [first, second].entries()) {
+      const pin = one('pin', n => n.dataset.readerKey === 'pin:' + slot)
+      assert.ok(pin.attrs['aria-label'].includes(setting + ' · ' + name))
+      pin.fire('click')
+      assert.deepEqual(pressedKeys(one), [keys[slot]])
+    }
+
+    const opened = open(), piece = (role, slot = 0) => devicePart(opened, rows, role, slot)
+    const level = () => devicePieces(opened, rows).map(p => p.role).sort()
+    const [, hostB] = devicePieces(opened, rows).filter(p => p.role === 'host')
+    const only = roles => {
+      assert.deepEqual(level(), roles)
+      assert.ok(devicePieces(opened, rows).every(p => p.host === hostB.key))
+      assert.equal(Object.hasOwn(opened('table').dataset, 'hosts'), false)
+    }
+    hostB.node.fire('click')
+    opened('drill').fire('click')
+    only(['host', 'os'])
+    piece('os').fire('click')
+    only(['antigravity', 'claude', 'codex', 'os'])
+    piece('claude').fire('click')
+    assert.ok(opened('position').textContent.includes(second))
+    // What compares the settings of one device stays off on the way down as well.
+    for (const name of ['match', 'trace-handle']) assert.equal(opened.all(name).length, 0, name)
+    opened('table').fire('keydown', 'Escape')
+    only(['antigravity', 'claude', 'codex', 'os'])
+    opened('back').fire('click')
+    only(['host', 'os'])
+    opened('back').fire('click')
+    assert.equal(opened.all('part').length, 13)
+    assert.equal(opened('table').dataset.hosts, '2')
+    // The words, the earlier time and the way back leave both devices in place.
+    opened('appearance').fire('click')
+    assert.equal(opened.all('table').length, 0)
+    assert.ok(opened.host.textContent.includes(first) && opened.host.textContent.includes(second))
+    opened('appearance').fire('click')
+    opened('dial').fire('keydown', 'Home')
+    assert.deepEqual([opened('table').dataset.slice, opened('table').dataset.hosts, devicePieces(opened, frames[0]).length], ['past', '2', 10])
+    devicePart(opened, frames[0], 'os', 1).fire('pointerenter')
+    assert.equal(devicePieces(opened, frames[0]).filter(p => p.node.dataset.relate).length, 5)
+    opened('dial').fire('keydown', 'End')
+    assert.deepEqual([opened('table').dataset.slice, opened.all('part').length], ['present', 13])
+  }
+})
+
+test('two devices of one model are told apart by their place in the record', async t => {
+  const { topic, html, saved } = pinProjections(await workspaceFixture(t, { providers: allProviders,
+    arrange: parts => [...parts, ...secondDevice(parts, 'mac15-4')] }))
+  const model = T.machine('Mac15,4')
+  for (const [one, rows] of [[mountPinTopic(topic), topic.reader.timeline.at(-1).parts], [openSnapshot(html), saved.frames.at(-1).rows]]) {
+    for (const [slot, name] of [T.numberAt(model, 1), T.numberAt(model, 2)].entries()) {
+      const host = devicePart(one, rows, 'host', slot)
+      assert.equal(bundlePart(host, 'piece-name').textContent, name)
+      const codex = devicePart(one, rows, 'codex', slot)
+      assert.ok(codex.attrs['aria-label'].includes(T.within(name + ' · ' + T.os('14.3'))))
+      codex.fire('click')
+      one('evidence').fire('click')
+      assert.ok(one('origin').textContent.includes(T.hookSetting('Codex') + ' · ' + name))
+      one('origin-close').fire('click')
+      one('keep').fire('click')
+    }
+    assert.deepEqual(one.all('pin').map((pin, i) => pin.attrs['aria-label'].includes(T.numberAt(model, i + 1))), [true, true])
+  }
+})
+
+test('the evidence and the level of a part are named with its device, by place when both are one model', async t => {
+  const [first, second] = [T.machine('Mac15,4'), T.machine('Mac17,2')]
+  const cases = [
+    [undefined, ['']],
+    [twoDevices, [first, second]],
+    [parts => [...parts, ...secondDevice(parts, 'mac15-4')], [T.numberAt(first, 1), T.numberAt(first, 2)]],
+  ]
+  for (const [arrange, devices] of cases) {
+    const { topic, html, saved } = pinProjections(await workspaceFixture(t, { providers: allProviders, arrange }))
+    for (const [open, rows] of [[() => mountPinTopic(topic), topic.reader.timeline.at(-1).parts], [() => openSnapshot(html), saved.frames.at(-1).rows]]) {
+      const named = new Set()
+      for (const [slot, device] of devices.entries()) for (const role of ['host', 'os', 'claude']) {
+        const one = open()
+        devicePart(one, rows, role, slot).fire('click')
+        // Alone, a device adds nothing to the names of its parts.
+        const name = role === 'host' ? device || first : (role === 'os' ? T.os('14.3') : T.hookSetting('Claude')) + (device && ' · ' + device)
+        const labels = () => {
+          assert.equal(one('evidence').attrs['aria-label'], T.selectEvidence(name))
+          return one.all('drill').map(n => n.attrs['aria-label'])
+        }
+        // A system opens on the first press and a setting holds nothing.
+        assert.deepEqual(labels(), role === 'host' ? [name + ' 하위 구성 펼치기'] : [])
+        if (role === 'host') {
+          one('drill').fire('click')
+          assert.deepEqual(labels(), [])
+        }
+        named.add(one('evidence').attrs['aria-label'])
+      }
+      assert.equal(named.size, 3 * devices.length)
+    }
+  }
+})
+
+test('a check of one device never meets a check of another across two times, unless the records follow the device', async t => {
+  // The earlier time gets the same hook list and checks, on each device it holds.
+  const stages = ['list', 'approval', 'activation']
+  const build = async (arrange, change = () => {}) => {
+    const { html, saved } = pinProjections(await workspaceFixture(t, { providers: allProviders, arrange }))
+    const copy = structuredClone(saved), checks = copy.frames[1].rows.filter(r => stages.includes(r.proof?.role))
+    for (const [f, { rows }] of copy.frames.entries()) for (const [d, os] of rows.filter(r => r.proof?.role === 'os').entries()) {
+      if (rows.some(r => r.parentKey === os.itemKey && r.proof.role === 'list')) continue
+      const key = role => ['check', f, d, role].join('-')
+      rows.push(...checks.map(r => ({ ...r, itemKey: key(r.proof.role), parentKey: r.proof.role === 'list' ? os.itemKey : key('list') })))
+    }
+    change(...copy.frames)
+    return { frames: copy.frames, html: html.replace(JSON.stringify([saved]), () => JSON.stringify([copy])) }
+  }
+  const compare = ({ frames, html }, ...picks) => {
+    const one = openSnapshot(html)
+    for (const [time, slot, role] of picks) {
+      one('dial').fire('keydown', time ? 'End' : 'Home')
+      devicePart(one, frames[time].rows, role, slot).fire('click')
+      one('keep').fire('click')
+    }
+    return [bundlePart(one('board'), 'board-label').textContent, one('board').dataset.checks,
+      bundlePart(one('delta'), 'delta-value').textContent, bundlePart(one('delta'), 'delta-note').textContent]
+  }
+  const together = [T.compareTogether, 'true', T.checkSame, T.compareSeparate]
+  const devices = [T.machine('Mac15,4'), T.machine('Mac17,2')]
+  const said = { approval: T.sessionSetting('Codex', T.admission), activation: 'Codex 위키 훅 활성화' }
+  const apart = (...picks) => [picks[0][0] === picks[1][0] ? T.comparePlaces : T.compareTimes, 'false',
+    T.compareValue(...picks.map(([, slot, role]) => said[role] + ' · ' + devices[slot])), T.compareDrag]
+  const pairs = (from, to) => [[[...from, 'approval'], [...to, 'activation']], [[...to, 'activation'], [...from, 'approval']]]
+
+  // One device alone still compares its stages, now and with the time before.
+  const alone = await build()
+  for (const [from, to] of [[0, 1], [1, 0], [1, 1]]) for (const pair of pairs([from, 0], [to, 0])) assert.deepEqual(compare(alone, ...pair), together)
+
+  const both = await build(twoDevices)
+  for (const [from, to] of [[0, 1], [1, 0], [0, 0], [1, 1]]) for (const x of [0, 1]) for (const y of [0, 1]) {
+    for (const pair of pairs([from, x], [to, y])) assert.deepEqual(compare(both, ...pair), x === y ? together : apart(...pair), [from, x, to, y].join())
+  }
+  // The second device came later. The first record names no device beside its parts.
+  const joined = await build(parts => parts.some(p => p.key === 'presence') ? twoDevices(parts) : parts)
+  assert.deepEqual(compare(joined, [0, 0, 'approval'], [1, 0, 'activation']), together)
+  assert.deepEqual(compare(joined, [0, 0, 'approval'], [1, 1, 'activation']),
+    [T.compareTimes, 'false', T.compareValue(said.approval, said.activation + ' · ' + devices[1]), T.compareDrag])
+
+  // Without exactly one link from a device to itself, equal names are no proof.
+  const hosts = frame => frame.rows.filter(r => r.proof?.role === 'host').map(r => r.itemKey)
+  const cut = await build(twoDevices, (past, now) => { now.continued = now.continued.filter(c => c.after !== hosts(now)[0]) })
+  assert.deepEqual(compare(cut, [0, 0, 'approval'], [1, 0, 'activation']), apart([0, 0, 'approval'], [1, 0, 'activation']))
+  assert.deepEqual(compare(cut, [0, 1, 'approval'], [1, 1, 'activation']), together)
+  const split = await build(twoDevices, (past, now) => { now.continued.push({ kind: 'continues_as', before: hosts(past)[0], after: hosts(now)[1] }) })
+  for (const slot of [0, 1]) assert.deepEqual(compare(split, [0, slot, 'approval'], [1, slot, 'activation']), apart([0, slot, 'approval'], [1, slot, 'activation']))
+})
+
+test('what joins, traces or stacks the parts of one device stays off beside another, and the dial names the time', async t => {
+  const shared = parts => [...twoDevices(parts), ...parts.filter(p => stageKeys.includes(p.key))
+    .map(p => ({ ...p, key: p.key + '-b', parentKey: p.parentKey + '-b' }))]
+  // Alone, the same record offers each of them.
+  const alone = pinProjections(await workspaceFixture(t, { providers: allProviders }))
+  for (const one of [mountPinTopic(alone.topic), openSnapshot(alone.html)]) {
+    assert.deepEqual(['match', 'trace-handle'].map(name => one.all(name).length), [1, 4])
+    assert.deepEqual([one('table').dataset.checks, Object.hasOwn(one('table').dataset, 'hosts')], ['true', false])
+  }
+  for (const arrange of [twoDevices, shared]) {
+    const { topic, html, saved } = pinProjections(await workspaceFixture(t, { providers: allProviders, arrange }))
+    for (const [one, frames] of [[mountPinTopic(topic), topic.reader.timeline.map(f => f.parts)], [openSnapshot(html), saved.frames.map(f => f.rows)]]) {
+      const table = () => one('table'), rows = frames.at(-1)
+      const off = () => {
+        for (const name of ['match', 'trace-handle', 'trace-cue', 'trace-carry', 'check-result', 'history', 'joint']) assert.equal(one.all(name).length, 0, name)
+        assert.deepEqual([table().dataset.checks, table().dataset.layered, table().dataset.joined], ['false', 'false', 'false'])
+        for (const text of [T.checkHint, T.checkAbsent, T.checkSame]) assert.ok(!table().textContent.includes(text), text)
+      }
+      off()
+      // A check is an ordinary piece here. A press or a drag never stacks it.
+      const check = devicePart(one, rows, 'activation', 0)
+      assert.equal(check.attrs['aria-expanded'], undefined)
+      check.fire('click')
+      off()
+      assert.equal(devicePart(one, rows, 'activation', 0).attrs['aria-pressed'], 'true')
+      drag(devicePart(one, rows, 'activation', 0), -84, 0)('pointerup')
+      off()
+      one('reset').fire('click')
+      // Neither does a setting snap to its neighbour, or to the same one next door.
+      for (const dx of [-60, 60, 300]) {
+        const release = drag(devicePart(one, rows, 'antigravity', 0), dx, 0)
+        assert.notEqual(table().dataset.snap, 'true')
+        assert.notEqual(table().dataset.checkSnap, 'true')
+        release('pointercancel')
+        off()
+      }
+      const dial = one('dial'), before = one.all('part').length
+      pointer(dial, 'pointerdown', 780, 525)
+      pointer(dial, 'pointermove', 100, 525)
+      const preview = one('temporary')
+      assert.deepEqual([preview.dataset.slice, preview.attrs['aria-hidden']], ['past', 'true'])
+      assert.ok(!preview.attrs.class.includes('egd-cut-preview') && preview.textContent.trim())
+      assert.deepEqual([one.all('part').length, one.all('field').length], [before, 1])
+      pointer(dial, 'pointercancel', 100, 525)
+      assert.equal(one.all('temporary').length, 0)
+      pointer(dial, 'pointerdown', 780, 525)
+      pointer(dial, 'pointermove', 100, 525)
+      pointer(dial, 'pointerup', 100, 525)
+      assert.deepEqual([table().dataset.slice, table().dataset.hosts], ['past', '2'])
+      off()
+    }
+  }
+})
+
+test('a record that leaves the owner of a part open never becomes a section of several devices', async t => {
+  const extra = (parts, from, key, parentKey, patch = {}) => {
+    const part = parts.find(p => p.key === from)
+    return { ...part, key, parentKey, observation: { ...part.observation, ...patch } }
+  }
+  const plugin = { feature: 'hooks', target: 'egdesk-dev-wiki', provider: 'codex', version: 'checkout' }
+  const cases = {
+    'two systems on the only device': parts => [...parts, extra(parts, 'os', 'os-2', 'host')],
+    'two systems on the second device': parts => [...twoDevices(parts), extra(parts, 'os', 'os-c', 'host-b')],
+    'one setting twice on a device': parts => [...twoDevices(parts), extra(parts, 'codex', 'codex-c', 'os-b')],
+    'a system on no device': parts => [...twoDevices(parts), extra(parts, 'os', 'os-c', null)],
+    'a setting on no device': parts => [...twoDevices(parts), extra(parts, 'claude', 'claude-c', null)],
+    'a device inside another': parts => twoDevices(parts).map(p => p.key === 'host-b' ? { ...p, parentKey: 'host' } : p),
+    'a part without a role': parts => [...twoDevices(parts), { ...extra(parts, 'os', 'plugin', 'os-b', plugin) }],
+  }
+  for (const [name, arrange] of Object.entries(cases)) {
+    const { topic, html } = pinProjections(await workspaceFixture(t, { providers: allProviders, arrange }))
+    for (const one of [mountPinTopic(topic), openSnapshot(html)]) {
+      assert.ok(!one('table').attrs.class.split(' ').includes('egd-reader-cutaway'), name)
+      assert.equal(Object.hasOwn(one('table').dataset, 'hosts'), false, name)
+      for (const control of ['match', 'trace-handle']) assert.equal(one.all(control).length, 0, name)
+    }
+  }
+  // A saved record can also name an environment on the other device.
+  const { html, saved } = pinProjections(await workspaceFixture(t, { providers: allProviders, arrange: twoDevices }))
+  const linked = slot => {
+    const copy = structuredClone(saved)
+    for (const { rows } of copy.frames) {
+      const [codex, systems] = [rows.filter(p => p.proof?.role === 'codex')[1], rows.filter(p => p.proof?.role === 'os')]
+      codex.links = [{ kind: 'runs_on', label: '실행 환경', key: systems[slot].itemKey }]
+    }
+    return openSnapshot(html.replace(JSON.stringify([saved]), () => JSON.stringify([copy])))('table').attrs.class.includes('egd-reader-cutaway')
+  }
+  assert.deepEqual([linked(1), linked(0)], [true, false])
 })

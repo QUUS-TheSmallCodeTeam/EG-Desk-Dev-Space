@@ -1241,13 +1241,31 @@ test(
 
       const conn2Res = await mcp.callTool('egdesk', {
         action: 'desk_connect',
-        args: { from: c2, to: c3, label: '우선순위', kind: 'causal', state: 'idle' },
+        args: { id: 'conn-' + 'priority-'.repeat(16) + 'proof', from: c2, to: c3, label: '우선순위', kind: 'causal', state: 'idle' },
         sessionToken,
       })
       assert.notEqual(conn2Res.isError, true, `desk_connect c2->c3 failed: ${conn2Res.content?.[0]?.text}`)
       const conn2 = parseMcpToolJson(conn2Res)
       assert.equal(conn2.ok, true)
       assert.equal(conn2.connector?.label, '우선순위')
+      assert.equal(conn2.connector.id, 'conn-' + 'priority-'.repeat(16) + 'proof')
+      assert.equal(conn2.connector.kind, 'causal')
+      const changedLink = parseMcpToolJson(await mcp.callTool('egdesk', {
+        action: 'desk_connect', sessionToken,
+        args: { action: 'update', id: conn2.connector.id, kind: 'reference', state: 'done' },
+      }))
+      assert.equal(changedLink.ok, true)
+      const inspectedLinks = parseMcpToolJson(await mcp.callTool('egdesk', {
+        action: 'desk_inspect', args: {}, sessionToken,
+      }))
+      assert.equal(inspectedLinks.live, true)
+      const reread = inspectedLinks.connectors.find(c => c.id === conn2.connector.id)
+      for (const link of [changedLink.connector, reread]) {
+        assert.equal(link.kind, 'reference')
+        assert.equal(link.state, 'done')
+        for (const prop of ['id', 'label', 'from', 'to', 'direction']) assert.deepEqual(link[prop], conn2.connector[prop])
+      }
+      assert.equal(inspectedLinks.connectors.find(c => c.id === conn1.connector.id).kind, 'flow')
 
       // Negative control: decorative empty-label arrow MUST be blocked with HTTP 400 (both HTTP & MCP!)
       const emptyArrowHttp = await bridgeJsonRequest(bridge.baseUrl, 'POST', '/v1/desk/connect', {
@@ -1746,40 +1764,25 @@ test(
       )
 
       await t.test(
-        'Subtest 2b (Defect Proof #W25-1): safeViewportRect() (eg-desk-surface.uc.js:15970-15974) must respect relocated #egd-canvas-design-bar orientation (top-row/bottom-row/left-edge) instead of blindly subtracting dbRect.left from right',
+        'Subtest 2b: the safe viewport clears the actual design bar edge before and after resize',
         async () => {
-          assert.ok(stageB && stageC, 'Stage B and Stage C snapshots from Subtest 2a must exist')
-          const dbB = stageB.winDims.huds.designBar
-          const dbC = stageC.winDims.huds.designBar
-          assert.ok(
-            dbB && dbB.avoid === 'top-row' && dbB.orient === 'horizontal',
-            `Expected #egd-canvas-design-bar in horizontal top-row mode at Stage B (1024x768); got ${JSON.stringify(dbB)}`,
-          )
-
-          // Production bug at overlay/JS/eg-desk-surface.uc.js:15970-15974:
-          //   const designBar = document.getElementById('egd-canvas-design-bar');
-          //   if (options.avoidDesignBar !== false && designBar && !designBar.hidden) {
-          //     const dbRect = designBar.getBoundingClientRect?.();
-          //     if (dbRect?.width > 0) right = Math.min(right, dbRect.left - margin);
-          //   }
-          // When syncDesignBarClearance() relocates #egd-canvas-design-bar to horizontal `top-row`
-          // (280x44 at top=60..104), safeViewportRect() STILL subtracts dbRect.left - 24 from `right`
-          // (losing 216px+ of full-height viewport width on both 1024x768 and 1440x900) AND fails to
-          // push `top` below `dbRect.bottom + margin`, leaving top=76..104 exposed to #egd-canvas-design-bar!
-          assert.ok(
-            stageB.safe.right >= stageB.winDims.innerWidth - 64 && stageB.safe.top >= dbB.bottom,
-            `Production Defect #W25-1 at overlay/JS/eg-desk-surface.uc.js:15970-15974 (Stage B 1024x768): `
-            + `when #egd-canvas-design-bar relocates to horizontal top-row (${dbB.width}x${dbB.height} at left=${dbB.left}..${dbB.right}, top=${dbB.top}..${dbB.bottom}), `
-            + `safeViewportRect() blindly subtracts dbRect.left-24 from right -> safe={left:${stageB.safe.left},top:${stageB.safe.top},right:${stageB.safe.right},bottom:${stageB.safe.bottom},width:${stageB.safe.width}} `
-            + `(stole ~${dbB.width - 64}px horizontal width AND left safe.top=${stageB.safe.top} < designBar.bottom=${dbB.bottom} unprotected)`,
-          )
-          if (dbC?.avoid === 'top-row') {
-            assert.ok(
-              stageC.safe.right >= stageC.winDims.innerWidth - 64 && stageC.safe.top >= dbC.bottom,
-              `Production Defect #W25-1 at overlay/JS/eg-desk-surface.uc.js:15970-15974 (Stage C 1440x900): `
-              + `when #egd-canvas-design-bar stays in horizontal top-row (${dbC.width}x${dbC.height} at left=${dbC.left}..${dbC.right}, top=${dbC.top}..${dbC.bottom}), `
-              + `safeViewportRect() blindly subtracts dbRect.left-24 from right -> safe.width=${stageC.safe.width} (vs Stage A ${stageA.safe.width}) AND safe.top=${stageC.safe.top} < designBar.bottom=${dbC.bottom}`,
-            )
+          for (const [stage, snapshot] of Object.entries({ stageA, stageB, stageC })) {
+            assert.ok(snapshot, stage)
+            const { safe, winDims } = snapshot
+            const bar = winDims.huds.designBar
+            assert.ok(bar && !bar.hidden && bar.width > 0 && bar.height > 0, stage)
+            assert.equal(rectOverlapAreaPx2(safe, bar), 0, stage)
+            if (bar.avoid === 'left-edge') {
+              assert.ok(safe.left >= bar.right, stage)
+            } else if (bar.orient === 'horizontal') {
+              assert.ok(['top-row', 'bottom-row'].includes(bar.avoid), JSON.stringify(bar))
+              assert.ok(safe.right >= winDims.innerWidth - 64, stage + ' lost a full column to a horizontal bar')
+              if (bar.avoid === 'top-row') assert.ok(safe.top >= bar.bottom, stage)
+              else assert.ok(safe.bottom <= bar.top, stage)
+            } else {
+              assert.equal(bar.orient, 'vertical', stage)
+              assert.ok(safe.right <= bar.left, stage)
+            }
           }
         },
       )

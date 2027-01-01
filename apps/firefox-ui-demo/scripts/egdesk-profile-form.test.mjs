@@ -629,7 +629,10 @@ test('AGENT-08 답할 엔진: the form picks Codex, Claude or none, keeps a same
 
   const source = readSurfaceSource();
   assert.match(source, /const engineSection = renderAgentModelEditor\(form, field\)/);
-  assert.match(source, /form\.model = ChatState\.applyProfileFormEngine\(form, option\.value\)\.model/);
+  // The third argument carries whether board collaboration is on: without it, picking Antigravity there would leave the Agent with no engine.
+  assert.match(source, /form\.model = ChatState\.applyProfileFormEngine\(form, option\.value, agentModelContext\(\)\)\.model/);
+  assert.equal(ChatState.applyProfileFormEngine(form, 'antigravity', { engines: claudeReady }).model, null, 'off: the engine is not a choice');
+  assert.deepEqual(ChatState.applyProfileFormEngine(form, 'antigravity', { boardMultiCollab: true }).model, { engine: 'antigravity', modelId: null, effort: null });
   assert.match(source, /engineSection,\n {8}ceilingSection,/);
 });
 

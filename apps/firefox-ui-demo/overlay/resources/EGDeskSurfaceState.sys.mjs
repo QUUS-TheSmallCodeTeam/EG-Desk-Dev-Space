@@ -660,6 +660,21 @@ export function revealRectPan(rect, safe, { pan, zoom } = {}) {
   return { x: axis(rect.x, rect.width, pan.x, safe.left, safe.right), y: axis(rect.y, rect.height, pan.y, safe.top, safe.bottom) };
 }
 
+// Do these rects, together, leave nothing of `rect` in sight that a hand could take hold of?
+export function isBuried(rect, over = []) {
+  const hold = Math.min(24, rect.width, rect.height);
+  let seen = [rect];
+  for (const o of over) {
+    seen = seen.flatMap(r => {
+      const right = r.x + r.width, bottom = r.y + r.height, oRight = o.x + o.width, oBottom = o.y + o.height;
+      if (o.x >= right || oRight <= r.x || o.y >= bottom || oBottom <= r.y) return [r];
+      return [{ ...r, height: o.y - r.y }, { ...r, y: oBottom, height: bottom - oBottom }, { ...r, width: o.x - r.x }, { ...r, x: oRight, width: right - oRight }]
+        .filter(piece => piece.width >= hold && piece.height >= hold);
+    });
+  }
+  return !seen.length;
+}
+
 // The lowest camera zoom at which every given View (world px, with its kind
 // and body font) opens in semantic detail, by the floors the projection focus
 // uses: a Browser 0.83 until its page font is measured, any other View 0.76
@@ -2438,7 +2453,7 @@ export const PLACE_OBJECT_ONTOLOGY_COPY = Object.freeze({
   switcherDrawTitle: '캔버스에서 영역을 직접 그려 새 보드 만들기',
   switcherNewAction: '새 보드',
   switcherMoreLabel: '더보기',
-  switcherMoreTitle: '저장·정리·공유·필터 더보기',
+  switcherMoreTitle: '보드 목록 더보기',
   switcherRowMenuLabel: '보드 작업',
   switcherRename: '이름 변경',
   switcherDuplicate: '복제',
@@ -2450,7 +2465,7 @@ export const PLACE_OBJECT_ONTOLOGY_COPY = Object.freeze({
   switcherRestore: '복구',
   switcherPurge: '완전히 삭제',
   switcherTrashEmpty: '휴지통이 비어 있습니다.',
-  switcherEmpty: '저장된 보드가 없습니다.',
+  switcherEmpty: '저장한 보드 없음',
   switcherNoMatch: '일치하는 보드가 없습니다.',
   switcherFilterAll: '전체',
   switcherFilterRecent: '최근',
@@ -2821,6 +2836,7 @@ export function computePlaceSwitcherBox({ viewportWidth = 1280, viewportHeight =
  */
 export function buildLightweightPlaceSwitcherModel({
   entries = [],
+  hasBoards = false,
   query = '',
   filter = 'all',
   moreOpen = false,
@@ -2894,7 +2910,7 @@ export function buildLightweightPlaceSwitcherModel({
       ariaLabel: PLACE_OBJECT_ONTOLOGY_COPY.switcherSearchLabel,
     },
     rows,
-    emptyMessage: normalizedQuery ? PLACE_OBJECT_ONTOLOGY_COPY.switcherNoMatch : PLACE_OBJECT_ONTOLOGY_COPY.switcherEmpty,
+    emptyMessage: normalizedQuery || hasBoards ? PLACE_OBJECT_ONTOLOGY_COPY.switcherNoMatch : PLACE_OBJECT_ONTOLOGY_COPY.switcherEmpty,
     moreOpen: moreOpen === true,
     filter,
     secondaryActions,
@@ -3015,6 +3031,7 @@ export function classifyResourceGadgetAlert(snapshot, thresholds = FOCUS_QUIET_R
     if (st !== 'ok') continue;
     const pct = typeof metric.percent === 'number' && Number.isFinite(metric.percent) ? metric.percent : null;
     if (key === 'cpu' && pct !== null) {
+      if (metric.lasting === false) continue; // full for a moment, as when a window opens
       if (pct >= th.cpuCriticalPercent) bump(3, 'cpu:critical');
       else if (pct >= th.cpuPercent) bump(1, 'cpu:threshold');
     } else if (key === 'memory') {

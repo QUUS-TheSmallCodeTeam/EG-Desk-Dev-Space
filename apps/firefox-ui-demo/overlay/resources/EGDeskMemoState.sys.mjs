@@ -44,6 +44,54 @@ export const MEMO_FRAME = Object.freeze({
   folded: Object.freeze({ width: 240, height: 160 }),
   expanded: Object.freeze({ width: 320, height: 280 }),
 });
+
+// When the Desk is full, put the folded memo where it covers the least card
+// area. Intersection area is bilinear between card edges, so extrema are at
+// the edges (and the preferred point breaks ties on flat stretches).
+// A card's close button weighs far more than blank paper, so it stays in reach.
+const CLOSE_CORNER = Object.freeze({ width: 48, height: 40, weight: 8 });
+export function leastCoveredMemoPoint(safe, target, cards, preferNearby = false) {
+  const { width, height } = MEMO_FRAME.folded;
+  const left = Math.ceil(safe.left), top = Math.ceil(safe.top);
+  const right = Math.max(left, Math.floor(safe.right - width));
+  const bottom = Math.max(top, Math.floor(safe.bottom - height));
+  const visible = cards.filter(rect => validRect(rect) && rect.x < safe.right && rect.x + rect.width > safe.left
+    && rect.y < safe.bottom && rect.y + rect.height > safe.top).flatMap(rect => {
+    const cornerWidth = Math.min(CLOSE_CORNER.width, rect.width);
+    return [rect, { x: rect.x + rect.width - cornerWidth, y: rect.y, width: cornerWidth,
+      height: Math.min(CLOSE_CORNER.height, rect.height), weight: CLOSE_CORNER.weight }];
+  });
+  const axis = (start, size, min, max, coordinate, extent) => {
+    const edges = visible.flatMap(rect => {
+      const first = rect[coordinate], last = first + rect[extent];
+      return [first - size, first, last - size, last];
+    });
+    return [...new Set([min, max, Math.round(start), ...edges].map(value => clamp(value, min, max)))];
+  };
+  const xs = axis(target.x, width, left, right, 'x', 'width');
+  const ys = axis(target.y, height, top, bottom, 'y', 'height');
+  const nearby = [];
+  const tolerance = width * height / 100;
+  let best = { x: left, y: top }, minArea = Infinity, minDistance = Infinity;
+  for (const x of xs) for (const y of ys) {
+    const area = visible.reduce((sum, rect) => sum + (rect.weight || 1)
+      * Math.max(0, Math.min(x + width, rect.x + rect.width) - Math.max(x, rect.x))
+      * Math.max(0, Math.min(y + height, rect.y + rect.height) - Math.max(y, rect.y)), 0);
+    const distance = Math.hypot(x - target.x, y - target.y);
+    if (preferNearby && area <= minArea + tolerance) nearby.push({ x, y, area, distance });
+    if (area < minArea || (area === minArea && distance < minDistance)) {
+      best = { x, y }; minArea = area; minDistance = distance;
+    }
+  }
+  // An uncovered spot always wins. Otherwise only a sliver of extra overlap
+  // can trade for proximity to the press, measured from the true minimum.
+  if (minArea > 0) for (const { x, y, area, distance } of nearby) {
+    if (area <= minArea + tolerance && distance < minDistance) {
+      best = { x, y }; minDistance = distance;
+    }
+  }
+  return best;
+}
 // failed: the run ended without an answer (error, interrupted, unavailable);
 // the memo keeps a row with [다시 묻기] until the user closes it (CNV-06).
 export const MEMO_ASK_STATUSES = Object.freeze(['pending', 'answered', 'cancelled', 'failed']);
@@ -282,11 +330,11 @@ export function memoAnchorBeside(point, card) {
 // target: the window the memo is about when it opens beside it (Dock [메모]
 // with a window selected). Without one the point decides, as on a drop.
 export function createMemoRecord(opts) {
-  const { id, seq, point, cards = [], target = null, text = '', now = Date.now() } = opts && typeof opts === 'object' ? opts : {};
+  const { id, seq, point, cards = [], target = null, text = '', author = null, now = Date.now() } = opts && typeof opts === 'object' ? opts : {};
   const anchor = target ? memoAnchorBeside(point, target) : memoAnchorAt(point, cards);
   if (!anchor) throw new Error('메모를 둘 자리가 없습니다.');
   if (body(text).length > MEMO_LIMITS.text) throw new Error(`메모는 ${MEMO_LIMITS.text}자까지 쓸 수 있습니다.`);
-  return normalizeMemoRecord({ id, seq, anchor, text, revision: 1, author: { kind: 'user' }, createdAt: now, updatedAt: now }, { now });
+  return normalizeMemoRecord({ id, seq, anchor, text, revision: 1, author: author || { kind: 'user' }, createdAt: now, updatedAt: now }, { now });
 }
 
 // The user dropped the memo somewhere else: re-pin to whatever is under it.
@@ -542,11 +590,11 @@ export function memoAskDraft(memo, opts) {
   return draft;
 }
 
-// What a memo is called: its first line with words in it, as a person would point at a slip of paper. Nothing is stored; a memo with
-// nothing written on it keeps its number. The number stays in the record and in the text sent to the engine.
+// What a memo is called: its first line with words in it, as a person would point at a slip of paper. Nothing is stored; one with nothing
+// on it is called what it looks like, for no memo shows its number. The number stays in the record and in the text sent to the engine.
 export function memoName(memo, max = 40) {
   const line = String(memo?.text || '').split('\n').map(s => s.replace(/^\s*(?:#{1,6}\s+|[-*•]\s+)/, '').replace(/\s+/g, ' ').trim()).find(Boolean);
-  if (!line) return memo?.seq ? `메모 #${memo.seq}` : '메모';
+  if (!line) return memo && !memo.replies?.length && !memo.asks?.length ? '빈 메모' : '메모';
   return line.length > max ? `${sliceUtf16Safe(line, max - 1).trimEnd()}…` : line;
 }
 

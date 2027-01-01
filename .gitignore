@@ -112,5 +112,7 @@ edu/
 /scripts/awayke-thermal-guard.zsh
 /scripts/com.minsoo.awayke-thermal-guard.plist
 
-# Machine-specific permissions and command history
+# Machine-specific permissions, command history and hook paths
 /.claude/settings.local.json
+/.codex/hooks.json
+/.agents/hooks.json

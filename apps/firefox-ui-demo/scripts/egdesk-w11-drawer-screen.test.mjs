@@ -85,8 +85,9 @@ test('W11 dock: both viewport sizes and camera zooms leave every button that is 
   t.diagnostic(JSON.stringify(rows));
   assert.deepEqual(rows.map(row => row?.size), [[1280, 720], [1024, 640]], JSON.stringify(rows));
   for (const row of rows) for (const sample of row.samples) {
-    const seven = ['chat', 'memo', 'browser', 'terminal', 'select', 'hand', 'create'];
-    assert.deepEqual(sample.ids, sample.chosen ? [...seven, 'trash'] : seven);
+    // 터미널은 [다른 카드와 도구] 메뉴에 있다.
+    const always = ['chat', 'memo', 'browser', 'select', 'hand', 'create'];
+    assert.deepEqual(sample.ids, sample.chosen ? [...always, 'trash'] : always);
     assert.equal(sample.hits, sample.ids.length, JSON.stringify(sample));
     assert.equal(sample.inside, true, JSON.stringify(sample));
     assert.ok(sample.gap >= 1, JSON.stringify(sample));

@@ -1,0 +1,26 @@
+[
+  {
+    "query": "같은 경로가 있는 다른 회사 PC에서 끊긴 일을 바로 다시 시작해도 돼?",
+    "page": "protocol/multi-pc-task-binding"
+  },
+  {
+    "query": "같은 보드에서 상태가 실시간 갱신되면 상대의 로그인 브라우저도 화면째 같이 보내야 해?",
+    "page": "protocol/shared-board-data"
+  },
+  {
+    "query": "초대를 수락했는데 창만 안 열렸어. 다시 수락 버튼을 보내야 할까?",
+    "page": "protocol/shared-board-invite-receipt"
+  },
+  {
+    "query": "동료 화면 보기만 철회했는데 이미 열린 스트림은 기존 토큰이 만료될 때까지 놔둬도 돼?",
+    "page": "protocol/remote-control-revocation"
+  },
+  {
+    "query": "검색에 안 잡힌 안전 예외인데 관련도 낮아서 빼도 돼?",
+    "page": "protocol/ontology-required-closure"
+  },
+  {
+    "query": "지난주에 그 설정으로 돌았는지 지금 켜진 설정만 보고 확정해도 될까?",
+    "page": "protocol/temporal-memory-evidence"
+  }
+]

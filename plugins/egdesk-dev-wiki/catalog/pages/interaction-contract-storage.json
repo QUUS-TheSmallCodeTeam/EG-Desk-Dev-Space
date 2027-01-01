@@ -1,0 +1,442 @@
+{
+  "version": 6,
+  "about": "파일 편집과 실행, 과거 자료를 저장하고 꺼내는 계약",
+  "pages": [
+    {
+      "id": "protocol/file-save-capabilities",
+      "kind": "protocol",
+      "area": "storage",
+      "rankTier": 4,
+      "docStatus": "Locked",
+      "title": "원본 저장은 조건부 교체가 가능한 파일에만 적용한다",
+      "readWhen": "외부 앱도 쓰는 파일을 직접 저장하거나, 편집 모드마다 Cmd+S가 어디에 기록하는지 정할 때",
+      "aliases": [
+        "managedRevisionStore",
+        "strongConditionalReplace",
+        "uncoordinatedExternal",
+        "작업사본 저장"
+      ],
+      "summary": "관리 원본이나 안전성을 검증한 외부 adapter만 조건부로 원본을 갱신한다. 다른 외부 파일은 작업사본으로 저장한다.",
+      "body": [
+        "• managedRevisionStore는 expected revision과 같은 transaction에서 head를 갱신한다. strongConditionalReplace는 provider의 강한 조건이나 실제 exclusive 교체를 확인한다. createOnly는 기존 파일을 건드리지 않는다. 앱 lease·advisory lock·hash 재검사·rename만으로 비협조적 writer를 막았다고 판단하지 않는다.",
+        "• 직접 편집은 저장 키로 대상 원본을 갱신한다. 제안·시안은 저장 키가 draft를 저장하며 원본 적용 시에만 선택 변경을 수락한다. 조건 없는 외부 파일은 형식과 무관하게 관리 작업사본을 쓴다.",
+        "• 저장 응답은 보낸 buffer revision과 실제 대상에만 적용한다. 저장 중 추가 편집과 원본 충돌의 초안은 보존하고 다시 확인할 수 있게 한다."
+      ],
+      "sources": [
+        {
+          "path": "ideas/confirmed/EGDESK_INTERACTION_AND_ORCHESTRATION_CONTRACT.md",
+          "headings": [
+            "파일 adapter·형식 지원·조건부 저장",
+            "모든 형식의 저장 capability",
+            "저장 모드와 제어 의미"
+          ],
+          "sha256": "d00284412b508d30eb166b60079582e7c004a6e7dbf1c67374ee763635631a31"
+        }
+      ],
+      "links": [
+        "protocol/board-save-revision"
+      ]
+    },
+    {
+      "id": "protocol/office-draft-writeback",
+      "kind": "protocol",
+      "area": "storage",
+      "rankTier": 4,
+      "docStatus": "Locked",
+      "title": "Office 편집기에 저장한 것은 우선 시안이다",
+      "readWhen": "내장 Office에서 저장을 눌러도 정본이 달라지지 않을 때, 오래된 편집기 callback이 돌아올 때",
+      "aliases": [
+        "WOPI PutFile",
+        "X-COOL-WOPI-Timestamp",
+        "Office 시안 저장",
+        "editorGeneration"
+      ],
+      "summary": "Office adapter가 저장한 것은 편집 시안이며 실제 원본 적용은 조건부 저장 경계를 따로 통과한다.",
+      "body": [
+        "• editor 서버가 WOPI host의 CheckFileInfo/GetFile로 draft를 받고 PutFile로 저장한다. 세대·lease·draft와 작업 범위에 결합한 token을 호스트에서 매 요청 확인한다. 브라우저 저장 표시 대신 검증된 byte, draft revision과 receipt를 commit한 뒤 응답한다.",
+        "• Collabora timestamp profile은 현재 draft와 X-COOL-WOPI-Timestamp를 비교하고 불일치는 409/1010으로 처리한다. 표준 lock profile은 실제 지원하는 Lock/RefreshLock/Unlock과 만료를 검사한다. 서로의 보장을 가정하지 않는다.",
+        "• 현재 결정은 구현 기준선이다. 형식마다 원형 재저장, 미변경 구조 및 부분 변경 fixture를 걸어야 한다. 로컬 편집기 실패가 외부 업로드를 자동 허용하지 않는다."
+      ],
+      "sources": [
+        {
+          "path": "ideas/confirmed/EGDESK_INTERACTION_AND_ORCHESTRATION_CONTRACT.md",
+          "headings": [
+            "내부 Office 편집"
+          ],
+          "sha256": "8144fe98bd6cdc221a7bfbc2049b9209a8e984a01927fdb09e34af71e4952556"
+        }
+      ],
+      "links": [
+        "protocol/file-save-capabilities"
+      ]
+    },
+    {
+      "id": "protocol/file-change-proof",
+      "kind": "protocol",
+      "area": "storage",
+      "rankTier": 4,
+      "docStatus": "Locked",
+      "title": "변경 적용과 검사를 서로 다른 확인으로 남긴다",
+      "readWhen": "원래 실패하던 테스트가 지금도 깨질 때 통과 여부와 새 회귀를 같은 조건의 기준 실행과 비교할 때",
+      "aliases": [
+        "CheckSpec",
+        "변경 검사 baseline",
+        "exactWriteSet",
+        "신규 여부 미확인",
+        "기존 테스트 실패",
+        "원래 깨지던 시험",
+        "기존 실패와 회귀"
+      ],
+      "summary": "선택한 변경을 현재 버퍼에 적용한 증거와 저장·검사 결과를 각각 기록한다.",
+      "body": [
+        "• 변경은 base hash, 현재 revision, 선택한 write-set과 operationId에 묶는다. 3-way 비교 후 수락은 undo 가능한 버퍼 변경, 거부는 미적용, 되돌리기는 현재 버퍼에 적용하는 역변경이다. 다른 작성자의 기존 변경이나 선택하지 않은 범위를 덮지 않는다.",
+        "• 검사는 CheckSpec의 input·baseline manifest, argv·cwd·host·도구 환경과 예상 결과를 고정한다. 실패는 같은 환경의 기준에 위치·코드·건수가 대응할 때 기존으로 분류하고 기준이 없을 때는 신규 여부 미확인으로 둔다.",
+        "• 입력 hash나 환경이 달라지면 예전 검사의 적용 범위를 따로 표시한다. 저장 확인, 로컬 검사, 원격 SHA와 실제 배포는 각각의 증거를 사용한다."
+      ],
+      "sources": [
+        {
+          "path": "ideas/confirmed/EGDESK_INTERACTION_AND_ORCHESTRATION_CONTRACT.md",
+          "headings": [
+            "변경 적용과 검사 증거",
+            "검사 baseline과 실패 분류"
+          ],
+          "sha256": "cf120ca0dd223f2b189ee2fdd9cd56c249aab84aae78c39fb4a6b9452b54db77"
+        }
+      ],
+      "links": [
+        "protocol/file-save-capabilities"
+      ]
+    },
+    {
+      "id": "protocol/file-namespace-pending",
+      "kind": "protocol",
+      "area": "storage",
+      "rankTier": 4,
+      "docStatus": "Locked",
+      "title": "파일 생성·이동·삭제의 제안은 저장 전까지 보류한다",
+      "readWhen": "트리에서 rename·delete 제안을 수락하거나 다른 볼륨으로 파일을 옮길 때",
+      "aliases": [
+        "NamespaceOp",
+        "accepted-pending-save",
+        "파일 이동 예정",
+        "cross-volume 이동"
+      ],
+      "summary": "생성·이동·삭제는 트리에 예정 상태로 반영하고, 저장에서 대상 경로와 권한을 확인한 뒤 실제 적용한다.",
+      "body": [
+        "• operationId, source handle, 전후 경로, source/target/parent expected revision과 의존 작업을 고정한다. 제안 수락은 accepted-pending-save, 직접 요청은 direct-pending-save이며 [저장] 전에는 pending만 취소할 수 있다.",
+        "• 관리 namespace는 저장물과 논리 경로를 한 transaction으로 연결한다. 외부 대상은 실제 조건부 저장 능력을 확인하며 여러 파일 변경의 전체 원자성을 주장하지 않는다.",
+        "• 다른 볼륨에서는 목적지를 create-only로 만들고 검증한 다음 원본 조건부 삭제를 시도한다. 삭제 불가면 사본 생성됨·이동 미완료로 표시한다. 조회와 재시도는 단계별 receipt를 기준으로 삼는다."
+      ],
+      "sources": [
+        {
+          "path": "ideas/confirmed/EGDESK_INTERACTION_AND_ORCHESTRATION_CONTRACT.md",
+          "headings": [
+            "namespace 변경은 저장까지 pending"
+          ],
+          "sha256": "c48d5df089f4f95644720c7885bda5c013853ea0ab269cea4b3ada4886b67ba8"
+        }
+      ],
+      "links": [
+        "protocol/file-save-capabilities"
+      ]
+    },
+    {
+      "id": "protocol/terminal-session-continuity",
+      "kind": "protocol",
+      "area": "runtime",
+      "rankTier": 4,
+      "docStatus": "Locked",
+      "title": "터미널 창을 다시 열 때 같은 프로세스에 연결하기",
+      "readWhen": "터미널 창을 닫았거나 연결이 끊긴 뒤 이전 명령이 아직 돌고 있는지, 새 셸인지 지난 출력만 복원됐는지 확인할 때.",
+      "aliases": [
+        "PTY same-process",
+        "터미널 재연결",
+        "터미널 세션 재연결",
+        "processGeneration",
+        "TerminalRuntime",
+        "snapshot-only restore",
+        "카드만 닫고 실행 유지",
+        "유지 중인 터미널",
+        "당시 관찰 Terminal",
+        "새 터미널 세션 열기",
+        "창 다시 열고 이전 명령 실행",
+        "터미널 끊겼을 때 명령 재실행",
+        "닫았던 터미널 다시 띄우기",
+        "이전 명령 자동 재실행"
+      ],
+      "summary": "같은 로컬 PTY가 살아 있고 소유가 확인될 때만 재연결한다. 새 셸을 열어도 전에 실행한 명령은 자동으로 다시 입력하지 않는다.",
+      "fileGlobs": [
+        "apps/firefox-ui-demo/overlay/resources/surface/EGDeskSurfaceTerminal.mjs"
+      ],
+      "pairedTests": [
+        "apps/firefox-ui-demo/scripts/egdesk-terminal-window.test.mjs"
+      ],
+      "body": [
+        "- 실행 중인 창에서 [취소]와 [종료하고 닫기]를 나누고, 소유가 확인된 지원 PTY만 [카드만 닫고 실행 유지]할 수 있다. 현재 구현은 같은 Desk 창과 브리지의 로컬 PTY 최대 8개를 각 10분 유지한다. Dock [다른 카드와 도구] → [터미널] → [유지 중인 터미널] → [다시 연결]로 같은 세션을 붙인다.",
+        "- Terminal renderer, transport, 실제 PTY 소유와 복구 기록은 별도다. 기준 계약은 device·boot·supervisor 세대·runtime·PID·시작 시각과 출력 sequence를 대조한다. 같은 PID나 옛 출력은 충분하지 않다. 출력은 각 client cursor에서 이어 읽고 한 창의 읽기로 다른 창의 출력이 사라지지 않는다. pin·await와 실제 소유를 확인하고 유지 중인 실행은 Canvas에서 상태·재연결 경로를 찾을 수 있게 한다.",
+        "- 창 자리만 돌아왔으면 [새 터미널 세션 열기]로 새 프로세스를 시작하고, [당시 관찰]로 지난 출력을 읽는다. 새 셸은 허용된 cwd·환경을 쓸 수 있지만 이전 명령을 재생하지 않는다. 브리지 교체·유지 만료나 재접속 실패는 종료 확인이 아니다.",
+        "- 종료는 대상과 영향을 확인한 별도 동작이며 마지막 실제 소유가 끝나면 exit·마지막 sequence를 확인한다. 원래 세션의 종료가 불명확하면 같은 세션의 상태를 다시 확인한다. 현재 로컬 보존은 앱을 재시작해도 붙는 독립 supervisor나 원격 세션을 검증한 범위가 아니다."
+      ],
+      "sources": [
+        {
+          "path": "ideas/confirmed/EGDESK_INTERACTION_AND_ORCHESTRATION_CONTRACT.md",
+          "headings": [
+            "7. Runtime과 Terminal session 의미",
+            "PTY 소유·역압력·재연결"
+          ],
+          "sha256": "30e6b87861ae96994e72d47dc24ffe00ffc6bc186f483c9417ba51a52cc29968"
+        },
+        {
+          "path": "apps/firefox-ui-demo/docs/DESK_AGENDA_CARD_RUNTIME_MODEL.md",
+          "headings": [
+            "Card View and Runtime Lifecycle",
+            "Terminal Runtime Attach"
+          ],
+          "sha256": "062dc2b9c31c24372efd8615579805feb5f35d1635b31fce0d281c53aa283daa"
+        },
+        {
+          "path": "ideas/confirmed/EGDESK_PRODUCT_INTERACTION_TRACE_ATLAS.md",
+          "headings": [
+            "TERM-01. Terminal 뷰, 프로세스, 연결, 재실행"
+          ],
+          "sha256": "42a8ff691064c6e027b2dc8dd43d5b00ad7436bd1097dec9594e27df1dafe256"
+        }
+      ],
+      "links": [
+        "protocol/board-close-runtime",
+        "protocol/terminal-run-result-panel",
+        "concept/desk-board-card",
+        "protocol/atlas-runtime-diagnosis"
+      ]
+    },
+    {
+      "id": "protocol/terminal-visible-input",
+      "kind": "protocol",
+      "area": "runtime",
+      "rankTier": 4,
+      "docStatus": "Locked",
+      "title": "터미널 관찰자는 기존 PTY에 입력하거나 resize하지 않는다",
+      "readWhen": "Agent의 터미널을 복사·확대하거나 접근 가능한 대체 터미널에서 명령을 보낼 때",
+      "aliases": [
+        "PTY inputEpoch",
+        "Terminal 관찰 resize",
+        "입력 시작",
+        "Terminal 대체 입력"
+      ],
+      "summary": "이용자가 명시적으로 입력권을 얻은 터미널에만 입력을 보낸다. 관찰 크기는 실제 PTY 크기와 별개다.",
+      "body": [
+        "• 사람 lease는 viewId, deviceSession, runtimeGeneration, inputEpoch에 결합한다. [입력 시작]이나 유효 인계 뒤에만 송신한다. Agent writer의 중단을 확인한 뒤 새 epoch를 발급하고 Run 자체는 유지한다. View 닫기·detach 시 로컬 송신을 즉시 차단한다.",
+        "• 관찰 화면의 fit·resize는 표시만 바뀐다. 제어 lease를 쓴 명시 resize만 PTY 행·열을 바꾼다. 연결이 끊긴 뒤 전 입력이나 제어키를 재발송하지 않고 sequence 결과를 조회한다.",
+        "• 대체 화면은 같은 PTY와 출력 순번을 사용한다. 줄 입력은 지원되는 mode에서만 한 줄과 CR 한 번을 보내고, UI receipt로 명령 처리나 종료까지 판단하지 않는다."
+      ],
+      "sources": [
+        {
+          "path": "ideas/confirmed/EGDESK_INTERACTION_AND_ORCHESTRATION_CONTRACT.md",
+          "headings": [
+            "사람 View lease와 관찰 resize",
+            "실제 편집 가능한 접근성 대체 표면"
+          ],
+          "sha256": "2a588bb9bdbf3ce25835a01afd4061acdce6a6f197cdf0ce7cda6c6356895b4d"
+        }
+      ],
+      "links": [
+        "protocol/terminal-session-continuity"
+      ]
+    },
+    {
+      "id": "protocol/cas-durable-publish",
+      "kind": "protocol",
+      "area": "storage",
+      "rankTier": 4,
+      "docStatus": "Locked",
+      "title": "불변 원문이 보존된 뒤 참조를 저장한다",
+      "readWhen": "SQLite와 객체 저장을 나누거나 같은 파일의 새 버전을 저장할 때, 장애 복구 또는 GC 중 저장할 때",
+      "aliases": [
+        "SQLite CAS",
+        "CAS publish",
+        "pending pin",
+        "object hash"
+      ],
+      "summary": "검증한 불변 byte를 안전하게 게시한 다음 SQLite에 참조와 사건을 commit한다.",
+      "body": [
+        "• SQLite에는 순서 있는 event·manifest·관계와 검색용 작은 글을 둔다. CAS의 동일 hash에 다른 byte를 덮지 않는다. 원본, 실제 전달, preview, artifact의 role과 출처는 같은 byte라도 유지하며 권한 영역 사이의 전역 중복 제거로 존재를 새로 드러내지 않는다.",
+        "• 임시 byte의 길이·hash 확인, durable pending pin, no-replace 게시와 내구성 확인, manifest·head·event commit 순으로 처리한다. 디렉터리 내구성 확인이 불가능한 backend는 SQLite chunk 기준선을 검토한다.",
+        "• GC는 현재 참조·pending pin·읽기 lease·삭제 정책을 sweep 직전에 재검사한다. crash orphan이나 commit에 실패한 기록을 현재 참조로 표시하지 않는다."
+      ],
+      "sources": [
+        {
+          "path": "ideas/confirmed/EGDESK_INTERACTION_AND_ORCHESTRATION_CONTRACT.md",
+          "headings": [
+            "15. 로컬 데이터·불변 객체·대화 event·내보내기",
+            "SQLite/CAS·독립 보관 정책·초기화",
+            "CAS 게시와 GC"
+          ],
+          "sha256": "2b34c251e119c8006830aecfadb40f7a0a547ee5707c53b91397d3c137a0827b"
+        }
+      ],
+      "links": [
+        "protocol/observation-fidelity"
+      ]
+    },
+    {
+      "id": "protocol/managed-data-erasure",
+      "kind": "protocol",
+      "area": "storage",
+      "rankTier": 4,
+      "docStatus": "Locked",
+      "title": "삭제한 기록이 복구 사본에서 다시 나오지 않는다",
+      "readWhen": "기억이나 대화의 삭제 후 검색·재시작·복구 사본을 확인할 때, 삭제 완료와 일부 실패를 판단할 때",
+      "aliases": [
+        "managedEraseComplete",
+        "deletionPending",
+        "삭제 epoch",
+        "초기화 되돌리기"
+      ],
+      "summary": "관리 저장물의 읽기·재입력·복원을 막고 관련 정리가 확인된 뒤에만 삭제 완료를 표시한다.",
+      "body": [
+        "• DB·검색/FTS·CAS·WAL·임시 DB·등록 staging과 관리형 복구 사본을 포함한 처리 범위에 삭제 epoch를 먼저 기록한다. 유지할 행으로 DB와 FTS를 다시 만들고 이전 세대의 관리 handle 및 무참조 사본을 정리한다. 새 사본에 제외 범위를 적용하고 필요한 경우 이전 키 폐기도 확인한다.",
+        "• 최신 삭제 epoch를 확인할 수 없는 사본은 영향을 받는 기록을 복원하지 않는다. 실패·잔존·공유 참조는 완료로 표시하지 않는다. 외부 백업이나 장치 포렌식에 같은 보장을 약속하지 않는다.",
+        "• 사용자 선택의 기한부 초기화 복구는 다른 manifest와 현재 권한·삭제 epoch를 확인해 새 revision을 만든다. credential이나 실행·예약을 부활시키지 않는다."
+      ],
+      "sources": [
+        {
+          "path": "ideas/confirmed/EGDESK_INTERACTION_AND_ORCHESTRATION_CONTRACT.md",
+          "headings": [
+            "운영 저장물 삭제와 포렌식 구분",
+            "초기화 되돌리기"
+          ],
+          "sha256": "3dfedd7e1eabd4952be6a5ec83baa83d8b5327df44079664481e6962ab2947ed"
+        }
+      ],
+      "links": [
+        "protocol/cas-durable-publish",
+        "protocol/agent-llm-wiki"
+      ]
+    },
+    {
+      "id": "protocol/portable-bundle-import",
+      "kind": "protocol",
+      "area": "storage",
+      "rankTier": 4,
+      "docStatus": "Locked",
+      "title": "다른 PC에 Board를 .egdesk 새 사본으로 가져오기",
+      "readWhen": "보드 파일을 다른 컴퓨터에서 열 때 대화·첨부·편집 사본을 고르거나, 로그인 세션·실행 중 명령이 복구되는지 확인할 때.",
+      "aliases": [
+        ".egdesk bundle",
+        "events.jsonl",
+        "transactional import",
+        "휴대용 보드 사본",
+        "새 사본으로 가져오기",
+        ".egdesk 내보내기",
+        "파일 초안 포함",
+        "Board 휴대용 묶음",
+        "보드를 파일로 넘기",
+        "다른 컴퓨터로 보드 옮기기",
+        "가져온 PC의 웹 로그인",
+        "내보내기 터미널 실행 복구",
+        "보드 사본 실행 세션"
+      ],
+      "summary": "현재 로컬 가져오기는 선택한 자료를 새 사본으로 복원한다. 웹 계정·원본 파일 연결·실행 중 프로세스와 제어권은 각 기기에서 별도로 확인한다.",
+      "body": [
+        "- Board [⋯] → [내보내기…]에서 대화 기록과 지원되는 첨부·파일 초안을 고른다. 포함 옵션은 기본으로 꺼져 있다. 암호로 잠그거나 평문 노출을 확인하면 EG-Desk 내보내기 폴더에 .egdesk 파일을 만든다. 기존 이름을 덮어쓰지 않는다.",
+        "- [Desk 작업] → [가져오기…] → [가져오기 전 확인]에서 대상을 점검하고 [새 사본으로 가져오기]를 확정한다. 미리보기와 취소는 쓰지 않는다. 작업사본은 디스크 원본과 분리된다. 기기 전용 계정·경로·쿠키·미선택 비공개 자료는 묶음에서 제외되며 예전 명령은 자동으로 시작하지 않는다.",
+        "- 선택 root의 참조 집합을 manifest.json·events.jsonl·읽을 수 있는 transcript/README·objects/<hash>로 담는다. 내보내기는 hash 검사 뒤 게시한다. 가져오기는 격리 staging에서 format·schema·hash·필수 object·권한과 ID 충돌을 검사하고 transaction 뒤 대표 Chat·Canvas·Snapshot·Board를 다시 열어 확인한다.",
+        "- 현재 화면의 새 사본 경로와 달리 대상 병합, 구성 교체, 조직 백업·원격 동기화는 별도의 설계·승인 범위다."
+      ],
+      "sources": [
+        {
+          "path": "ideas/confirmed/EGDESK_INTERACTION_AND_ORCHESTRATION_CONTRACT.md",
+          "headings": [
+            "15.1 이동 가능한 단일 `.egdesk` bundle",
+            "안전한 bundle·transactional import·동기화"
+          ],
+          "sha256": "9177f594778229b19c9216b8b726bec40f410ff82197c8c6774d0c7cf6632226"
+        },
+        {
+          "path": "ideas/confirmed/EGDESK_PRODUCT_INTERACTION_TRACE_ATLAS.md",
+          "headings": [
+            "중단 뒤 무엇을 다시 시작할지 확인하기",
+            "DATA-01. 설정, 로컬 영구 저장, 내보내기, 백업, 동기화"
+          ],
+          "sha256": "2365d94e054233d7519fd2d3e7c52de77a1675c82fd3d204bd9e647fa9141bba"
+        }
+      ],
+      "links": [
+        "protocol/cas-durable-publish",
+        "protocol/atlas-board-update",
+        "protocol/ontology-seed-roundtrip"
+      ]
+    },
+    {
+      "id": "protocol/accessibility-action-parity",
+      "kind": "protocol",
+      "area": "canvas",
+      "rankTier": 4,
+      "docStatus": "Locked",
+      "title": "키보드와 드래그 없는 클릭이 같은 행동에 닿는다",
+      "readWhen": "카드 배치·메뉴 복귀·한글 입력·스크린리더 대체 화면에서 같은 행동을 지원할 때",
+      "aliases": [
+        "드래그 없는 포인터 대안",
+        "focus return token",
+        "접근성 동등 조작",
+        "동등 편집 표면"
+      ],
+      "summary": "키보드와 포인터의 대체 조작은 같은 대상·수정 내용·저장 결과를 확인할 수 있어야 한다.",
+      "body": [
+        "• 검사 가능한 focus target과 접근 가능한 이름·상태를 제공한다. 메뉴나 모달을 닫으면 아직 접근 가능한 시작 제어로, 없으면 같은 업무의 상위 진입점으로 돌아간다. 문서를 재부착하며 사라진 caret이나 다른 자료에서의 focus를 복원하지 않는다.",
+        "• 드래그 대신 클릭·탭으로 이동과 크기를 다룰 수 있게 하고 키보드 경로도 함께 확인한다. 줄인 움직임이나 목록 표현에서 같은 단계·결과를 열 수 있어야 한다. 상태·입력권·오류는 색·움직임으로만 전달하지 않는다.",
+        "• 편집이 필요한 흐름의 대체 화면은 같은 실제 buffer, change-set과 저장 동작을 쓴다. 읽기 전용 fallback만으로 편집 약속을 검수하지 않는다."
+      ],
+      "sources": [
+        {
+          "path": "ideas/confirmed/EGDESK_INTERACTION_AND_ORCHESTRATION_CONTRACT.md",
+          "headings": [
+            "16. 접근성과 동등한 control path",
+            "입력 소유권·focus·접근성 인수",
+            "실제 편집 가능한 접근성 대체 표면"
+          ],
+          "sha256": "56c40d8ab187efd363683413de04f6514cfd5c15363009485d6e9a26f9cad056"
+        }
+      ],
+      "links": [
+        "rule/anti-slop-briefing",
+        "protocol/chat-request-receipt"
+      ]
+    },
+    {
+      "id": "protocol/coding-surface-file-first",
+      "kind": "protocol",
+      "area": "canvas",
+      "rankTier": 4,
+      "docStatus": "Locked",
+      "title": "사람이 코드를 다루는 기본 자리는 파일과 변경 보기다",
+      "readWhen": "사람이 프로젝트를 열고 Agent가 낸 수정과 검사 결과를 확인하거나 파일 뷰에 재진입할 때",
+      "aliases": [
+        "파일 중심 코딩",
+        "File-first focus",
+        "코딩 표면",
+        "파일 caret 복원"
+      ],
+      "summary": "파일 트리·검색·뷰어 또는 편집기·변경·검사 결과에서 코딩 업무를 계속할 수 있어야 한다.",
+      "body": [
+        "• shell과 PTY는 Agent가 실행에 쓸 수 있고 사람이 선택해 열 수 있는 도구다. 기본 화면은 프로젝트나 폴더, 파일 트리·검색, editor 또는 형식에 맞는 viewer, diff·변경 제안과 실행·빌드·시험·검토 결과를 전한다.",
+        "• 파일에 재진입할 때 resource locator와 revision, scroll·visible range, 명시적으로 고정한 주석과 범위를 복원할 수 있다. 임시 caret, focus, 텍스트 선택과 깜빡이는 커서는 다시 활성화하지 않는다.",
+        "• native 파일 선택기는 파일·다중 파일·폴더·저장·취소를 구별해, 선택된 범위에 한정한 handle을 renderer에 준다. 파일 참조는 실행 소유나 권한 이동과 별개다."
+      ],
+      "sources": [
+        {
+          "path": "ideas/confirmed/EGDESK_INTERACTION_AND_ORCHESTRATION_CONTRACT.md",
+          "headings": [
+            "6. 사람 중심 코딩 표면",
+            "파일 adapter·형식 지원·조건부 저장"
+          ],
+          "sha256": "c45c6bfe76469aedf38c64b24b431b2d69c84cac07a8df43d7cecec430792bd1"
+        }
+      ],
+      "links": [
+        "protocol/file-change-proof",
+        "protocol/terminal-session-continuity"
+      ]
+    }
+  ]
+}

@@ -43,7 +43,7 @@ const codexHookStage = e => e.provider === 'codex' && e.feature === 'hooks' && e
   e.source === 'inspection' && e.environment === 'session' && e.layer === 'virtual' &&
   ((e.target === 'codex-hook-list' && e.aspect === 'presence') ||
     (e.target === 'codex-wiki-hooks' && ['trust', 'activation'].includes(e.aspect)))
-const listingFields = ['version', 'at', 'sourceHash', 'expectedCount']
+const listingFields = ['version', 'at', 'sourceHash']
 
 function validStageCounts(e) {
   const { observedCount: observed, expectedCount: expected } = e
@@ -99,7 +99,14 @@ export function validateCapability(record, { allowObservation = false, now = Dat
 }
 
 const manifests = { claude: 'hooks.json', codex: 'codex-hooks.json', antigravity: 'antigravity-hooks.json' }
-const settingsProviders = ['codex', 'antigravity']
+// Claude Code merges the hook entries of both project files. For any single
+// value the later, local file wins.
+const settingsFiles = {
+  codex: ['.codex/hooks.json'],
+  antigravity: ['.agents/hooks.json'],
+  claude: ['.claude/settings.json', '.claude/settings.local.json'],
+}
+const settingsProvider = provider => typeof provider === 'string' && Object.hasOwn(settingsFiles, provider)
 
 function checkoutReadmeHash(root) {
   try {
@@ -113,40 +120,64 @@ function checkoutReadmeHash(root) {
 /** A positive check proves only a declaration in this checkout. No external commands are executed. */
 export function inspectHookDeclaration(provider, root = ROOT) {
   if (typeof provider !== 'string' || !Object.hasOwn(manifests, provider)) bad()
-  return inspectCommands(provider,root,'plugins/egdesk-dev-wiki/hooks/'+manifests[provider],false)
+  return inspectCommands(provider,root,['plugins/egdesk-dev-wiki/hooks/'+manifests[provider]],false)
 }
 
+/** Reads project settings only. User and managed settings, trust and execution remain unknown. */
 export function inspectHookSettings(provider, root = ROOT) {
-  if (!settingsProviders.includes(provider)) bad()
-  return inspectCommands(provider,root,provider==='codex'?'.codex/hooks.json':'.agents/hooks.json',true)
+  if (!settingsProvider(provider)) bad()
+  return inspectCommands(provider,root,settingsFiles[provider],true)
 }
 
-function inspectCommands(provider,root,relative,settings) {
-  const file = path.join(realpathSync(root),relative)
-  let bytes, entries
+// Null means that no such file exists. One that exists but cannot be read
+// safely is an error, so a peer file cannot vouch for the merged settings.
+function readHookFile(file) {
+  const stat = lstatSync(file, { throwIfNoEntry: false })
+  if (!stat) return null
+  if (!stat.isFile() || stat.size > 64 * 1024 || realpathSync(file) !== file) bad()
+  const bytes = readFileSync(file)
+  return { hash: digest(bytes), content: JSON.parse(bytes) }
+}
+
+function declaresWikiHook(events, agy) {
+  if (!object(events)) bad()
+  const supported = agy ? ['SessionStart','PreInvocation','PreToolUse','PostToolUse','Stop'] :
+    ['SessionStart','UserPromptSubmit','PreToolUse','PostToolUse','SubagentStart','Stop']
+  return events.enabled !== false && supported.some(event => Array.isArray(events[event]) && events[event].some(group => {
+    const commands = agy && group?.type === 'command' ? [group] : group?.hooks
+    return group?.enabled !== false && Array.isArray(commands) && commands.some(hook => {
+      if (hook?.enabled===false || hook?.type!=='command' || typeof hook.command!=='string') return false
+      const plain=hook.command.replace(/^\/usr\/bin\/env EGDESK_DEV_WIKI_ONTOLOGY_DIR="\/[\p{L}\p{M}\p{N}_.() /-]*" EGDESK_DEV_WIKI_ONTOLOGY_PROFILE=[a-f0-9]{64} /u,'')
+      return /^"[^"\r\n]+\/bin\/egdesk-dev-wiki" /.test(plain) &&
+        plain.slice(plain.indexOf('" ') + 2)===(agy ? 'hook-agy ' : 'hook ') + event
+    })
+  }))
+}
+
+function inspectCommands(provider,root,files,settings) {
+  const base = realpathSync(root)
+  let entries, sourceHash
   try {
-    const stat = lstatSync(file)
-    if (!stat.isFile() || stat.size > 64 * 1024 || realpathSync(file) !== file) bad()
-    bytes = readFileSync(file)
-    const manifest = JSON.parse(bytes)
-    const agy = provider === 'antigravity'
-    const events = manifest[agy ? 'egdesk-dev-wiki' : 'hooks']
-    if (!events || typeof events !== 'object' || Array.isArray(events)) bad()
-    const supported = agy ? ['SessionStart','PreInvocation','PreToolUse','PostToolUse','Stop'] :
-      ['SessionStart','UserPromptSubmit','PreToolUse','PostToolUse','SubagentStart','Stop']
-    entries = events.enabled !== false && supported.some(event => Array.isArray(events[event]) && events[event].some(group => {
-      const commands = agy && group?.type === 'command' ? [group] : group?.hooks
-      return group?.enabled !== false && Array.isArray(commands) && commands.some(hook => {
-        if (hook?.enabled===false || hook?.type!=='command' || typeof hook.command!=='string') return false
-        const plain=hook.command.replace(/^\/usr\/bin\/env EGDESK_DEV_WIKI_ONTOLOGY_DIR="\/[\p{L}\p{M}\p{N}_.() /-]*" EGDESK_DEV_WIKI_ONTOLOGY_PROFILE=[a-f0-9]{64} /u,'')
-        return /^"[^"\r\n]+\/bin\/egdesk-dev-wiki" /.test(plain) &&
-          plain.slice(plain.indexOf('" ') + 2)===(agy ? 'hook-agy ' : 'hook ') + event
-      })
-    }))
+    const found = files.map(name => readHookFile(path.join(base,name))).filter(Boolean)
+    if (!found.length) bad()
+    const contents = found.map(f => f.content)
+    if (settings && provider === 'claude') {
+      // These files also hold unrelated preferences, so having no hooks is a
+      // readable answer. Check every file before trusting any one of them.
+      // A switch that is not a boolean does not say whether hooks are off.
+      if (!contents.every(object) ||
+          contents.some(c => Object.hasOwn(c,'disableAllHooks') && typeof c.disableAllHooks !== 'boolean')) bad()
+      const declared = contents.map(c => Object.hasOwn(c,'hooks') && declaresWikiHook(c.hooks,false))
+      entries = declared.includes(true) && contents.findLast(c => Object.hasOwn(c,'disableAllHooks'))?.disableAllHooks !== true
+    } else {
+      const agy = provider === 'antigravity'
+      entries = declaresWikiHook(contents[0][agy ? 'egdesk-dev-wiki' : 'hooks'],agy)
+    }
+    sourceHash = found.length === 1 ? found[0].hash : digest(JSON.stringify(found.map(f => f.hash)))
   } catch { bad('CAPABILITY_SOURCE_UNAVAILABLE', 409) }
   return { feature: 'hooks', target:settings?'workspace-settings':'egdesk-dev-wiki', provider, version: 'checkout', environment: 'workspace',
     aspect: 'declaration', layer: 'virtual', kind: 'observation', source:settings?'inspection':'manifest', state: entries ? 'yes' : 'unknown',
-    at: new Date().toISOString(), sourceHash: digest(bytes), timeSlice: 'present' }
+    at: new Date().toISOString(), sourceHash, timeSlice: 'present' }
 }
 
 const identity = (e, workspace) => 'cap-' + digest(JSON.stringify([workspace, ...fields.map(k => e[k])])).slice(0, 32)
@@ -160,6 +191,47 @@ const publicRecord = row => row && row.scope == null && !row.ownerAgentId && !ro
 const validPair = (kind, slice, status) => slice === 'past' ? ['historical', 'superseded'].includes(status) || (kind === 'plan' && status === 'cancelled') :
   kind === 'plan' ? slice === 'future' && status === 'planned' :
   slice === 'present' && status === (kind === 'observation' ? 'observed' : 'documented')
+
+// The subject identifies the question. Each source has its own revision
+// history, including when two probes answer that question in one capture.
+const observationSeries = (subjectId, source) => subjectId + ':' + source
+
+// Public reads and undo must agree on which live revisions can coexist.
+// Plans and whole compositions have a single slot across all sources.
+export function capabilitySnapshotKey(snapshot, doc) {
+  const record = doc?.capability?.record
+  const source = !doc?.capabilitySubject && record?.kind === 'observation' ? record.source : null
+  return JSON.stringify([snapshot.subjectId, snapshot.timeSlice, source])
+}
+
+const conflictSide = ({ source, state, at }) => Object.freeze({ source, state, observedAt: at })
+function conflictingPairs(records) {
+  const subjects = new Map()
+  for (const r of records) {
+    if (!isCurrent(r) || r.environment === 'simulation' || !['document_claim', 'observation'].includes(r.kind)) continue
+    const sources = subjects.get(r.subjectId) ?? new Map()
+    if (!sources.has(r.source) || sources.get(r.source).at < r.at) sources.set(r.source, r)
+    subjects.set(r.subjectId, sources)
+  }
+  const pairs = []
+  for (const sources of subjects.values()) {
+    const known = [...sources.values()].filter(r => r.state !== 'unknown')
+    for (const [i, a] of known.entries()) for (const b of known.slice(i + 1)) {
+      if (a.state === b.state) continue
+      // Put a claim first in a mixed pair and order peers independently of import order.
+      const [left, right] = a.kind === b.kind ? (a.source < b.source ? [a, b] : [b, a]) :
+        a.kind === 'document_claim' ? [a, b] : [b, a]
+      const kind = left.kind !== right.kind ? 'claim_vs_observation' :
+        left.kind === 'document_claim' ? 'claim_vs_claim' : 'observation_vs_observation'
+      pairs.push({ left, right, conflict: Object.freeze({ kind, left: conflictSide(left), right: conflictSide(right) }) })
+    }
+  }
+  // Use the subject only to break ties across otherwise identical source pairs.
+  const compare = (a, b) => a < b ? -1 : a > b ? 1 : 0
+  return pairs.sort((a, b) => compare(a.conflict.kind, b.conflict.kind) ||
+    compare(a.left.source, b.left.source) || compare(a.right.source, b.right.source) ||
+    compare(a.left.subjectId, b.left.subjectId))
+}
 
 // Read materialized columns and current row state, never infer time from a filename or id.
 export function capabilityView(graph, { root = ROOT, workspace = capabilityWorkspace(root), now = Date.now() } = {}) {
@@ -214,12 +286,13 @@ export function capabilityView(graph, { root = ROOT, workspace = capabilityWorks
     rows.push({ ...e, id: doc.id, conceptId, subjectId, snapshotId: doc.snapshotId ?? null, refId: doc.rootRef ?? null,
       timeSlice: doc.timeSlice, status, stale })
   }
-  const current = rows.filter(isCurrent)
-  const measured = new Map(current.filter(r => r.kind === 'observation' && r.state !== 'unknown').map(r => [r.subjectId, r]))
-  const conflicts = current.filter(r => r.kind === 'document_claim' && r.state !== 'unknown' &&
-    measured.has(r.subjectId) && r.state !== measured.get(r.subjectId).state)
-    .map(r => ({ claim: r.id, observation: measured.get(r.subjectId).id }))
-  return { records: rows, conflicts }
+  // Preserve the original claim/observation ID pairs for existing callers.
+  const conflicts = [], sourceConflicts = []
+  for (const { left, right, conflict } of conflictingPairs(rows)) {
+    if (conflict.kind === 'claim_vs_observation') conflicts.push({ claim: left.id, observation: right.id })
+    sourceConflicts.push({ subjectId: left.subjectId, ...conflict })
+  }
+  return { records: rows, conflicts, sourceConflicts }
 }
 
 const kinds = { definition: '개념 정의', document_claim: '문서의 설명', plan: '계획', observation: '관측' }
@@ -242,7 +315,10 @@ function validEvidenceParts(subject, concept, layer, timeSlice, parts) {
     for (const { key, refId, parentKey, e } of parts) {
       if (turnAspect(e)) return false
       if (!codexHookStage(e)) continue
-      if (probe && !sameFields(e, probe, listingFields)) return false
+      // A complete list may have an unresolved stage (for example no hooks
+      // were listed). Only that unknown stage may omit the probe's counts.
+      const unresolved = e.aspect !== 'presence' && e.state === 'unknown' && !hasCounts(e)
+      if (probe && (!sameFields(e, probe, listingFields) || (!unresolved && e.expectedCount !== probe.expectedCount))) return false
       if (e.aspect === 'presence') {
         // Writes name a role. Reads bind the exact stored occurrence.
         lists.set(refId ?? key, e)
@@ -325,6 +401,20 @@ export function projectReaderEvidence(graph, { root = ROOT } = {}) {
 
 function readerAnnotations(scoped, workspace, records) {
   const statements = new Map()
+  const conflicts = new Map()
+  const maskedGroups = new Map()
+  // Recompute after public filtering. A private or incomplete peer must
+  // leave no trace, even when its counterpart is still visible.
+  for (const pair of conflictingPairs(records)) {
+    const { subjectId } = pair.left
+    const list = conflicts.get(subjectId) ?? []
+    list.push(pair)
+    conflicts.set(subjectId, list)
+    // A masked revision and a truly unversioned device share the same
+    // display token. Use a projection-local ordinal, never a revision hash.
+    if (pair.conflict.kind === 'observation_vs_observation' && displayProof(pair.left).version === 'unversioned' &&
+        !maskedGroups.has(subjectId)) maskedGroups.set(subjectId, maskedGroups.size)
+  }
   const summary = ({ kind, source, aspect, state, at, stale, timeSlice, environment }) =>
     ({ kind, source, aspect, state, at, stale, timeSlice, environment })
   for (const r of records) {
@@ -339,11 +429,18 @@ function readerAnnotations(scoped, workspace, records) {
   const references = new Set((scoped.referenceEdges || []).filter(e => e.relation === 'refers_to' && publicRecord(e))
     .map(e => JSON.stringify([e.declaredBy, e.sourceRef, e.targetRef])))
   const out = []
-  const annotate = (o, r) => ({
-    refId: o.refId, snapshotId: o.snapshotId, ...summary(r),
-    ...(hasCounts(r) ? { observedCount: r.observedCount, expectedCount: r.expectedCount } : {}),
-    ...(statements.has(r.subjectId) ? { statements: statements.get(r.subjectId) } : {}),
-  })
+  const annotate = (o, r) => {
+    const active = isCurrent(r) && o.timeSlice === 'present' && r.environment !== 'simulation'
+    const pairs = active && conflicts.get(r.subjectId)?.filter(({ left, right, conflict }) =>
+      conflict.kind === 'claim_vs_claim' || r === left || r === right).map(p => p.conflict)
+    return {
+      refId: o.refId, snapshotId: o.snapshotId, ...summary(r),
+      ...(hasCounts(r) ? { observedCount: r.observedCount, expectedCount: r.expectedCount } : {}),
+      ...(statements.has(r.subjectId) ? { statements: statements.get(r.subjectId) } : {}),
+      ...(pairs?.length ? { conflicts: Object.freeze(pairs) } : {}),
+      ...(pairs?.length && maskedGroups.has(r.subjectId) ? { conflictGroup: maskedGroups.get(r.subjectId) } : {}),
+    }
+  }
   for (const r of records) if (r.refId) out.push(annotate(r, r))
   for (const s of scoped.snapshots) {
     const doc = docs.get(s.id)
@@ -367,7 +464,7 @@ function readerAnnotations(scoped, workspace, records) {
       if (o.refId === s.rootRef) continue
       const r = byId.get(o.evidenceId)
       const plan = s.timeSlice === 'future' || s.status === 'cancelled'
-      if (!r?.refId || r.kind !== (plan ? 'plan' : 'observation') || r.state !== 'yes'
+      if (!r?.refId || r.kind !== (plan ? 'plan' : 'observation') || (plan && r.state !== 'yes')
           || r.conceptId !== o.conceptId || r.layer !== o.layer || r.environment === 'simulation'
           || !references.has(JSON.stringify([s.id, o.refId, r.refId]))
           || (s.timeSlice !== 'past' && s.timeSlice !== r.timeSlice)
@@ -506,12 +603,13 @@ function completeWikiFrames(raw, rows, docs) {
     })
     if (valid) frames.set(s.snapshotId, { s, members, links })
   }
-  // There can be only one live observation and one plan for a subject.
+  // Standalone observations are unique per source. Whole systems still
+  // have at most one live composition and one plan across all sources.
   // Historical backfills are independent and need no inferred order.
   const active = new Map()
   for (const [id, { s }] of frames) {
     if (s.timeSlice === 'past' || typeof s.subjectId !== 'string') continue
-    const key = JSON.stringify([s.subjectId, s.timeSlice])
+    const key = capabilitySnapshotKey(s, docs.get(s.id))
     if (active.has(key)) {
       frames.delete(active.get(key))
       frames.delete(id)
@@ -582,7 +680,8 @@ function wikiHistory({ s, members, links }, selected, proofs) {
       prior.members[0].conceptId !== members[0].conceptId || s.status === 'historical') return null
   if (!s.capabilitySubject) {
     const before = proofs.get(prior.s.id), after = proofs.get(s.id)
-    return before.kind === after.kind && before.status === 'superseded' && before.at < after.at ? [] : null
+    return before.kind === after.kind && before.source === after.source &&
+      before.status === 'superseded' && before.at < after.at ? [] : null
   }
   if (!['historical', 'observed', 'superseded'].includes(prior.s.status) ||
       (!['planned', 'cancelled'].includes(s.status) && (prior.s.timeSlice !== 'past' || prior.s.evidenceAt >= s.evidenceAt))) return null
@@ -655,12 +754,16 @@ function renderWikiFrames(selected, proofs, annotations) {
 // verified evidence, since the displayed versions can be redacted.
 function compareWikiPlans({ snapshots, readerEvidence }, proofs) {
   const current = new Map()
-  const matchedParts = new Set()
+  const statusByRef = new Map()
   for (const s of snapshots) {
     if (s.timeSlice === 'present' && s.status === 'observed' && !proofs.has(s.id)) current.set(s.subjectId, s)
   }
   for (const plan of snapshots) {
     if (plan.timeSlice !== 'future' || plan.status !== 'planned' || proofs.has(plan.id)) continue
+    // Missing evidence is not a negative finding. Keep the comparison
+    // summary absent until there is a comparable, later public frame.
+    const parts = plan.occurrences.slice(1)
+    for (const part of parts) statusByRef.set(part.refId, 'unobserved')
     const observed = current.get(plan.subjectId)
     if (!observed || observed.evidenceAt <= plan.evidenceAt ||
         !sameFields(plan.occurrences[0], observed.occurrences[0], ['conceptId', 'layer'])) continue
@@ -669,15 +772,17 @@ function compareWikiPlans({ snapshots, readerEvidence }, proofs) {
     // already matched path, even when several roles share the same proof.
     const roles = new Map(observed.occurrences.slice(1).map(o => [o.role, o]))
     const paired = new Map([[plan.rootRef, observed.rootRef]])
-    for (const part of plan.occurrences.slice(1)) {
+    for (const part of parts) {
       const actual = roles.get(part.role)
       if (!actual || actual.parentRef !== paired.get(part.parentRef)) continue
       const wanted = proofs.get(part.evidenceId), measured = proofs.get(actual.evidenceId)
-      if (wanted.kind !== 'plan' || measured.kind !== 'observation' || wanted.state !== 'yes' || measured.state !== 'yes' ||
+      if (wanted.kind !== 'plan' || measured.kind !== 'observation' || wanted.state !== 'yes' ||
           measured.at <= plan.evidenceAt || !sameFields(wanted, measured, fields) ||
           (measured.aspect === 'execution' && measured.source !== 'runtime')) continue
+      if (measured.state === 'no') statusByRef.set(part.refId, 'verified_absent')
+      if (measured.state !== 'yes') continue
       paired.set(part.refId, actual.refId)
-      matchedParts.add(part.refId)
+      statusByRef.set(part.refId, 'matched')
     }
     const relations = plan.referenceEdges.filter(e => partRelation(e.relation))
     const matchedRelations = relations.filter(e => observed.referenceEdges.some(o =>
@@ -687,7 +792,11 @@ function compareWikiPlans({ snapshots, readerEvidence }, proofs) {
   }
   // Each checked reference identifies one role under one plan root. Mark
   // only fresh public annotations, never a shared proof or its other uses.
-  for (const entry of readerEvidence) if (matchedParts.has(entry.refId)) entry.planMatch = true
+  for (const entry of readerEvidence) {
+    const status = statusByRef.get(entry.refId)
+    if (status) entry.planStatus = status
+    if (status === 'matched') entry.planMatch = true
+  }
 }
 
 // Only the opt-in GET route calls this adapter. Its workspace comes from
@@ -712,13 +821,18 @@ export function projectWikiReaderGraph(graph, { root = ROOT } = {}) {
   for (const [id, frame] of frames) {
     if (!validSystemFrame(frame, proofs, annotated, workspace, wikiName)) continue
     selected.set(id, frame)
-    for (const part of frame.members.slice(1)) used.add(part.evidenceId)
+    // A retired composition may still hold a live observation. Only a present
+    // composition can stand in for that observation's separate entry.
+    for (const { evidenceId } of frame.members.slice(1)) {
+      if (frame.s.timeSlice === 'present' || proofs.get(evidenceId).timeSlice !== 'present') used.add(evidenceId)
+    }
   }
   // Preserve a proof's full timeline if any revision stands on its own.
-  const standalone = new Set()
-  for (const r of proofs.values()) if (!used.has(r.id) && !r.stale) standalone.add(r.subjectId)
+  // Another source observing the same subject has a separate timeline.
+  const standalone = Map.groupBy([...proofs.values()].filter(r => !used.has(r.id) && !r.stale), r => r.subjectId)
   for (const r of proofs.values()) {
-    if (!r.stale && standalone.has(r.subjectId)) selected.set(r.snapshotId, frames.get(r.snapshotId))
+    if (!r.stale && standalone.get(r.subjectId)?.some(e => e.kind !== r.kind || e.source === r.source))
+      selected.set(r.snapshotId, frames.get(r.snapshotId))
   }
   const result = renderWikiFrames(selected, proofs, annotations)
   compareWikiPlans(result, proofs)
@@ -728,7 +842,7 @@ export function projectWikiReaderGraph(graph, { root = ROOT } = {}) {
     if (!r.stale || r.kind !== 'observation' || r.timeSlice !== 'present' || r.status !== 'observed' ||
         r.version !== 'checkout' || r.layer !== 'virtual' || r.state === 'no') return false
     return r.source === 'manifest' || (r.source === 'inspection' && r.target === 'workspace-settings' &&
-      settingsProviders.includes(r.provider))
+      settingsProvider(r.provider))
   })) result.readerNeedsRecheck = true
   return result
 }
@@ -783,8 +897,7 @@ export function planCapabilityChange(graph, input, workspace = capabilityWorkspa
   const id = evidencePrefix + key
   const existing = capabilityView(graph, { workspace }).records
   const visibleIds = new Set(existing.map(r => r.id))
-  // Revisions of one document never displace a different publication.
-  const sameSeries = r => r?.kind === kind && (kind !== 'document_claim' || record.source === r.source)
+  const sameSeries = r => r?.kind === kind && record.source === r.source
   if (graph.nodes.some(n => (n.id === id || (n.id?.startsWith(evidencePrefix) && n.subjectId === subjectId &&
       sameSeries(n.capability?.record) && n.timeSlice === timeSlice)) && !visibleIds.has(n.id))) bad('CAPABILITY_UNAVAILABLE', 409)
   if (existing.some(r => r.id === id)) return { unchanged: true, id, subjectId }
@@ -845,13 +958,14 @@ function planObservedParts(graph, input, root, workspace) {
     if (!part || !Object.hasOwn(part,'observation')) return part
     const observation=part.observation
     if (Object.hasOwn(part,'evidenceId') || observation?.kind!=='observation' || observation.timeSlice!==input.timeSlice ||
-        observation.state!=='yes' || observation.environment==='simulation') bad()
+        observation.environment==='simulation') bad()
     const proof=planCapabilityChange(staged,observation,workspace)
     // The same evidence may have multiple roles. Competing revisions of the
     // same scoped fact do not describe one instant.
-    const previous=seen.get(proof.subjectId)
+    const series=observationSeries(proof.subjectId,observation.source)
+    const previous=seen.get(series)
     if (previous && previous!==proof.id) bad('CAPABILITY_UNAVAILABLE',409)
-    seen.set(proof.subjectId,proof.id)
+    seen.set(series,proof.id)
     if (!proof.unchanged) {
       for (const change of proof.changes) {
         const rows=staged[change.collection]
@@ -901,7 +1015,7 @@ export function planCapabilitySnapshot(graph, input, {root=ROOT}={}) {
     if (!p || !matches(p.key,token) || seen.has(p.key) || (p.parentKey!=null && !seen.has(p.parentKey)) ||
         !matches(p.evidenceId,/^capability-evidence\.[a-f0-9]{32}$/)) bad()
     const e=records.get(p.evidenceId)
-    if (!e || e.stale || e.state!=='yes' || e.timeSlice!==timeSlice || e.environment==='simulation' ||
+    if (!e || e.stale || (timeSlice==='future' && e.state!=='yes') || e.timeSlice!==timeSlice || e.environment==='simulation' ||
         e.kind!==(timeSlice==='future'?'plan':'observation')) bad('CAPABILITY_UNAVAILABLE',409)
     seen.add(p.key)
     return {key:p.key,parentKey:p.parentKey??null,e}
@@ -965,9 +1079,9 @@ export function planCapabilitySnapshot(graph, input, {root=ROOT}={}) {
     // Confirming a revision invalidates other public compositions that still
     // depend on that exact old observation. It tells us nothing about what
     // replaced those compositions. Keep their history without copying parts.
-    const selectedSubjects=new Set(selected.map(p=>p.e.subjectId))
+    const selectedSeries=new Set(selected.map(p=>observationSeries(p.e.subjectId,p.e.source)))
     const obsolete=new Set([...records.values()].filter(e=>e.kind==='observation' &&
-      e.status==='superseded' && selectedSubjects.has(e.subjectId)).map(e=>e.id))
+      e.status==='superseded' && selectedSeries.has(observationSeries(e.subjectId,e.source))).map(e=>e.id))
     if (obsolete.size) for(const frame of graph.snapshots) {
       if (frame.subjectId===subjectId || frame.timeSlice!=='present' || frame.status!=='observed' ||
           frame.wikiWorkspace!==workspace || !frame.capabilitySubject || !frame.id?.startsWith('capability-system.') ||

@@ -1,0 +1,87 @@
+{
+  "version": 4,
+  "about": "브리핑에서 사람이 남긴 의견과 영역을 여는 방식",
+  "pages": [
+    {
+      "id": "protocol/briefing-comment-revision",
+      "kind": "protocol",
+      "area": "chat",
+      "rankTier": 4,
+      "docStatus": "Locked",
+      "title": "브리핑 단계 의견을 저장하고 다음 Chat 초안에 붙이기",
+      "readWhen": "단계 의견을 다음 요청에 포함하거나, 편집·삭제 후 초안에 붙어 있던 의견과 고정 근거를 정리할 때.",
+      "aliases": [
+        "BRIEFING_COMMENT_CONFLICT",
+        "BRIEFING_COMMENT_DELETED",
+        "briefing-comments",
+        "단계 의견 revision",
+        "다음 Chat에 포함",
+        "고정 근거 다시 열기",
+        "N단계 이어보기",
+        "Briefing Comment 중복 첨부"
+      ],
+      "summary": "브리핑의 의견을 저장하고 다음 Chat에 포함을 눌러야 초안에 들어간다. 저장 의견을 편집하거나 삭제하면 이전 블록을 초안에서 걷는다.",
+      "body": [
+        "- 브리핑을 처음 키보드로 열면 단계 탐색에 포커스를 둔다. 늦게 준비된 결과나 같은 브리핑 다시 열기는 현재 작업을 덮지 않는다. [고정 근거 다시 열기]는 원래 대화·저장 범위와 해시를 확인하며, 당시 자료 대신 최신 파일을 붙이지 않는다. 다시 열 때 [N단계 이어보기] 또는 [처음부터]를 쓴다.",
+        "- [의견]에서 대상·revision·공개 범위를 확인한다. 저장 응답이 모호하면 기존 요청의 저장 여부를 확인한다. [다음 Chat에 포함]은 기존 입력을 보존하고 중복을 제거한다. 끊긴 근거는 [제거]·[다시 연결]을 표시하고 Agent는 실제 전송 뒤에만 실행한다.",
+        "- 의견 카드의 [편집]·[삭제]는 최신 revision의 helper 응답을 받은 뒤 반영한다. /context/briefing-comments/:id/edit는 revision과 editedAt을 갱신한다. /delete도 revision을 검사하며 오래된 요청은 409 BRIEFING_COMMENT_CONFLICT다. 삭제는 본문 없는 tombstone으로 남겨 번호·요청 UUID로 부활시키지 않는다(BRIEFING_COMMENT_DELETED).",
+        "- [초안에서 빼기] 또는 편집·삭제는 해당 의견 블록과 그 의견만 쓰던 고정 근거를 걷는다. 새 버전을 다시 붙이는 일과 전송은 직접 한다. [쓰던 의견 버리기]는 저장 전 입력이나 미확정·거절된 시도에 쓰며 저장 중에는 사용할 수 없다."
+      ],
+      "sources": [
+        {
+          "path": "apps/firefox-ui-demo/docs/egdesk-briefing-comments-and-areas.md",
+          "headings": [
+            "단계 의견 (CHAT-05)"
+          ],
+          "sha256": "151c6592daba1bda79774757507562a5093bc4c25428dad955dd9305abc5fcb6"
+        },
+        {
+          "path": "ideas/confirmed/EGDESK_PRODUCT_INTERACTION_TRACE_ATLAS.md",
+          "headings": [
+            "AI-05. 다음 Chat에서 사용되는 Answer Briefing 및 Briefing Comment"
+          ],
+          "sha256": "84fccbc6d4272209793dfb61264ec3c954d1338d97b54588f5c61c21eb848445"
+        }
+      ],
+      "links": [
+        "protocol/briefing",
+        "protocol/observation-fidelity"
+      ]
+    },
+    {
+      "id": "protocol/briefing-region-projection",
+      "kind": "protocol",
+      "area": "canvas",
+      "rankTier": 4,
+      "docStatus": "Locked",
+      "title": "브리핑 단계에 창 밖의 영역 지정하기",
+      "readWhen": "빈 책상 사각형이나 표식 묶음을 단계 대상으로 삼고 카메라나 미니맵을 맞출 때",
+      "aliases": [
+        "egdesk_publish_briefing_regions",
+        "canvasRect",
+        "annotationSetId",
+        "브리핑 영역 대상"
+      ],
+      "summary": "영역 또는 표식 묶음을 단계가 읽는 위치로 풀고, 실제 책상 배치를 건드리지 않는다.",
+      "body": [
+        "- `egdesk_publish_briefing_regions`는 근거 ID 또는 월드 `canvasRect {x,y,width,height}`와 80자 이하의 선택 라벨을 받는다. 라벨에 경로나 URL을 쓰지 않는다. `annotationSetId`만 단독 대상으로 쓸 수도 있고 helper는 ID를 저장한다.",
+        "- 화면이 유효한 묶음을 찾아 카드 묶음은 창 위치로, 자유 묶음은 표식 경계로 해석한다. 현재 단계가 강조되고 다음 단계나 종료에서 해제한다. 지워지거나 닫힌 대상과 형식이 틀린 ID는 별도 상태로 표시한다.",
+        "- 영역 테두리는 입력을 막거나 Desk에 저장하지 않는다. 빈 영역은 테두리만 표시한다. 카메라 맞춤과 미니맵은 영역을 반영하고 화면 밖 방향을 알려 준다. 문서의 실제 계정·Firefox 왕복은 미확인이다."
+      ],
+      "sources": [
+        {
+          "path": "apps/firefox-ui-demo/docs/egdesk-briefing-comments-and-areas.md",
+          "headings": [
+            "Canvas 영역 대상 (CNV-07)",
+            "실화면·실계정 확인 전"
+          ],
+          "sha256": "30d8407c681e0129534bfa52f42134506f03167cca77ecc2772594580a9cf608"
+        }
+      ],
+      "links": [
+        "protocol/briefing",
+        "protocol/desk-mcp"
+      ]
+    }
+  ]
+}

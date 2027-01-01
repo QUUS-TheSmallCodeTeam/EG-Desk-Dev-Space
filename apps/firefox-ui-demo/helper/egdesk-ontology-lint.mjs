@@ -1,4 +1,4 @@
-// Ontology lint (round o, lane ONTOLINT; flag EGDESK_ONTOLOGY_LINT, default off, read by the bridge, capability ontologyLint).
+// Ontology lint (round o, lane ONTOLINT; flag EGDESK_ONTOLOGY_LINT, default on since 82ea9ac27, read by the bridge, capability ontologyLint).
 // A pure, read-only structure check over the graph a store returns (readGraph). Facts only: no word lists, no judgment of meaning, no model call,
 // no write, no repair. Every finding has a stable id (the same graph gives the same ids, in the same order) and closed fields.
 import { createHash } from 'node:crypto'

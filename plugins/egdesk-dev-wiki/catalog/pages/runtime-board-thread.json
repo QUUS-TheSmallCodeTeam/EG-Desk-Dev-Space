@@ -1,0 +1,116 @@
+{
+  "version": 2,
+  "about": "보드 대화의 실제 수신자, 작성자와 진행 중 공개 인용",
+  "pages": [
+    {
+      "id": "protocol/board-thread-delivery",
+      "kind": "protocol",
+      "area": "chat",
+      "rankTier": 4,
+      "docStatus": "Locked",
+      "title": "한 보드 대화에서 누구에게 질문이 가는가",
+      "readWhen": "보드에 여러 Agent가 있을 때 이름을 안 부르면 누가 답하는지, 멘션과 대표 수신자를 확인할 때",
+      "aliases": [
+        "boardDeliveryIntent",
+        "boardSendPlan",
+        "BOARD_CONTEXT_SCOPE",
+        "Board Thread Lead",
+        "지목 없는 보드 대화",
+        "이름 없이 여러 Agent",
+        "멘션 없이 보내기"
+      ],
+      "summary": "유효한 멘션의 수신자만 요청하고 멘션이 없으면 Lead 한 명에게 보낸다.",
+      "body": [
+        "- 지원하는 Board 경로는 이름을 부른 프로필만, 멘션이 없으면 Lead만 받는다. 일반 Codex의 이름 없는 전송은 /chat/send다. @all과 미해결 주소는 거절하고 이름 지정과 live Browser 선택 또는 미지원 엔진을 합쳐 보낼 수 없다.",
+        "- 화면의 수신자 표기와 실제 전송은 같은 boardDeliveryIntent를 검증한다. 첨부/선택 출처는 Lead만 단독 수신할 때 허용한다. 최근 공개 대화는 최대 12개이고 등록된 멤버 목록은 전송 대상이나 권한의 증거가 아니다.",
+        "- bridge의 저장 roster를 재개할 때 복원한다. 명시적으로 비운 roster는 예전 Desk 사본으로 채우지 않는다. 부분 접수·차례 대기·실행·완료를 구분하며 접수 상태가 불명인 묶음을 통째로 재전송하지 않는다. 한 방의 Board 동시 턴은 최대 2개다."
+      ],
+      "sources": [
+        {
+          "path": "apps/firefox-ui-demo/docs/BOARD_THREAD_MULTI_AGENT.md",
+          "headings": [
+            "Where a Board Thread message goes",
+            "Where members live",
+            "What the room shows"
+          ],
+          "sha256": "72b5f83f535877bf71aa46194dd5ed4506e2706736d721945c89da23733f8bd8"
+        }
+      ],
+      "links": [
+        "vision/side-agent-chat",
+        "concept/desk-board-card"
+      ]
+    },
+    {
+      "id": "protocol/board-member-native-history",
+      "kind": "protocol",
+      "area": "chat",
+      "rankTier": 4,
+      "docStatus": "Locked",
+      "title": "보드 답변의 실제 작성자와 활동을 다시 찾기",
+      "readWhen": "재시작 후 보드 멤버 답을 불러오거나 Lead를 바꿨을 때 기존 native 기록을 이어갈지 볼 때",
+      "aliases": [
+        "board-member:",
+        "localMessageId",
+        "localRunId",
+        "thread.boardRoutes",
+        "board.routed"
+      ],
+      "summary": "멤버마다 자기 기록에서 답과 활동을 복원하고 Board 화면에 원래 작성자로 표시한다.",
+      "body": [
+        "- 방 Lead는 방의 native 대화에 답하고 다른 멤버는 자기 board-member 대화를 쓴다. 화면은 로컬 방에 각 작성자와 run을 표시하고 방의 native 대화를 바꿔 달지 않는다. Lead가 바뀌면 새 대화를 쓰고 branch는 원 작성자를 보존한다.",
+        "- 공개 사람 글과 확정 final만 인용한다. commentary와 승인 중인 입력은 활동에서 보거나 비공개 범위에 두며 채팅·DM 발췌·판정 후보로 복제하지 않는다. 멤버마다 자기 계정과 도구 정책을 적용한다.",
+        "- 복원은 board.routed에서 멤버 기록을 찾고 저장된 localMessageId와 해당 대화의 localRunId로 접는다. 재사용된 provider ID로 작성자를 단정하지 않는다. 멤버당 100행 20페이지 이후가 확인되지 않으면 해당 방에 부분 표시를 남긴다."
+      ],
+      "sources": [
+        {
+          "path": "apps/firefox-ui-demo/docs/BOARD_THREAD_MULTI_AGENT.md",
+          "headings": [
+            "What the room shows",
+            "Speech, profiles and native history",
+            "Known limits"
+          ],
+          "sha256": "d0fd5523bcd30c4cde3c718ee150bfd0bf75a40a56d54248943d5738667bface"
+        }
+      ],
+      "links": [
+        "protocol/board-thread-delivery"
+      ]
+    },
+    {
+      "id": "protocol/board-active-peer-public-answer",
+      "kind": "protocol",
+      "area": "chat",
+      "rankTier": 4,
+      "docStatus": "Locked",
+      "title": "두 Board Agent가 같은 전송에서 서로의 공개 답을 받는 때",
+      "readWhen": "동시에 지목한 두 작업자가 상대 답을 받을지 또는 이미 끝난 턴에서 재시도할지 볼 때",
+      "aliases": [
+        "egdesk_board_peer",
+        "turn/steer",
+        "Board peer speech",
+        "동시 멤버 공개 답"
+      ],
+      "summary": "호환되는 살아 있는 두 Codex 턴에서 방향마다 이미 공개된 답을 한 번만 보낸다.",
+      "body": [
+        "- 같은 전송에서 두 명을 명시 지목하고 roster, 두 run, 계정·native 대화·현재 턴을 검증한다. 발신자의 확정 message.completed 저장과 UI 스트림 공개가 확인된 뒤 아직 활성인 상대 쪽에 공개 final 하나를 방향별 한 번만 전달한다.",
+        "- 지원하는 바이너리 지문과 실험 schemas를 확인한 Codex steer에서만 호출한다. 고정 cue 및 최대 4,000자 untrusted 인용을 보내고 사용자의 말, 권한, 도구나 히스토리로 해석하지 않는다.",
+        "- 응답·승인 대기, 중지·수신자 변경·재시작·종료면 건너뛴다. 영수증은 같은 활성 턴에 입력이 들어갔다는 증거이며 모델이 썼는지는 답과 별도로 확인한다. 실패·불명에서 새 턴·재시도·재생을 하지 않는다."
+      ],
+      "sources": [
+        {
+          "path": "apps/firefox-ui-demo/docs/BOARD_THREAD_MULTI_AGENT.md",
+          "headings": [
+            "Peer speech during the same active turn",
+            "Speech, profiles and native history"
+          ],
+          "sha256": "c3629d6d14d438889e7892f2ba95bbdbd1f0520cc1a3deec3855e06d01602df0"
+        }
+      ],
+      "links": [
+        "protocol/board-thread-delivery",
+        "protocol/board-member-native-history"
+      ]
+    }
+  ]
+}

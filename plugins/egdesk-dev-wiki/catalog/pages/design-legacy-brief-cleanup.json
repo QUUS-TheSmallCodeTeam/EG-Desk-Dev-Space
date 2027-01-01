@@ -1,0 +1,44 @@
+{
+  "version": 1,
+  "about": "옛 Visual Brief 제거 제안과 살아 있는 소비자",
+  "pages": [
+    {
+      "id": "decision/legacy-brief-shared-dependencies",
+      "kind": "decision",
+      "area": "design",
+      "rankTier": 4,
+      "docStatus": "Proposed",
+      "title": "옛 Visual Brief를 걷을 때 책상 도구가 잃으면 안 되는 연결",
+      "readWhen": "옛 브리프 파일이나 라우트를 제거하기 전에 desk_inspect, 온톨로지 정책 시험, 현황 브리프 단추의 공유 의존을 확인할 때",
+      "aliases": [
+        "legacy brief decommission",
+        "sanitizeCanvasContext 이전",
+        "deskBridgeFetchJson",
+        "Phase 3 브리프 제거"
+      ],
+      "summary": "승인 대기 중인 제거 계획에서 현재 쓰는 책상 도구와 검증을 보호한다.",
+      "body": [
+        "- Phase 3는 2026-12-13 승인 대기 제안이다. 먼저 공용 유틸과 검증을 옮기고 그다음 런타임 연결을 끊으며, 전용 파일·CSS를 없앤 뒤 혼합 시험을 정리한다. 기존 Answer Briefing, `desk_*` 공용 도구, `EGDeskPreziTour.sys.mjs`, CSS L1..L17856, `egdesk-desk-http.mjs`는 제거 범위 밖이다.",
+        "- 오프라인 `desk_inspect`에서 쓰는 `sanitizeCanvasContext`, `extractVisualBriefCanvasContext`와 `/v1/desk/respond`의 전송 경로는 남긴다. 자원 현황 버튼은 공용 위젯 또는 자원 타임라인으로 잇고, 온톨로지 요약 버튼은 제거 여부를 먼저 결정한다.",
+        "- 옛 브리프 전용 시험을 지우기 전에 함께 들어 있던 온톨로지 HTTP 3건과 활성 화면 3건을 살린다. 지금 코드와 다름: 살균기 분리와 `deskBridgeFetchJson`은 현재 사본에 이미 있다. 그 두 가지가 Phase 3 전체 제거를 뜻하지는 않는다."
+      ],
+      "sources": [
+        {
+          "path": "apps/firefox-ui-demo/docs/design/EGDESK_PHASE3_LEGACY_BRIEF_DECOMMISSION_PLAN.md",
+          "headings": [
+            "Phase 3: Legacy Visual Brief Decommission & Blast-Radius Blueprint",
+            "2. Critical Shared Utilities & Architectural Decisions Required BEFORE Deletion",
+            "3. Exact `.test.mjs` Blast Radius (54 Affected Test Files)",
+            "4. Safe 4-Commit Execution Order & Instant Rollback Plan",
+            "Rollback Plan"
+          ],
+          "sha256": "e07124b21cdbdbb621f5bb23be67b563d567ea2c5ec7c687ad93ba5a3c12bc1c"
+        }
+      ],
+      "links": [
+        "protocol/visual-brief-sunset",
+        "protocol/desk-mcp"
+      ]
+    }
+  ]
+}

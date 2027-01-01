@@ -1,0 +1,76 @@
+{
+  "version": 2,
+  "about": "검증된 브라우저 실행을 저장하고 재사용하는 절차",
+  "pages": [
+    {
+      "id": "protocol/browser-procedure-replay",
+      "kind": "protocol",
+      "area": "browser",
+      "rankTier": 4,
+      "docStatus": "Proposed",
+      "title": "검증된 브라우저 실행을 절차로 저장하고 다시 쓰기",
+      "readWhen": "끝낸 웹 작업을 실행 가능한 절차로 남기거나 현재 화면과 권한을 확인하며 재실행할 때",
+      "aliases": [
+        "EGDESK_BROWSER_PROCEDURES",
+        "브라우저 절차 저장",
+        "브라우저 절차 재실행",
+        "browser procedure replay"
+      ],
+      "summary": "완료를 독립 관찰한 실행을 골라 절차를 저장하고, 다시 실행할 때는 현재 대화의 권한과 대상을 확인한다.",
+      "body": [
+        "- v1은 2026-11-29에 기본 꺼짐 `EGDESK_BROWSER_PROCEDURES`로 구현됐다. 사람이 완료한 실행을 골라 저장하고 값 자리, 단계 순서, 삭제, 실행 전 확인을 편집한다. 채팅이나 버튼으로 다시 시작하고 단계마다 현재 대상을 다시 본다.",
+        "- 완료 증거는 별도 마지막 관찰의 도착 페이지나 postcondition이다. 입력 로그, 녹화, Agent의 자기 보고만으로 저장하지 않는다. 절차 속 입력값은 이름 붙은 자리로 남기고 실행할 때 해당 대화의 사용자 말과 현재 대상·revision·권한을 확인한다.",
+        "- 이름, 저장 층, 공유 범위는 제안 상태다. 지금 코드와 다름: 문서의 기본 v1 설명 이후 `EGDESK_BROWSER_PROCEDURE_AUTO` 및 `EGDESK_PROCEDURE_BY_TALK`가 각각 기본 꺼짐으로 추가됐다. 자동 초안과 대화 교정 경로를 별도로 확인한다."
+      ],
+      "sources": [
+        {
+          "path": "apps/firefox-ui-demo/docs/BROWSER_TASK_PROCEDURE_MEMORY.md",
+          "headings": [
+            "브라우저 작업 절차 기억 (임시 이름) - 제안",
+            "원칙 (`PHILOSOPHY` 점검표와 2026-11-27 결정)",
+            "동작 (제안)"
+          ],
+          "sha256": "8db5f6dc638d7384a904e7be00a533810229b3e0204e4b01675c57f5b28b9d14"
+        }
+      ],
+      "links": [
+        "protocol/browser-agent",
+        "protocol/browser-procedure-journal"
+      ]
+    },
+    {
+      "id": "protocol/browser-procedure-journal",
+      "kind": "protocol",
+      "area": "browser",
+      "rankTier": 4,
+      "docStatus": "Locked",
+      "title": "브라우저를 다시 열었을 때 최근 실행 기록 찾기",
+      "readWhen": "재시작 뒤 브라우저 절차 패널에 최근 실행이 보이는지 또는 민감한 입력을 디스크에 썼는지 확인할 때",
+      "aliases": [
+        "procedure-journal.sqlite",
+        "disk act journal",
+        "절차 최근 실행",
+        "browser.entry.step"
+      ],
+      "summary": "최근 실행은 실행 ID로 저널에서 찾는다. 보존 기간과 값 제외는 실행 기록에 적용된다.",
+      "body": [
+        "- 2026-11-29에 디스크 저널이 추가됐다. 기능을 켤 때 workflow.sqlite 옆 `workflow-store/procedure-journal.sqlite`에 동작 기록을 바로 쓴다. 절차 패널의 최근 실행은 정확한 실행 ID를 고르므로 재시작 뒤에도 이전 실행을 선택할 수 있다.",
+        "- 기록 보관은 14일이고 대화를 지우면 그 대화의 행도 지운다. 표시가 허용되지 않는 입력칸의 입력값과 기대값은 기록에서 제외한다. 일시 UI 이벤트의 displayValue와 닫힌 단계 기록의 필드는 따로 다룬다.",
+        "- 입력 성공 로그와 최종 관찰의 성공을 구별한다. 디스크에 실행 기록이 있다고 절차가 생기거나 실행을 다시 시작하지 않는다. 절차 저장과 재실행 단계 권한은 연결된 쪽을 따른다."
+      ],
+      "sources": [
+        {
+          "path": "apps/firefox-ui-demo/docs/BROWSER_TASK_PROCEDURE_MEMORY.md",
+          "headings": [
+            "브라우저 작업 절차 기억 (임시 이름) - 제안",
+            "지금 있는 것과 없는 것 (2026-11-27, 라운드 d int/d 기준)"
+          ],
+          "sha256": "9d45d5ff65f0e91ab2557f559a99afbbc6bc5ffbc06e93af47eb057bff0979fc"
+        }
+      ],
+      "links": [
+        "protocol/browser-procedure-replay"
+      ]
+    }
+  ]
+}

@@ -1,21 +1,31 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import * as Dock from '../overlay/resources/EGDeskDockLayout.sys.mjs';
 import * as Surface from '../overlay/resources/EGDeskSurfaceState.sys.mjs';
 
-// The approved Dock is eight buttons. Everything else the old nineteen-button
-// Dock offered is reached from the [새 카드] menu; nothing is removed.
+// The Dock is seven buttons. Everything else the old nineteen-button
+// Dock offered is reached from the [다른 카드와 도구] menu; nothing is removed.
 
-test('the Dock shows the approved eight buttons in the approved order', () => {
-  assert.deepEqual(Dock.dockButtonIds(), ['chat', 'memo', 'browser', 'terminal', 'select', 'hand', 'create', 'trash']);
+const css = readFileSync(new URL('../overlay/CSS/eg-desk-surface.uc.css', import.meta.url), 'utf8');
+
+test('the Dock shows its seven buttons in order, and what each opens is written on it', () => {
+  assert.deepEqual(Dock.dockButtonIds(), ['chat', 'memo', 'browser', 'select', 'hand', 'create', 'trash']);
   assert.equal(Dock.dockButtonIds().length, Dock.DOCK_BUTTON_LIMIT);
-  assert.deepEqual(Dock.DOCK_OPEN_ITEMS.map(item => item.label), ['대화', '메모', '브라우저', '터미널']);
-  assert.deepEqual(Dock.DOCK_TOOL_ITEMS.map(item => item.label), ['선택', '이동']);
-  assert.equal(Dock.DOCK_NEW_CARD.label, '새 카드');
+  assert.deepEqual(Dock.DOCK_OPEN_ITEMS.map(item => item.label), ['대화', '새 메모', '브라우저']);
+  assert.match(css, /:root\.egd-design-virtual #egd-dock \.egd-dock-left > \.egd-dock-btn::after \{\s*content: attr\(aria-label\);/);
+  assert.deepEqual(Dock.DOCK_TOOL_ITEMS.map(item => item.label), ['선택', '책상 이동']);
+  assert.equal(Dock.DOCK_NEW_CARD.label, '다른 카드와 도구');
   assert.deepEqual(Dock.DOCK_CLOSE_ITEMS.map(item => [item.id, item.label, item.icon]), [['trash', '선택한 카드 닫기', 'close']]);
   for (const group of [Dock.DOCK_OPEN_ITEMS, Dock.DOCK_TOOL_ITEMS, Dock.DOCK_CLOSE_ITEMS]) {
     assert.ok(group.length <= 5, 'no Dock group grows past five buttons');
   }
+});
+
+test('the terminal is offered by name in the menu and leaves no empty place on the Dock before that', () => {
+  assert.ok(Dock.DOCK_NEW_CARD_ITEMS.some(item => item.id === 'terminal' && item.label === '터미널'));
+  assert.equal(Dock.dockButtonIds().includes('terminal'), false);
+  assert.match(css, /\[data-egd-pd-workspace="0"\] #egd-dock-menu \.egd-dock-menu-item\[data-id="terminal"\] \{\s*display: none;/);
 });
 
 test('every tool the old Dock had is still reachable, with its old id', () => {
@@ -25,7 +35,7 @@ test('every tool the old Dock had is still reachable, with its old id', () => {
   assert.deepEqual([...reachable].sort(), [...previous].sort());
   assert.equal(new Set(reachable).size, reachable.length, 'no tool is offered twice');
   assert.deepEqual(Dock.DOCK_NEW_CARD_ITEMS.map(item => [item.id, item.label]),
-    [['shelf', '파일'], ['ide', '개발(IDE)'], ['ontology', '기억 지도'], ['settings', '설정']]);
+    [['shelf', '파일'], ['terminal', '터미널'], ['ide', '개발(IDE)'], ['ontology', '기억 지도'], ['settings', '설정']]);
   assert.deepEqual(Dock.DOCK_DRAW_TOOLS.map(item => [item.id, item.label]),
     [['pencil', '펜'], ['square', '사각형'], ['ellipse', '원'], ['line', '선'], ['arrow', '화살표'], ['label', '글자'], ['highlight', '강조']]);
 });
@@ -61,12 +71,12 @@ test('the close button is inactive with nothing selected and says what it will c
 
 test('the marks toggle names the next action and how many are hidden', () => {
   assert.deepEqual(Dock.dockAnnotationToggle({ hidden: false, count: 4 }),
-    { label: '표식·메모 숨기기', detail: '', pressed: false, newCardTitle: '새 카드' });
+    { label: '표식·메모 숨기기', detail: '', pressed: false, newCardTitle: '다른 카드와 도구' });
   assert.deepEqual(Dock.dockAnnotationToggle({ hidden: true, count: 4 }),
-    { label: '표식·메모 보이기', detail: '숨김 4개', pressed: true, newCardTitle: '새 카드 · 표식·메모 숨김 4개' });
+    { label: '표식·메모 보이기', detail: '숨김 4개', pressed: true, newCardTitle: '다른 카드와 도구 · 표식·메모 숨김 4개' });
   assert.deepEqual(Dock.dockAnnotationToggle({ hidden: true, count: 0 }),
-    { label: '표식·메모 보이기', detail: '숨김', pressed: true, newCardTitle: '새 카드 · 표식·메모 숨김' });
-  assert.deepEqual(Dock.dockAnnotationToggle(), { label: '표식·메모 숨기기', detail: '', pressed: false, newCardTitle: '새 카드' });
+    { label: '표식·메모 보이기', detail: '숨김', pressed: true, newCardTitle: '다른 카드와 도구 · 표식·메모 숨김' });
+  assert.deepEqual(Dock.dockAnnotationToggle(), { label: '표식·메모 숨기기', detail: '', pressed: false, newCardTitle: '다른 카드와 도구' });
 });
 
 test('arrow keys walk the menu: cards down, the tool row sideways, then the toggle', () => {

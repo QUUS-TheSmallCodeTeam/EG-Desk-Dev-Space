@@ -78,17 +78,26 @@ test('a new card that takes the caret by itself is left to its own reveal', () =
   assert.deepEqual(d.pans, []);
 });
 
-function revealing(rect) {
+function revealing(rect, restore = null) {
   const parts = chrome(), pans = [], timers = [];
   const card = { isConnected: true, dataset: {}, classList: { contains: () => false }, geometry: rect };
   const document = { documentElement: { getAttribute: k => (k === 'data-egd-edge-context-bar' ? '1' : null) }, getElementById: id => parts[id] || null };
   const window = { innerWidth: 1440, innerHeight: 900, setTimeout: f => timers.push(f) };
   const state = { panTarget: { x: 0, y: 0 }, zoomTarget: 1, agenda: {}, surface: {}, setCanvasPanTarget: p => pans.push(p) };
+  if (restore) state[restore[0]][restore[1]] = true;
   const reveal = new Function('state', 'document', 'window', 'SurfaceState', 'persistentEntityGeometry', 'safeViewportRect', `${sight}\n${cut('  function revealPlacedCanvasCard(', '\n  // The opening Chat card')}\nreturn revealPlacedCanvasCard;`)(
     state, document, window, SurfaceState, c => c.geometry, () => ({ left: 122, top: 106, right: 1318, bottom: 819, width: 1196, height: 713 }));
-  reveal(card, { ...rect, inView: false }); timers.forEach(f => f());
+  reveal(card, { ...rect, inView: false });
+  if (restore) state[restore[0]][restore[1]] = false; // the restore ends before the timer runs
+  timers.forEach(f => f());
   return pans;
 }
+
+test('a card put back while the desk is restored leaves the desk where the person left it, even when the restore ends first', () => {
+  const off = { x: 1300, y: 640, width: 252, height: 150 };
+  assert.equal(revealing(off).length, 1, 'the same card opened by the person is brought into view');
+  assert.deepEqual([['agenda', 'restoreInProgress'], ['surface', 'restoring']].map(flag => revealing(off, flag)), [[], []]);
+});
 
 test('a new card that is already whole on screen does not move the desk; one a tool covers still does', () => {
   assert.deepEqual(revealing({ x: 200, y: 680, width: 252, height: 150 }), [], 'closer than the 24 px margin to the bottom tools');

@@ -711,7 +711,7 @@ test('CFM-08 [P1]: #egd-side-dock-collapsed-tab yields (display: none) when #egd
   assert.ok(baseIdx >= 0 && rules.indexOf(yieldRule) > baseIdx, 'yield rule follows base #egd-side-dock-collapsed-tab rule');
   assert.equal(Object.fromEntries(yieldRule.declarations).display, 'none');
   const sel = yieldRule.selectors.find(s => s.includes('#egd-hud:not(.egd-hud-hidden'));
-  assert.match(sel, /^:root\.egd-design-virtual:has\(#egd-hud:not\([^)]*\.egd-hud-hidden[^)]*\[hidden\][^)]*\)\) #egd-side-dock-collapsed-tab$/);
+  assert.match(sel, /^:root\.egd-design-virtual:has\(> #egd-hud:not\([^)]*\.egd-hud-hidden[^)]*\[hidden\][^)]*\)\) #egd-side-dock-collapsed-tab$/);
 });
 
 test('CFM-09 [P2]: File card toolbar project-connect button shrinks & ellipsizes cleanly inside 420px Side-Dock without overlapping 검사 명령 설정', () => {
@@ -743,6 +743,7 @@ test('Frozen contracts & CSS/JS hygiene invariants preserved', () => {
   const cssHunks = execFileSync('git', ['diff', '--unified=0', '2732dac1', '--', 'apps/firefox-ui-demo/overlay/CSS/eg-desk-surface.uc.css'], {
     cwd: repoRoot,
     encoding: 'utf8',
+    maxBuffer: 64 * 1024 * 1024,
   });
   for (const m of cssHunks.matchAll(/^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/gm)) {
     assert.ok(Number(m[1]) > 17856, `frozen CSS modified at line ${m[1]}`);

@@ -76,24 +76,37 @@ export function createBridgeStarter({ record, listening, start, now = Date.now, 
 
 // The code in the folder must still be the build this window was installed with: other code would open the person's data before it
 // was backed up. The bridge gets its own process group and log, so it outlives the window as it does after the launcher.
-export const BRIDGE_START_COMMAND = `have="$("$1" "$2/helper/egdesk-bridge-build.mjs" 2>/dev/null)" && [ "$have" = "$3" ] && [ -x "$2/scripts/run-codex-bridge.sh" ] || exit 3
+const SAME_BUILD = `have="$("$1" "$2/helper/egdesk-bridge-build.mjs" 2>/dev/null)" && [ "$have" = "$3" ] && [ -x "$2/scripts/run-codex-bridge.sh" ] || exit 3`;
+export const BRIDGE_START_COMMAND = `${SAME_BUILD}
 log="$(mktemp "\${TMPDIR:-/tmp}/egdesk-codex-bridge.log.XXXXXX")" || log=/dev/null
 set -m
 nohup "$2/scripts/run-codex-bridge.sh" </dev/null >>"$log" 2>&1 &
 exit 0`;
+// T3 may have started a bridge on this port before the window was open. That one knows no Firefox profile, so the memory map stays
+// closed on it. A window that can start its own asks for the port once, as the launcher does; refused, it stays where it is.
+export const BRIDGE_CLAIM_COMMAND = `${SAME_BUILD}
+exec "$1" "$2/helper/egdesk-managed-bridge.mjs" yield`;
 const KEPT_ENV = ['HOME', 'USER', 'LOGNAME', 'SHELL', 'TMPDIR', 'SSH_AUTH_SOCK', 'CFFIXED_USER_HOME'];
 
 let sharedStarter = null;
 export function bridgeStarter({ port }) {
   if (sharedStarter) return sharedStarter;
+  const record = async () => {
+    if (Services.startup.shuttingDown || Services.appinfo.OS === 'WINNT') return null;
+    const profile = PathUtils.profileDir, file = PathUtils.join(profile, 'chrome', 'resources', BRIDGE_START_RECORD);
+    const info = await IOUtils.stat(file).catch(() => null);
+    if (info?.type !== 'regular' || info.permissions & 0o022) return null; // nobody else may say what to start
+    return readBridgeStartRecord(await IOUtils.readJSON(file), { profile, port });
+  };
+  const run = async (command, title, found, env) => {
+    const { Subprocess } = ChromeUtils.importESModule('resource://gre/modules/Subprocess.sys.mjs');
+    const kept = Object.fromEntries(KEPT_ENV.filter(name => Services.env.exists(name)).map(name => [name, Services.env.get(name)]));
+    const child = await Subprocess.call({ command: '/bin/bash', arguments: ['-c', command, title, found.node, found.root, found.buildHash],
+      environment: { PATH: '/usr/bin:/bin:/usr/sbin:/sbin', ...kept, ...found.env, ...env }, environmentAppend: false, stderr: 'ignore' });
+    return (await child.wait()).exitCode === 0;
+  };
   sharedStarter = createBridgeStarter({
-    record: async () => {
-      if (Services.startup.shuttingDown || Services.appinfo.OS === 'WINNT') return null;
-      const profile = PathUtils.profileDir, file = PathUtils.join(profile, 'chrome', 'resources', BRIDGE_START_RECORD);
-      const info = await IOUtils.stat(file).catch(() => null);
-      if (info?.type !== 'regular' || info.permissions & 0o022) return null; // nobody else may say what to start
-      return readBridgeStartRecord(await IOUtils.readJSON(file), { profile, port });
-    },
+    record,
     // false: refused, nobody is there. true or null: someone answered, or it is not known.
     listening: () => new Promise(resolve => {
       const transport = Cc['@mozilla.org/network/socket-transport-service;1'].getService(Ci.nsISocketTransportService).createTransport([], '127.0.0.1', port, null, null);
@@ -108,13 +121,13 @@ export function bridgeStarter({ port }) {
         try { stream.available(); finish(true); } catch (error) { finish(error.result === Cr.NS_ERROR_CONNECTION_REFUSED ? false : null); }
       } }, 0, 0, thread);
     }),
-    start: async found => {
-      const { Subprocess } = ChromeUtils.importESModule('resource://gre/modules/Subprocess.sys.mjs');
-      const kept = Object.fromEntries(KEPT_ENV.filter(name => Services.env.exists(name)).map(name => [name, Services.env.get(name)]));
-      const child = await Subprocess.call({ command: '/bin/bash', arguments: ['-c', BRIDGE_START_COMMAND, 'egdesk-bridge-start', found.node, found.root, found.buildHash],
-        environment: { PATH: '/usr/bin:/bin:/usr/sbin:/sbin', ...kept, ...found.env }, environmentAppend: false, stderr: 'ignore' });
-      return (await child.wait()).exitCode === 0;
-    },
+    // As with the launcher, it waits a moment for a bridge that is still giving its data up.
+    start: found => run(BRIDGE_START_COMMAND, 'egdesk-bridge-start', found, { EGDESK_BRIDGE_APP_PRIORITY: 'on' }),
   });
+  void (async () => {
+    if (!await IOUtils.exists(PathUtils.join(Services.env.get('HOME'), '.local', 'share', 'egdesk-dev-wiki', 'bridge', 'worker.json'))) return;
+    const found = await record();
+    if (found) await run(BRIDGE_CLAIM_COMMAND, 'egdesk-bridge-claim', found, { EGDESK_BRIDGE_PORT: String(port) });
+  })().catch(() => {});
   return sharedStarter;
 }

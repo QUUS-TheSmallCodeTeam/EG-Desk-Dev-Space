@@ -166,11 +166,17 @@ async function desk(t, { on = true, engineId = 'antigravity', type = 'dm', live 
   ].join('\n'))(...Object.values(scope));
   state.codexBridge = core.bridge; state.cardDragToChat = core.hand;
 
+  const attachTargetListeners = new Set();
+  const moveAttachTarget = (id, publish = true) => {
+    state.codex.activeThreadId = id;
+    if (publish) for (const listener of attachTargetListeners) listener(state.codex);
+  };
+  core.bridge.subscribe = listener => { attachTargetListeners.add(listener); listener(state.codex); return () => attachTargetListeners.delete(listener); };
   const footer = el('div', { class: 'egd-codex-footer' }), composer = el('textarea', { class: 'egd-codex-input' });
   footer.append(el('div', { data: { testid: 'chat-attachments', threadId: 'room' } }), composer); document.body.append(footer);
   footer.children[0].attributes['data-testid'] = 'chat-attachments';
   const zone = createFileCardZone({ FileCardState, allocCardSeq: () => 1, boardNotice: words => notices.push(words), chatBindingNonce: () => 'card', chatInputSourceForView: core.sourceOf, cloneJson: structuredClone, el, focusCanvasCard() {}, getCodexThreadById: (from, id) => from.threads.find(item => item.id === id) || null,
-    getProjectTarget: () => null, markAgendaDirty() {}, openChatInputPanel: (...given) => flown.push(['panel', ...given]), resolveCanvasCardPlacement: () => ({ x: 0, y: 0, width: 600, height: 400 }), revealPlacedCanvasCard() {}, spawnTerminalCard() {}, state,
+    roomShownName: thread => thread.title, getProjectTarget: () => null, markAgendaDirty() {}, openChatInputPanel: (...given) => flown.push(['panel', ...given]), resolveCanvasCardPlacement: () => ({ x: 0, y: 0, width: 600, height: 400 }), revealPlacedCanvasCard() {}, spawnTerminalCard() {}, state,
     spawnDeskWindowShell: options => { const node = el('article', { class: options.className, id: options.id }), slots = { identity: el('header'), actions: el('nav'), content: el('main') }; node.append(slots.identity, slots.actions, slots.content); document.body.append(node); return { root: node, slots }; } });
   const card = zone.spawnFileCard({ openMode: 'new', record: { root: { ...registered, name: 'work' } } });
   t.after(async () => {
@@ -180,7 +186,7 @@ async function desk(t, { on = true, engineId = 'antigravity', type = 'dm', live 
   });
   assert.equal(await card._fileReady, true);
   const room = () => codex.threads[0];
-  return { ...core, card, codex, state, document, notices, calls, flown, room, store, composer, folder,
+  return { ...core, card, codex, state, document, notices, calls, flown, room, store, composer, folder, moveAttachTarget,
     open: async name => { const { entries } = await helper.listDirectory({ directoryId: registered.directoryId }); assert.equal(await card._fileView.openFile(entries.find(entry => entry.name === name).id, null, { relativePath: name }), true); return card._fileView.snapshot(); },
     press: name => card.querySelector(`.egdesk-file-doc-${name}`).click(), turn: label => card.querySelectorAll('.egdesk-file-doc-tab').find(tab => tab.textContent === label).click(), head: () => card.querySelector('.egd-file-chat-attach'),
     chips: () => room().inputSources.map(input => input.label), sources: () => room().inputSources.map(input => plain(input.sourceRef)), put: (...list) => { room().inputSources = InputContext.addInputSources(room().inputSources, list); },
@@ -199,7 +205,7 @@ test('off: what the bridge says of itself reaches the chat as before, and only i
 test('off: a document in the card is a file that cannot be edited here; nothing of it can be put on a message', async t => {
   const h = await desk(t, { on: false });
   const shown = await h.open('내역.xlsx');
-  assert.deepEqual([shown.document, h.card.querySelector('.egdesk-file-doc-head'), h.card.querySelector('.egdesk-file-viewer').dataset.document, h.head().disabled, h.head().title], [null, null, undefined, true, '현재 작업사본을 대화에 첨부']);
+  assert.deepEqual([shown.document, h.card.querySelector('.egdesk-file-doc-head'), h.card.querySelector('.egdesk-file-viewer').dataset.document, h.head().disabled, h.head().title], [null, null, undefined, true, '현재 작업사본을 ‘방’ 대화에 첨부']);
   assert.deepEqual([h.sourceOf(h.card), h.kindOf(h.card), h.attach(h.card, null)], [null, null, null]);
   h.hand.attachHere(h.card);
   assert.deepEqual([h.composer.value, h.room().inputSources], ['[파일 카드: 내역.xlsx] ', []], 'let go on the conversation it goes in as words, as before');
@@ -250,9 +256,31 @@ test('on: Antigravity takes pictures, and a refusal is told in Korean', () => {
 
 // ---- (c) from the card to the message ----
 
+test('the file header names the receiving room and does not use a different or missing room', async t => {
+  const h = await desk(t);
+  await h.open('메모.txt');
+  const button = h.head();
+  assert.equal(button.textContent, '‘방’\u00A0대화에 첨부');
+  assert.equal(button.getAttribute('aria-label'), '현재 작업사본을 ‘방’ 대화에 첨부');
+  h.codex.threads.push({ id: 'next', title: '다음 작업' });
+  h.moveAttachTarget('next');
+  assert.equal(button.textContent, '‘다음 작업’\u00A0대화에 첨부');
+  button.click();
+  assert.deepEqual(h.flown.at(-1), ['panel', 'next', { viewIds: [h.card.id] }]);
+  h.moveAttachTarget('room', false);
+  button.click();
+  assert.equal(h.flown.length, 1, 'a change not shown yet does not attach to the new room');
+  assert.equal(button.textContent, '‘방’\u00A0대화에 첨부');
+  h.moveAttachTarget(null);
+  assert.equal(button.textContent, '대화 선택 필요');
+  button.click();
+  assert.equal(h.flown.length, 1);
+  assert.match(h.notices.at(-1), /대화를 먼저 선택해 주세요/);
+});
+
 test('on: the button over the document puts it on the conversation: the whole of it, or the sheet looked at; two sheets stand side by side', async t => {
   const h = await desk(t, { engineId: 'codex' }), { document } = await h.open('내역.xlsx');
-  assert.deepEqual([document.sectionCount, h.head().disabled, h.head().title, h.kindOf(h.card)], [2, false, '현재 문서를 대화에 첨부', 'file']);
+  assert.deepEqual([document.sectionCount, h.head().disabled, h.head().title, h.kindOf(h.card)], [2, false, '현재 문서를 ‘방’ 대화에 첨부', 'file']);
   h.press('attach');
   assert.deepEqual([h.chips(), h.composer.value], [['내역.xlsx · 전체'], ''], 'a chip, not words');
   assert.deepEqual(h.sources(), [{ viewId: h.card.id, boardId: null, fileId: document.fileId, documentMode: true, sha256: document.sha256, diskRevision: document.diskRevision }]);
@@ -440,7 +468,7 @@ test('the look of a document is one block of its own after everything that was t
   const from = '/* EGD-DESIGN-V9-STEP4VISFIX-END */\n\n/* EGD-DESIGN-V9-MULTIMODALDOCS-BEGIN */\n', to = '\n/* EGD-DESIGN-V9-MULTIMODALDOCS-END */\n', i = css.indexOf(from), j = css.indexOf(to);
   // A later block of its own may follow, and then the end of the approved look.
   assert.ok(i > 0 && j > i, 'after everything that was there');
-  assert.match(css.slice(j + to.length), /^(?:\n\/\* (EGD-DESIGN-V9-\w+)-BEGIN \*\/\n[\s\S]*?\n\/\* \1-END \*\/\n)*\n\/\* ==== EGD-DESIGN-VIRTUAL-END ==== \*\/\s*$/);
+  assert.match(css.slice(j + to.length), /^(?:\n\/\* (EGD-DESIGN-V9-\w+(?:-\w+)*)-BEGIN \*\/\n[\s\S]*?\n\/\* \1-END \*\/\n)*\n\/\* ==== EGD-DESIGN-VIRTUAL-END ==== \*\/\s*$/);
   const block = css.slice(i + from.length, j), rules = readCssRules(block);
   assert.ok(rules.length > 10);
   // Nothing outside a document is touched: every selector asks for what only a card that shows one has.

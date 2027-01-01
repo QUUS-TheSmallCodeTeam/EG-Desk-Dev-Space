@@ -1,0 +1,82 @@
+{
+  "version": 2,
+  "about": "카드 상태 감사와 승인 대기 중인 모양 규칙",
+  "pages": [
+    {
+      "id": "decision/card-state-unification-proposal",
+      "kind": "decision",
+      "area": "css",
+      "rankTier": 4,
+      "docStatus": "Proposed",
+      "title": "카드 상태별 선과 그림자 통일 제안",
+      "readWhen": "초점·선택·진행의 선 두께와 간격 또는 바뀜 고리의 시간을 함께 정하는 안을 검토할 때",
+      "aliases": [
+        "V7 통일 제안",
+        "egdv-state-selected",
+        "점선 6px 간격",
+        "바뀜 고리 1.2초"
+      ],
+      "summary": "카드마다 다른 초점·선택·진행의 모양을 하나로 맞추자는 승인 대기 안이다.",
+      "body": [
+        "- 제안에서 쉼은 `--egdv-edge`와 `--egdv-shadow-rest`, 포인터는 카드 그림자 한 단계와 버튼·줄의 `--egd-hover`다. 포인터에서 나오는 조작은 키보드에서도 드러나며 자리와 크기를 바꾸지 않는다.",
+        "- 초점은 2px 실선에 2px 간격, 선택은 2px 실선에 간격 0, 가장 앞 카드는 같은 선택선에 `--egdv-shadow-lift`를 더한다. 진행은 2px 점선과 6px 간격, 2.4초 숨쉬기이며 동작 줄이기에서는 정적인 점선을 쓴다. 선택 위에 진행선을 겹치지 않고 Agent 표시를 쓴다.",
+        "- 방금 바뀜은 상태 바깥의 3px 고리와 후광 1.2초 1회다. 이 표는 승인 전 제안이므로 기존 CSS 값이나 기본값으로 가정하지 않는다."
+      ],
+      "sources": [
+        {
+          "path": "apps/firefox-ui-demo/docs/design/EGDESK_STATE_TABLE.md",
+          "headings": [
+            "3. 제안 (승인 대기, 아무것도 적용하지 않았다)",
+            "3.1 모든 종류가 같이 쓸 다섯 단계 모양"
+          ],
+          "sha256": "e0a3bb7499c0940e2c478e61dac5ee7ac316a90189ed6164def34af591cdb777"
+        }
+      ],
+      "links": [
+        "protocol/state-table",
+        "rule/design-p13-state-colors",
+        "decision/primary-neutralization-proposal"
+      ]
+    },
+    {
+      "id": "decision/primary-neutralization-proposal",
+      "kind": "decision",
+      "area": "css",
+      "rankTier": 4,
+      "docStatus": "Proposed",
+      "title": "장식과 포인터에서 강조색을 걷는 제안",
+      "readWhen": "미니맵 격자, 카드 머리나 hover 가장자리에서 primary를 중립색으로 옮길 순서를 검토할 때",
+      "aliases": [
+        "V6 중립 토큰 제안",
+        "강조색 직접 사용 307줄",
+        "포인터 강조색 테두리",
+        "중립 테두리 토큰"
+      ],
+      "summary": "선택과 초점은 유지하고 장식 면과 포인터의 primary부터 줄이자는 승인 대기 안이다.",
+      "body": [
+        "- 기준 `23538942`에서는 `var(--egd-primary)` 직접 사용이 307줄, 출현 327번이었다. Virtual 안 52줄, 밖 255줄이며 `--egd-focus-outline*` 등의 별칭은 별도다. CSS 코드 감사의 수치를 현행 사용량으로 쓰지 않는다.",
+        "- 승인 대기 순서는 장식 면의 4~12% primary를 `--egd-on-surface` 중립 혼합으로, hover 테두리 16곳을 `--egd-line-strong`과 `--egd-hover` 면으로 옮기는 것이다. 선택선과 키보드 초점은 유지한다.",
+        "- 쉰 칩과 보드 현재 표시를 중립화하는 강도, 링크 글자색과 밑줄의 규칙은 사람의 결정이 먼저다. 전송처럼 실제 행동을 하는 단추 면은 제안 범위에서 옮기지 않는다. 일반 디자인 원칙의 강조색 규율과 개별 값을 모두 옮긴 상태를 구별한다."
+      ],
+      "sources": [
+        {
+          "path": "apps/firefox-ui-demo/docs/design/EGDESK_STATE_TABLE.md",
+          "headings": [
+            "2.1 센 방법",
+            "2.2 뜻별 갈래 (직접 쓰임, 줄 수)",
+            "2.3 별칭으로 새는 쓰임 (줄 수, 겉모습 밖 / 안)",
+            "2.4 뜻별로 본 V6의 결론",
+            "3.2 `--egd-primary` 를 중립 톤으로 먼저 옮길 곳 (V6의 다음 걸음)",
+            "4.1 한계"
+          ],
+          "sha256": "176f6576ca45a685113592669141b2a36acdd805d269d87a67b6554056dfff89"
+        }
+      ],
+      "links": [
+        "protocol/state-table",
+        "rule/design-p13-state-colors",
+        "decision/card-state-unification-proposal"
+      ]
+    }
+  ]
+}

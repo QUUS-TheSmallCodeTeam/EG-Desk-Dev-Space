@@ -1,0 +1,1134 @@
+{
+  "version": 11,
+  "about": "Desk에서 실제로 보이는 상호작용과 그 완료 조건",
+  "pages": [
+    {
+      "id": "protocol/atlas-first-browser",
+      "kind": "protocol",
+      "area": "desk",
+      "rankTier": 4,
+      "docStatus": "Locked",
+      "title": "처음 켜는 Browser와 같은 Desk 펼치기",
+      "readWhen": "처음 실행해 주소를 입력하고 Canvas를 펼치거나 Browser 집중 보기로 돌아가는 흐름을 고칠 때.",
+      "aliases": [
+        "첫 실행 주소창",
+        "처음 켜는 Browser",
+        "브라우저에서 Desk 펼치기",
+        "Canvas 첫 시점"
+      ],
+      "summary": "처음 켜면 주소창에 포커스가 있고 바로 인터넷을 쓸 수 있다.",
+      "body": [
+        "- 처음 켜면 주소창에 포커스가 있고 바로 인터넷을 쓸 수 있다.",
+        "- Browser는 같은 Desk의 Canvas에서 화면에 맞춘 첫 카메라 시점이다. 주소나 검색어를 입력해 Return을 누르면 그 Browser에서 탐색한다. Browser 안 안내 페이지는 주소 입력을 도울 수 있다. 설치 뒤 별도 화면을 통과하거나 프로필과 Codex를 연결할 필요는 없다.",
+        "- Canvas의 pinch 또는 [−]로 줄이면 주변 Canvas·Sidebar·Dock이 나타난다. 다시 집중해도 같은 View·URL·세션·논리 viewport·페이지 배율을 쓴다. 시작 실패의 다음 행동은 [다시 시도], [진단 정보], [종료]다."
+      ],
+      "sources": [
+        {
+          "path": "ideas/confirmed/EGDESK_PRODUCT_INTERACTION_TRACE_ATLAS.md",
+          "headings": [
+            "0.3 처음 시작하기와 다시 열기",
+            "L-01. 최초 실행과 Browser·Desk 전환"
+          ],
+          "sha256": "732606ef267ef2d37952d1c9256cdb02f2e1d7fb0eeb301817f7dfe7b59324c3"
+        }
+      ],
+      "links": [
+        "protocol/side-space"
+      ]
+    },
+    {
+      "id": "protocol/atlas-desk-reopen",
+      "kind": "protocol",
+      "area": "desk",
+      "rankTier": 4,
+      "docStatus": "Locked",
+      "title": "앱을 다시 열 때 돌아오는 Desk",
+      "readWhen": "재시작 뒤 예전 카드와 집중 보기를 찾거나 복구 기록으로 화면을 되돌릴 때.",
+      "aliases": [
+        "Desk 다시 열기",
+        "자동 Desk 복원",
+        "이 시점으로 복원",
+        "Desk 복구 기록"
+      ],
+      "summary": "마지막에 열어 둔 화면과 저장한 Board 목록을 별도로 읽는다.",
+      "body": [
+        "- 마지막에 열어 둔 화면과 저장한 Board 목록을 별도로 읽는다.",
+        "- View와 배치, 마지막 Browser 집중 카메라를 복원하고 Sidebar에는 저장 Board 행을 표시한다. 저장 목록에 있다는 이유로 Board를 더 열거나 작업을 다시 시작하지 않는다. File의 보던 위치는 복원할 수 있지만 커서·임시 선택·키보드 포커스는 다시 만들지 않는다. Terminal은 같은 프로세스임을 확인해야 재연결된 것으로 표시한다.",
+        "- [복구 기록] → [이 시점으로 복원] → [복원]은 현재 화면을 기록에 남기고 배치를 되돌린다. 대화 이력을 되감지 않는다. 지도에서 이동하기 전 자리로 돌아가는 기능은 카메라만 되돌린다."
+      ],
+      "sources": [
+        {
+          "path": "ideas/confirmed/EGDESK_PRODUCT_INTERACTION_TRACE_ATLAS.md",
+          "headings": [
+            "중단 뒤 무엇을 다시 시작할지 확인하기",
+            "L-02. 일반 실행과 자동 Desk 복원"
+          ],
+          "sha256": "8165ab78383ec6d7c86795ef1db72746b9ae5ac35253341a6a98e5d6953ff2bf"
+        }
+      ],
+      "links": [
+        "protocol/atlas-desk-journal"
+      ]
+    },
+    {
+      "id": "protocol/atlas-desk-journal",
+      "kind": "protocol",
+      "area": "desk",
+      "rankTier": 4,
+      "docStatus": "Locked",
+      "title": "정상 종료와 강제 종료의 Desk 기록",
+      "readWhen": "카드를 움직이거나 닫은 직후 앱을 종료했을 때 어디까지 돌아와야 하는지 정할 때.",
+      "aliases": [
+        "Desk 연속성 기록",
+        "Desk 자동 저널",
+        "강제 종료 Desk 복원",
+        "마지막 유효 기록"
+      ],
+      "summary": "Desk는 마지막으로 검증된 자동 기록에서 복원한다.",
+      "body": [
+        "- Desk는 마지막으로 검증된 자동 기록에서 복원한다.",
+        "- View가 열리고 닫히는 일이나 소유 변경이 확정되면 기록하고, 연속된 배치·스크롤 변경은 묶어 기록한다. 정상 종료는 유효한 기록을 마칠 때까지 기다린다. 쓰기가 실패했다면 어떤 화면이나 변경이 기록되지 않았는지 표시한다. 자동 기록과 종료 과정에서 저장 Board 리비전을 갱신하지 않는다.",
+        "- 강제 종료, 전원 종료, 크래시에서는 마지막 유효 기록을 검증하고 연다. 개별 화면을 살리지 못해도 나머지는 사용 가능하게 열고, 실패한 대상마다 가능한 복구 행동과 확인 상태를 표시한다."
+      ],
+      "sources": [
+        {
+          "path": "ideas/confirmed/EGDESK_PRODUCT_INTERACTION_TRACE_ATLAS.md",
+          "headings": [
+            "L-03. 런타임 및 종료 경계에서 Desk 연속성 기록"
+          ],
+          "sha256": "515e0e7e9f0b7cbd5aaca5a963bc4354b473eac8b12ae4d33f034485e8a56e18"
+        }
+      ],
+      "links": [
+        "protocol/atlas-desk-reopen"
+      ]
+    },
+    {
+      "id": "protocol/atlas-board-create",
+      "kind": "protocol",
+      "area": "board",
+      "rankTier": 4,
+      "docStatus": "Locked",
+      "title": "선택한 화면으로 새 Board 저장",
+      "readWhen": "새 Board에 선택한 화면을 넣거나 빈 Board로 시작하고, 폼과 영역 그리기의 적용 조건을 고칠 때.",
+      "aliases": [
+        "새 보드 만들 때",
+        "빈 Board로 시작",
+        "EGDESK_BOARD_DRAW",
+        "Board 영역 그리기"
+      ],
+      "summary": "새 Board에 들어갈 화면을 고른 뒤 이름을 쓰고 저장해야 Board가 생긴다.",
+      "body": [
+        "- 새 Board에 들어갈 화면을 고른 뒤 이름을 쓰고 저장해야 Board가 생긴다.",
+        "- Sidebar [+ 새 Board] 또는 다중 선택 뒤 [Board로 저장]에서 제안된 로컬 화면을 확인한다. [항목 추가 / 포함 변경]으로 화면별 체크를 바꾼다. [빈 Board]는 체크를 비우고 [선택한 화면]은 처음 제안으로 돌아가며 두 행동 모두 저장하지 않는다. Chat은 배치만 저장한다. 대화·로그인·Terminal 세션·공용 Board 보호 자료는 복사하지 않는다.",
+        "- 2026-11-30 적용 기준은 이름과 체크를 쓰는 폼이다. Canvas에서 영역을 그리는 경로는 `EGDESK_BOARD_DRAW` 뒤에 있고 기본은 꺼짐이다. 빈 이름이나 권한이 바뀐 대상은 저장 전에 다시 확인한다."
+      ],
+      "sources": [
+        {
+          "path": "ideas/confirmed/EGDESK_PRODUCT_INTERACTION_TRACE_ATLAS.md",
+          "headings": [
+            "AG-01. Board 생성 및 최초 저장"
+          ],
+          "sha256": "94bb37f1c8c483d2413469bd0157e4180329f86325cb21314223a97f59a1c3c1"
+        }
+      ],
+      "links": [
+        "concept/desk-board-card"
+      ]
+    },
+    {
+      "id": "protocol/atlas-board-reopen",
+      "kind": "protocol",
+      "area": "board",
+      "rankTier": 4,
+      "docStatus": "Locked",
+      "title": "저장한 Board를 같은 Canvas에 열기",
+      "readWhen": "저장한 보드를 누를 때 기존 개인 카드나 다른 Board를 어떻게 두는지 고칠 때.",
+      "aliases": [
+        "저장 Board 다시 열기",
+        "Board 영역으로 이동",
+        "중복 Board 열기",
+        "Board projection"
+      ],
+      "summary": "저장한 Board를 누르면 같은 Canvas에 전용 영역을 열고, 열린 Board라면 그 영역을 포커스한다.",
+      "body": [
+        "- 저장한 Board를 누르면 같은 Canvas에 전용 영역을 열고, 열린 Board라면 그 영역을 포커스한다.",
+        "- Sidebar에서 원하는 행을 누르거나 방향키로 고른 뒤 Enter를 누른다. 다른 Board의 영역과 자동 복원된 개인 카드는 제자리에 둔다. 기존으로 이동하는지 새 영역을 여는지 대상 이름으로 보인다. 이 조작은 저장 리비전을 바꾸지 않는다.",
+        "- 리소스와 runtime은 각각의 수명과 현재 권한으로 복원한다. 계정·원본·세션이 없어 복원하지 못한 항목은 해당 영역에서 이유와 가능한 조치를 보인다. 저장된 실행의 참조가 돌아와도 그 실행을 다시 시작하지 않는다."
+      ],
+      "sources": [
+        {
+          "path": "ideas/confirmed/EGDESK_PRODUCT_INTERACTION_TRACE_ATLAS.md",
+          "headings": [
+            "AG-02. 저장된 Board 열기"
+          ],
+          "sha256": "f6cfbf48046f9d6bc620809c8d12f33b890db9074311e7dc4289043633b7d834"
+        }
+      ],
+      "links": [
+        "concept/desk-board-card",
+        "protocol/atlas-desk-reopen"
+      ]
+    },
+    {
+      "id": "protocol/atlas-board-update",
+      "kind": "protocol",
+      "area": "board",
+      "rankTier": 4,
+      "docStatus": "Locked",
+      "title": "Board 업데이트와 다른 이름 저장",
+      "readWhen": "Board 수정본을 저장하거나 다른 사람이 바꾼 리비전과 충돌할 때.",
+      "aliases": [
+        "기존 Board 리비전 저장",
+        "Board 리비전 병합",
+        "기준 최신 내 변경",
+        "다른 이름으로 Board 저장"
+      ],
+      "summary": "Board의 저장 범위와 대상 리비전을 확인한 뒤 기존 Board를 업데이트하거나 새 Board를 만든다.",
+      "body": [
+        "- Board의 저장 범위와 대상 리비전을 확인한 뒤 기존 Board를 업데이트하거나 새 Board를 만든다.",
+        "- Board bar [저장]에서 [업데이트] 또는 [다른 이름으로 저장]을 고르고 대상 화면과 배치 등 포함 범위를 확인한다. 저장 충돌에는 [기준/최신/내 변경]을 보여 주고 [병합 저장], [새 Board로 저장], [취소] 경로를 둔다. 완료는 해당 리비전이 저장되고 다시 열리는 것으로 확인한다.",
+        "- 저장 이후 카드 위치를 바꾸거나 새로 열면 자동 Desk 기록은 이어진다. 그 뒤의 변경이 저장 사실과 구분되어 보이도록 하고, 다음에 다시 [저장]할 때까지 그 Board 리비전에는 넣지 않는다."
+      ],
+      "sources": [
+        {
+          "path": "ideas/confirmed/EGDESK_PRODUCT_INTERACTION_TRACE_ATLAS.md",
+          "headings": [
+            "AG-03. 현재 작업에서 Board 저장 또는 업데이트"
+          ],
+          "sha256": "2902ce9d9c3489fc699273d8ba355102827f3a0b09416e0f97974dfa82dfae6a"
+        }
+      ],
+      "links": [
+        "protocol/atlas-board-create",
+        "protocol/atlas-desk-journal"
+      ]
+    },
+    {
+      "id": "protocol/atlas-board-lifecycle",
+      "kind": "protocol",
+      "area": "board",
+      "rankTier": 4,
+      "docStatus": "Locked",
+      "title": "저장한 Board를 닫고 목록에서 다시 열기",
+      "readWhen": "열린 보드를 닫은 뒤 어디에서 다시 여는지, 보관함 이동과 저장 항목 삭제가 목록을 어떻게 바꾸는지 확인할 때.",
+      "aliases": [
+        "Board 닫기",
+        "Board 보관함",
+        "Board 휴지통",
+        "삭제한 Board 복구",
+        "닫은 보드 다시 열기",
+        "저장한 보드가 목록에 남는 조건",
+        "닫기 뒤 재열기",
+        "닫은 뒤 저장 보드 목록"
+      ],
+      "summary": "Board 닫기는 전용 실행의 종료를 확인해 열린 영역을 닫고, Sidebar의 저장한 Board 행은 다시 열 수 있게 남긴다.",
+      "body": [
+        "- [Board 닫기]는 전용 runtime 종료를 확인한 뒤 열린 영역을 치우고 Saved Board 행을 남긴다.",
+        "- Board 행의 [⋯] 또는 Shift+F10에서 행동을 고르고 이름 변경은 F2로도 연다. 이름 변경은 메타데이터만, [보관함으로 이동]은 목록 분류만 바꾼다. 닫기 전에 전용·공유 runtime 영향을 보인다. 부분 실패는 완료·남음·미확인을 가르고 미완료 대상만 재시도한다.",
+        "- [저장한 Board 삭제]에서는 참조·기반 리소스 및 영구성을 확인한다. 정책에 따라 휴지통 또는 영구 삭제를 쓰고 보존 기간은 연결된 결정에 따른다. [휴지통]에서 복구했다면 [복구한 Board 열기]는 별도 행동이다."
+      ],
+      "sources": [
+        {
+          "path": "ideas/confirmed/EGDESK_PRODUCT_INTERACTION_TRACE_ATLAS.md",
+          "headings": [
+            "AG-04. Board 이름 변경, 보관/닫기, 삭제 및 복구"
+          ],
+          "sha256": "f76cc79ad5a0a616a3f546250b7ba1afa9e070335f6fd123638b3f97d3f2d368"
+        }
+      ],
+      "links": [
+        "protocol/atlas-board-update"
+      ]
+    },
+    {
+      "id": "protocol/atlas-resource-view",
+      "kind": "protocol",
+      "area": "canvas",
+      "rankTier": 4,
+      "docStatus": "Locked",
+      "title": "같은 자료를 기존 화면 또는 새 View로 열기",
+      "readWhen": "찾기, 파일 드롭, 링크 또는 Dock에서 리소스를 열고 기존 화면을 재사용할지 정할 때.",
+      "aliases": [
+        "기존으로 이동",
+        "새 View 열기",
+        "리소스 View 열기",
+        "중복 화면 안내"
+      ],
+      "summary": "자료를 열면 유형에 맞는 View로 이동하고, 중복일 때 사용할 화면을 고를 수 있다.",
+      "body": [
+        "- 자료를 열면 유형에 맞는 View로 이동하고, 중복일 때 사용할 화면을 고를 수 있다.",
+        "- Dock Browser·Chat, [다른 카드와 도구] → [파일], 상단 [자료]·[찾기], 파일 드롭, Chat 자료 링크에서 열 수 있다. 같은 자료 안내에서는 [기존으로 이동]과 [새 View 열기]를 구분한다. 같은 URL만으로 동일 View라고 판정하지 않고 리소스 identity·권한·mode를 확인한다.",
+        "- View는 편집과 조작이 가능한 활성 화면이다. Card는 간결한 표현이고 별도 runtime을 만들지 않는다. 열린 View에서 주소, 파일 편집, Terminal 입력을 누르면 해당 리소스나 runtime 소유자에게 입력을 보낸다."
+      ],
+      "sources": [
+        {
+          "path": "ideas/confirmed/EGDESK_PRODUCT_INTERACTION_TRACE_ATLAS.md",
+          "headings": [
+            "V-01. Desk 뷰로 리소스 열기"
+          ],
+          "sha256": "d7896804a795b9c3d2b063a474b158fdc40a017172159a98daa4e2f2310b1a64"
+        }
+      ],
+      "links": [
+        "concept/desk-board-card",
+        "concept/resource-identity-planes"
+      ]
+    },
+    {
+      "id": "protocol/atlas-nested-view-group",
+      "kind": "protocol",
+      "area": "canvas",
+      "rankTier": 4,
+      "docStatus": "Locked",
+      "title": "화면 그룹의 상위 그룹과 되돌리기",
+      "readWhen": "창 제목줄로 여러 화면을 골라 묶고 그룹의 상하 관계를 편집할 때.",
+      "aliases": [
+        "상위 그룹에 넣기",
+        "상위 그룹에서 빼기",
+        "8단계 그룹",
+        "배치 되돌리기"
+      ],
+      "summary": "화면을 그룹으로 묶기한 뒤 기존 그룹도 다른 그룹의 하위에 놓을 수 있다.",
+      "body": [
+        "- 화면을 [그룹으로 묶기]한 뒤 기존 그룹도 다른 그룹의 하위에 놓을 수 있다.",
+        "- 여러 화면의 머리를 선택하고 배치 메뉴 [그룹으로 묶기]를 고른다. 기존 관계는 [상위 그룹…]에서 자식과 상위를 고르고 [상위 그룹에 넣기] 또는 [상위 그룹에서 빼기]로 편집한다. 자기 자신, 순환, 중복 소속 또는 8단계 초과 관계는 만들 수 없다.",
+        "- [배치 되돌리기]는 로컬에서 바꾼 배치 관계를 되돌린다. 상위 그룹을 고르는 행동과 Board 소속, 공용 공개 권한, 작업 의존은 서로 독립이다. 그룹 자체를 자동 Desk나 Board에 보존할 범위는 그 저장 정책을 따른다."
+      ],
+      "sources": [
+        {
+          "path": "ideas/confirmed/EGDESK_PRODUCT_INTERACTION_TRACE_ATLAS.md",
+          "headings": [
+            "V-02. 뷰 이동, 크기 조절, 그룹화, 포커스, 최대화 및 닫기"
+          ],
+          "sha256": "afa558b22f3c2186bd5783402e42f5bbdeca00706a1fd13e228e2df718ec1a56"
+        }
+      ],
+      "links": [
+        "rule/desk-experience"
+      ]
+    },
+    {
+      "id": "protocol/atlas-library-scope",
+      "kind": "protocol",
+      "area": "desk",
+      "rankTier": 4,
+      "docStatus": "Proposed",
+      "title": "Library에 선별한 재사용 자료 담기",
+      "readWhen": "Library의 목록 범위나 자료를 여는 것과 Board에 참조를 추가하는 조작을 정할 때.",
+      "aliases": [
+        "Library 큐레이션",
+        "재사용 자료 목록",
+        "현재 Board에 참조 추가",
+        "Library 범위 정책"
+      ],
+      "summary": "Library를 제공하는 정책이면 명시적으로 선별한 재사용 항목만 그 범위에 담는다.",
+      "body": [
+        "- Library를 제공하는 정책이면 명시적으로 선별한 재사용 항목만 그 범위에 담는다.",
+        "- 자료·Board·결과·Snapshot을 다루는 안, 자료만 제공하는 안, 별도 큐레이션을 두지 않는 안이 있다. 제공이 결정되면 Sidebar [Library]에서 유형·PC·상태로 좁히고 [지우기]로 검색어만 지운다. 미제공이면 [찾기]나 참고용 Saved Board를 쓰고 숨은 수집 목록을 만들지 않는다.",
+        "- [열기]/[Board 열기]는 해당 대상을 표시한다. [현재 Board에 참조 추가]는 그때 지정한 Board와 현재 접근 권한을 확인한 뒤 목록에 [추가됨]을 보인다. 별도 요청을 받았을 때만 의미 기반 검색을 사용한다."
+      ],
+      "sources": [
+        {
+          "path": "ideas/confirmed/EGDESK_PRODUCT_INTERACTION_TRACE_ATLAS.md",
+          "headings": [
+            "DISC-01. Library 및 재사용 가능 리소스 탐색"
+          ],
+          "sha256": "9d62affb804be4bf66d50049bd89e4d698438e7b91629499f86ab13356c523eb"
+        }
+      ],
+      "links": [
+        "protocol/topbar-ia"
+      ]
+    },
+    {
+      "id": "protocol/atlas-browser-navigation",
+      "kind": "protocol",
+      "area": "browser",
+      "rankTier": 4,
+      "docStatus": "Locked",
+      "title": "브라우저 주소·기록·가져오기와 다시 열기",
+      "readWhen": "Browser 탐색을 다시 시도하거나 다른 브라우저 북마크·기록을 가져와 열 때.",
+      "aliases": [
+        "다른 브라우저에서 가져오기",
+        "북마크 관리",
+        "최근 Browser 복원",
+        "Browser 방문 기록"
+      ],
+      "summary": "주소 입력과 다시 열기는 선택한 Browser의 프로필과 그 화면에서 확인한 상태로 이어진다.",
+      "body": [
+        "- 주소 입력과 다시 열기는 선택한 Browser의 프로필과 그 화면에서 확인한 상태로 이어진다.",
+        "- 주소칸이나 ⌘/Ctrl+L에서 URL을 넣고 Enter를 누르면 로딩과 최종 URL을 구분한다. 뒤로·앞으로·새로고침·로딩 중지에서 요청 직후의 상태를 페이지 성공으로 표시하지 않는다. 다시 열 때 복원 View 또는 [최근 Browser ▾]에서 고르고 로딩·오프라인·사용 불가를 구분한다.",
+        "- 가져오기는 Browser 카드 [더보기] → [다른 브라우저에서 가져오기…]에서 Firefox가 제공하는 프로필·자료 종류를 골라 확정한다. [북마크 관리…]·[방문 기록…]에서 선택 후 Enter는 그 주소를 연다."
+      ],
+      "sources": [
+        {
+          "path": "ideas/confirmed/EGDESK_PRODUCT_INTERACTION_TRACE_ATLAS.md",
+          "headings": [
+            "BROWSER-01. 페이지 탐색, 자료 가져오기, 새로고침, 복구 및 재진입"
+          ],
+          "sha256": "4ec92ef9fc00476b05d086d0e5a617db6327f6861d99c356bb6ef29d7c7a99f1"
+        }
+      ],
+      "links": [
+        "concept/resource-identity-planes"
+      ]
+    },
+    {
+      "id": "protocol/atlas-browser-reauth",
+      "kind": "protocol",
+      "area": "browser",
+      "rankTier": 4,
+      "docStatus": "Locked",
+      "title": "Browser에서 사이트 재로그인과 접근 복구",
+      "readWhen": "웹사이트 로그인이 풀렸거나 제공자 인증 뒤에도 해당 Browser에서 보호된 자료가 열리지 않을 때.",
+      "aliases": [
+        "Browser 계정 권한 복구",
+        "의도한 계정으로 다시 로그인",
+        "인증 화면 다시 열기",
+        "연결 결과 확인"
+      ],
+      "summary": "Browser 계정·권한에서 연결을 복구하고 그 Browser의 실제 사이트 계정과 권한으로 자료가 열리는지 확인한다.",
+      "body": [
+        "- Browser [계정·권한]에서 연결을 복구한 뒤 그 Browser의 실제 계정과 허용 범위를 확인한다.",
+        "- [다시 연결], [의도한 계정으로 다시 로그인], [인증 화면 다시 열기] 중 해당 행동을 고른다. 사이트의 계정 선택과 범위 허용은 공식 제공자 또는 OS 화면에서 직접 완료한다. 비밀번호나 보안키는 그 화면으로만 보낸다.",
+        "- [연결 결과 확인]이나 [계정·권한]에서 기대한 계정으로 보호 자료가 열리는지를 확인하고 [원 업무로 돌아가기]를 누른다. 콜백 유실·취소·계정 불일치는 별도 상태다. 사이트 연결이 돌아와도 AI Engine의 구독 계정이나 Agent가 받은 권한은 별도로 검증한다."
+      ],
+      "sources": [
+        {
+          "path": "ideas/confirmed/EGDESK_PRODUCT_INTERACTION_TRACE_ATLAS.md",
+          "headings": [
+            "BROWSER-02. Browser 인증 또는 권한 복구"
+          ],
+          "sha256": "2124ecb28893e0e464f299e2335dc2e889ecee2984dc8a6a53d0939a4552be0a"
+        }
+      ],
+      "links": [
+        "concept/resource-identity-planes",
+        "protocol/engine-login-verification"
+      ]
+    },
+    {
+      "id": "protocol/atlas-browser-effect-receipt",
+      "kind": "protocol",
+      "area": "browser",
+      "rankTier": 4,
+      "docStatus": "Locked",
+      "title": "외부 제출에서 접수와 최종 처리 확인",
+      "readWhen": "웹에서 제출·발송·구매를 눌렀거나 Agent가 요청한 뒤 성공 여부를 확인할 때.",
+      "aliases": [
+        "접수 다시 조회",
+        "처리 상태 보기",
+        "같은 행동 재시도",
+        "브라우저 제출 시간 초과"
+      ],
+      "summary": "제출 결과가 모호하면 접수 다시 조회 또는 처리 상태 보기로 먼저 확인한다.",
+      "body": [
+        "- 제출 결과가 모호하면 [접수 다시 조회] 또는 [처리 상태 보기]로 먼저 확인한다.",
+        "- 정확한 사이트 계정·대상·범위에서 기존 유효한 위임은 실행할 수 있다. 추가 결정이 필요한 행동은 [조치 필요 N건]에서 계정·대상·내용·효과를 확인한다. 사용자가 직접 제출해야 하는 사이트에서만 [사이트에서 계속]으로 들어가 제출한다.",
+        "- 승인 저장, 실행 요청, 제공자 접수, 처리 결과를 구별한다. 제공자의 확인증과 독립적으로 조회한 외부 상태를 근거로 남긴다. 미접수나 안전하게 같은 요청을 재시도할 수 있다는 사실이 확인될 때만 [같은 행동 재시도]를 사용한다."
+      ],
+      "sources": [
+        {
+          "path": "ideas/confirmed/EGDESK_PRODUCT_INTERACTION_TRACE_ATLAS.md",
+          "headings": [
+            "BROWSER-04. Browser 외부 효과 수행 및 검증"
+          ],
+          "sha256": "015c30fe4013307e2fb2c151c2a5624cd029b44a1dbeff92e79f6ae42c478326"
+        }
+      ],
+      "links": [
+        "protocol/atlas-external-boundary"
+      ]
+    },
+    {
+      "id": "protocol/atlas-file-folder",
+      "kind": "protocol",
+      "area": "files",
+      "rankTier": 4,
+      "docStatus": "Locked",
+      "title": "File 카드에 폴더를 연결해 트리에서 열고 검사하기",
+      "readWhen": "Desk에서 File 카드를 열어 폴더 트리의 텍스트를 보고, 선택한 내용으로 요청하거나 디스크 리비전을 검사할 때.",
+      "aliases": [
+        "파일 카드 폴더 연결",
+        "선택 내용으로 요청",
+        "파일 트리 열기",
+        "디스크 버전으로 검사 실행"
+      ],
+      "summary": "폴더 연결에서 연 폴더는 File 카드의 트리에 나타나며, 지원되는 텍스트 파일을 골라 읽고 작업할 수 있다.",
+      "fileGlobs": [
+        "apps/firefox-ui-demo/overlay/resources/EGDeskFileView.sys.mjs",
+        "apps/firefox-ui-demo/overlay/resources/surface/EGDeskSurfaceFileCard.mjs"
+      ],
+      "pairedTests": [
+        "apps/firefox-ui-demo/scripts/egdesk-file-window-empty.test.mjs"
+      ],
+      "body": [
+        "- 파일 카드의 [폴더 연결]에서 고른 폴더를 열고 트리의 텍스트 파일을 선택한다.",
+        "- Dock [다른 카드와 도구] → [파일] 또는 왼쪽 [파일 카드]에서 시작한다. 폴더를 고르면 파일 목록이 먼저 보인다. [이 폴더에서 찾기]를 누르면 [이름 검색]과 [내용 검색]을 고른다. [다른 폴더 열기]는 바로 폴더 선택기를 열고, Board가 열려 있을 때만 [폴더 고르기]와 [보드 프로젝트 연결] 가운데 고르게 한다. 파일 이름을 누르면 이름과 내용을 편집기에서 본다. [‘대화 이름’에 첨부]는 받을 대화를 누르기 전에 보여 준다. [요청] 또는 [선택 내용으로 요청]은 명시적으로 보낸 범위만 Agent에 맡긴다.",
+        "- 좁은 파일 카드에서는 파일을 열면 목록이 접히고 글이 카드를 다 쓴다. [이 폴더에서 찾기]나 [다른 폴더 열기]에 포인터를 잠시 두거나 키보드 초점을 주면 목록이 글 위에 다시 나오고, 파일을 고르거나 떠나면 다시 접힌다. Git 폴더, 찾기를 편 동안, 다시 연결을 기다리는 동안에는 접지 않는다. 좁은 카드에서 찾은 결과가 있으면 목록 자리에 놓이고, 찾기를 닫으면 목록이 돌아온다.",
+        "- [변경 N]에서 대상 파일과 변경 범위를 확인한다. 검사 결과는 실제로 실행한 대상과 리비전에 붙인다. [디스크 버전으로 검사 실행]은 디스크 내용을 검사하고 편집 중인 작업사본을 먼저 저장하지 않는다. 지원되는 저장은 작업사본과 새 파일 경로를 구분한다."
+      ],
+      "sources": [
+        {
+          "path": "ideas/confirmed/EGDESK_PRODUCT_INTERACTION_TRACE_ATLAS.md",
+          "headings": [
+            "TOOL-02. 파일 또는 폴더 열기 및 작업"
+          ],
+          "sha256": "de88ccedc4ae1735799ede86e907612505369d924a5a703cf5dedced5bbbf1ed"
+        }
+      ],
+      "links": [
+        "protocol/atlas-file-save-copy",
+        "ref/atlas-gap-project-file"
+      ]
+    },
+    {
+      "id": "protocol/atlas-file-save-copy",
+      "kind": "protocol",
+      "area": "files",
+      "rankTier": 4,
+      "docStatus": "Locked",
+      "title": "File 작업사본 저장과 다른 이름으로 새 파일 만들기",
+      "readWhen": "편집한 텍스트가 관리 사본에 저장됐는지, 새 디스크 파일이 생겼는지, 원본과 어떻게 비교하는지 확인할 때.",
+      "aliases": [
+        "작업사본 저장됨 원본 유지",
+        "다른 이름으로 새 파일 저장",
+        "파일 원본 재연결",
+        "파일 원본과 비교 기준본"
+      ],
+      "summary": "작업사본 저장은 EG-Desk 관리 사본을 기록하며, 다른 이름으로 새 파일 저장은 별도 디스크 파일을 만든다.",
+      "body": [
+        "- [작업사본 저장]은 EG-Desk 관리 사본을 남기고 연결된 원본을 유지한다.",
+        "- 2026-12-13 Atlas의 통합판 macOS 확인 범위는 지원되는 텍스트 파일이다. [다른 이름으로 새 파일 저장]은 지원 위치와 아직 없는 이름으로 새 디스크 파일을 만든다. 연결 폴더에 저장했으면 트리의 새 이름 행을 다시 열어 실제 내용과 원본이 각각 유지되는지 확인한다.",
+        "- 결과가 불명확할 때는 경로와 존재 여부를 먼저 확인한다. [원본과 비교]에서 저장 당시 기준본과 현재 디스크 원본을 구별한다. [원본 다시 연결]은 현재 연결을 검사하는 행동이며 원본에 작업사본을 덮어쓰지 않는다."
+      ],
+      "sources": [
+        {
+          "path": "ideas/confirmed/EGDESK_PRODUCT_INTERACTION_TRACE_ATLAS.md",
+          "headings": [
+            "TOOL-03. 작업사본 저장과 다른 이름의 새 파일 만들기"
+          ],
+          "sha256": "3a61dabe900d6982655aa1720a33e89b3af7b2a28f334a49b747ee38b1ebb546"
+        }
+      ],
+      "links": [
+        "protocol/atlas-file-folder",
+        "ref/atlas-gap-project-file"
+      ]
+    },
+    {
+      "id": "protocol/atlas-chat-run-return",
+      "kind": "protocol",
+      "area": "chat",
+      "rankTier": 4,
+      "docStatus": "Locked",
+      "title": "같은 대화로 돌아가 실행 상태 확인",
+      "readWhen": "Agent 대화를 다시 열거나 중지·실패 뒤 기존 요청과 초안을 되찾을 때.",
+      "aliases": [
+        "초안으로 복구",
+        "이 업무 중지",
+        "Chat 재연결",
+        "실패 부분 재시도"
+      ],
+      "summary": "같은 방을 다시 열면 저장된 기록과 상태를 보고, 새 전송 전까지 실행은 시작하지 않는다.",
+      "body": [
+        "- 같은 방을 다시 열면 저장된 기록과 상태를 보고, 새 전송 전까지 실행은 시작하지 않는다.",
+        "- [방 목록]에서 이름과 얼굴로 담당자를 확인한다. 업무는 같은 방의 진행 목록에서 고르며 기록·초안·첨부를 유지한다. [이 업무 중지] 직후에는 요청 상태이며 엔진이 중단을 확인해야 완료다. 실패 부분은 [실패 부분 재시도], 아직 못 받은 요청은 [초안으로 복구] 또는 [상태 다시 확인]으로 나뉜다.",
+        "- Agent가 바뀌면 대화, 기억, 업무를 합치지 않는다. 재연결은 같은 실행의 상태를 다시 확인하는 조작이다. 새 실행을 만들 때만 새 요청으로 확정한다. 대화가 나오는 위치의 최신 기준은 연결한 오른쪽 Agent 대화 쪽을 따른다."
+      ],
+      "sources": [
+        {
+          "path": "ideas/confirmed/EGDESK_PRODUCT_INTERACTION_TRACE_ATLAS.md",
+          "headings": [
+            "CHAT-01. Agent 담당자 방 열기, 계속하기, 복구하기 및 재진입하기"
+          ],
+          "sha256": "4d73b04ed039b54676ce26301e132cf109cfa4a23a1de4ef62e39a767b015258"
+        }
+      ],
+      "links": [
+        "vision/side-agent-chat",
+        "protocol/atlas-runtime-diagnosis"
+      ]
+    },
+    {
+      "id": "protocol/atlas-profile-revision",
+      "kind": "protocol",
+      "area": "agent",
+      "rankTier": 4,
+      "docStatus": "Locked",
+      "title": "Agent Profile 초안과 다음 실행의 적용 버전",
+      "readWhen": "담당자의 성격·지침·모델을 수정하고 새 실행에 어느 버전이 들어가는지 확인할 때.",
+      "aliases": [
+        "Agent Profile revision",
+        "Profile 차이 보기",
+        "Agent 경로 고정",
+        "Profile 활성화"
+      ],
+      "summary": "초안 저장 뒤 차이 보기와 활성화를 거쳐 다음 실행에 사용할 revision을 정한다.",
+      "body": [
+        "- [초안 저장] 뒤 [차이 보기]와 [활성화]를 거쳐 다음 실행에 사용할 revision을 정한다.",
+        "- [담당자 설정]이나 [방 목록] → [Profile 관리]에서 이름·성격·지침·model policy·도구 후보·제한을 편집한다. 인증이 필요한 경우 사용자가 별도 계정 연결을 실행한다. [업무 ⋯] → [실행 설정] → [Agent 경로]에서 선택해 [이번 업무에 적용]하고 자동 선택은 [자동 선택 내역]에서 확인한다.",
+        "- 전송 전에는 초안 설정만 바뀐다. Profile을 편집한 사실만으로 진행 중인 Run이나 실제 계정 권한을 바꾸지 않는다. 적용 실패는 이전 활성 revision과 작성 중이던 요청을 유지한다."
+      ],
+      "sources": [
+        {
+          "path": "ideas/confirmed/EGDESK_PRODUCT_INTERACTION_TRACE_ATLAS.md",
+          "headings": [
+            "AGENT-01. Agent Profile을 검사하고 다음 실행에 사용할 revision 선택"
+          ],
+          "sha256": "57ab437ed1d22d284756f23dc779ce0b5ea1fc3baf885a808fe39a35f7dadb55"
+        }
+      ],
+      "links": [
+        "vision/side-agent-chat",
+        "protocol/run-effective-binding"
+      ]
+    },
+    {
+      "id": "protocol/atlas-runtime-diagnosis",
+      "kind": "protocol",
+      "area": "runtime",
+      "rankTier": 4,
+      "docStatus": "Locked",
+      "title": "끊긴 경계만 진단하고 확인된 기능만 복구",
+      "readWhen": "대화·화면·터미널 중 하나가 끊기거나 복구된 범위를 증거로 확인할 때.",
+      "aliases": [
+        "원인 미확정",
+        "연결 비교",
+        "종료 상태 다시 확인",
+        "runtime 경계 복구"
+      ],
+      "summary": "관찰한 연결 상태와 마지막 확인 시간을 보여 주고 원인이 확인되지 않으면 원인 미확정으로 둔다.",
+      "body": [
+        "- 관찰한 연결 상태와 마지막 확인 시간을 보여 주고 원인이 확인되지 않으면 [원인 미확정]으로 둔다.",
+        "- [화면 복원 … · 조치 N건] 또는 Chat [진행 N건]에서 경계별 상태를 확인한다. bridge/helper/transport/provider conversation/process/view는 각각 조회한다. [다시 검사], [재연결], [새 실행], [당시 자료] 중 실제 해당 경계에 맞는 행동을 고른다.",
+        "- 선택한 경계의 ID·권한과 기존 결과·외부 효과를 확인한 뒤 그 경계만 복구한다. 같은 process 증거가 없으면 새 실행이나 과거 snapshot으로 표시한다. [결과 확인]에서 증거가 나온 항목만 복구됨으로 바꾼다."
+      ],
+      "sources": [
+        {
+          "path": "ideas/confirmed/EGDESK_PRODUCT_INTERACTION_TRACE_ATLAS.md",
+          "headings": [
+            "SYS-01. runtime 경계 장애를 관찰된 범위까지만 진단하고 복구"
+          ],
+          "sha256": "dfa3cf67d2d301a681c6c32c427736add2f6e91907efab7f2a3aed434395b9cf"
+        }
+      ],
+      "links": [
+        "protocol/terminal-session-continuity"
+      ]
+    },
+    {
+      "id": "protocol/atlas-request-submit",
+      "kind": "protocol",
+      "area": "chat",
+      "rankTier": 4,
+      "docStatus": "Locked",
+      "title": "전송이 확정하는 요청과 첨부 범위",
+      "readWhen": "작성기에 붙인 자료와 Agent가 실제로 받은 요청을 나누거나 전송 실패를 처리할 때.",
+      "aliases": [
+        "Chat 작성기 전송 확정",
+        "요청 수락 상태",
+        "첨부한 자료 확인",
+        "전송 전 Agent"
+      ],
+      "summary": "작성기에 글을 쓰고 자료를 골라 두는 동안에는 전송할 초안만 바뀐다.",
+      "body": [
+        "- 작성기에 글을 쓰고 자료를 골라 두는 동안에는 전송할 초안만 바뀐다.",
+        "- 받는 Agent와 선택한 자료·권한 범위를 확인하고 [전송]을 누른다. 키보드에서는 한글 조합 종료 뒤 별도의 전송 입력만 수락한다. 수락 시 결합된 자료의 revision과 작업 범위를 확정하고 그 부분만 Agent에 보낸다. 진행 중인 요청에 추가 지시를 넣는 경우 어떤 업무로 가는지 표시한다.",
+        "- 전송 실패는 복구 가능한 메시지나 초안을 남긴다. 전송만으로 별도 외부 권한을 주지 않으며 권한이 부족한 경우에는 해당 조치만 보인다. 사용자가 고르지 않은 전체 Desk나 비공개 자료는 기본 요청 범위에 넣지 않는다."
+      ],
+      "sources": [
+        {
+          "path": "ideas/confirmed/EGDESK_PRODUCT_INTERACTION_TRACE_ATLAS.md",
+          "headings": [
+            "AI-01. 인공지능 요청 제출하기"
+          ],
+          "sha256": "332fbb3204a80736c1f0ee3ed52d197b2f4ca8e282b72058f4a484d0e1018164"
+        }
+      ],
+      "links": [
+        "protocol/atlas-run-context-edit"
+      ]
+    },
+    {
+      "id": "protocol/atlas-run-context-edit",
+      "kind": "protocol",
+      "area": "chat",
+      "rankTier": 4,
+      "docStatus": "Locked",
+      "title": "실행 중 첨부 범위를 줄일 때 적용 시점",
+      "readWhen": "실행 중 잘못 포함한 자료를 빼거나 범위 편집·취소의 영향을 확인할 때.",
+      "aliases": [
+        "이 요청에서 포함 제외",
+        "context revision",
+        "범위 수정 적용",
+        "다음 호출 입력"
+      ],
+      "summary": "실행 중의 자료 범위 변경은 같은 Run의 다음 모델 호출에 반영된다.",
+      "body": [
+        "- 실행 중의 자료 범위 변경은 같은 Run의 다음 모델 호출에 반영된다.",
+        "- 대상 행의 [이 요청에서 포함/제외], [대상 추가], Board 연결 또는 권한 축소를 고르고 [적용]하면 항목·선택 이유·범위가 갱신된다. [취소]는 원래 초안과 작성기 포커스를 유지한다. 실행 중이면 조정 수신과 실제 반영 상태를 구분해 보여 준다.",
+        "- 새 context revision을 과거 전달 기록에 추가하고 이미 보낸 입력은 해당 이력에 둔다. 권한 또는 진행 행동의 충돌이 생겼을 때는 해당 행동만 다시 검사하고 독립 작업은 계속한다. 초안에서 바뀐 자료는 전송 전까지 모델에 전달하지 않는다."
+      ],
+      "sources": [
+        {
+          "path": "ideas/confirmed/EGDESK_PRODUCT_INTERACTION_TRACE_ATLAS.md",
+          "headings": [
+            "AI-02. 요청의 컨텍스트 검사 또는 수정하기"
+          ],
+          "sha256": "bc59bb917b70419405a50c39c6f11058efb40464f4e6ee74bd72dc34cd625ae3"
+        }
+      ],
+      "links": [
+        "protocol/run-effective-binding"
+      ]
+    },
+    {
+      "id": "protocol/atlas-reader-targeted",
+      "kind": "protocol",
+      "area": "reader",
+      "rankTier": 4,
+      "docStatus": "Locked",
+      "title": "지정된 조건으로 자료를 찾고 큰 적중 결과 다루기",
+      "readWhen": "전체 요약 대신 특정 조건으로 파일을 검색하고 여러 자료를 합쳐 달라고 했을 때.",
+      "aliases": [
+        "Reader targeted read",
+        "raw targeted hit manifest",
+        "조건으로 자료 찾기",
+        "찾은 부분만 비교"
+      ],
+      "summary": "사용자가 지정한 조건과 최종 조합 의도를 유지해 읽을 범위를 좁힌다.",
+      "body": [
+        "- 사용자가 지정한 조건과 최종 조합 의도를 유지해 읽을 범위를 좁힌다.",
+        "- 요청에 적힌 검색 조건과 결합 방식으로 원문을 찾는다. 적중 결과가 요청 담당 Agent에게 전부 들어가면 그대로 전달한다. 결과량을 감당하기 어렵다면 file-read 내부 Reader로 넘겨 범위를 손실 없이 다루고 전달 packet을 남긴다. 비교·판단·표 작성은 요청 담당 Agent가 한다.",
+        "- 답변의 source 행이나 [읽기 상세]에서 원문 적중 목록과 실제 전달 내용을 연결한다. 지정 조건의 검토 범위를 파일 전체 coverage로 표시하지 않는다. 일부 원문에 접근하지 못했으면 그 부분이 필요한 결론만 제한한다."
+      ],
+      "sources": [
+        {
+          "path": "ideas/confirmed/EGDESK_PRODUCT_INTERACTION_TRACE_ATLAS.md",
+          "headings": [
+            "READ-02. 구체적인 조건으로 여러 자료를 찾고 큰 검색 결과를 Reader로 전환하기"
+          ],
+          "sha256": "9639192840dbda2aada6c05598a410300cdad6a0590ee87c58e09ca7bcb38a0a"
+        }
+      ],
+      "links": [
+        "protocol/smart-read-admission"
+      ]
+    },
+    {
+      "id": "protocol/atlas-action-batch",
+      "kind": "protocol",
+      "area": "agent",
+      "rankTier": 4,
+      "docStatus": "Locked",
+      "title": "조치가 필요한 결정과 계속 진행할 작업",
+      "readWhen": "여러 조치를 한 번에 검토하거나 다른 분기를 멈추지 않고 승인 대기를 처리할 때.",
+      "aliases": [
+        "조치 필요 검토 묶음",
+        "선택 N건 허용",
+        "거부 확정",
+        "승인 보류 상태"
+      ],
+      "summary": "조치 필요 N건은 결정이 필요한 행동만 모으고 독립적인 허용 작업은 계속한다.",
+      "body": [
+        "- [조치 필요 N건]은 결정이 필요한 행동만 모으고 독립적인 허용 작업은 계속한다.",
+        "- [선택 항목 검토]에서 계정·대상·입력 payload·기간·비용·효과와 기다리는 작업을 읽는다. [선택 N건 허용], [거부] → [거부 확정], [보류]에서 실제로 확정한 것만 기록한다. 검토를 열거나 닫는 행동, 무응답은 결정을 만들지 않는다.",
+        "- 검토 뒤 범위가 바뀌면 새 범위를 보인다. 허용된 분기만 재개하고 실패 때는 기존 선택과 초안을 남긴다. 거부한 분기는 종료하거나 허용 범위의 대안을 제시하고 외부 실행 결과는 별도 근거를 확인한다."
+      ],
+      "sources": [
+        {
+          "path": "ideas/confirmed/EGDESK_PRODUCT_INTERACTION_TRACE_ATLAS.md",
+          "headings": [
+            "AI-07. 독립 작업을 중단하지 않고 승인이 필요한 결정 일괄 처리하기"
+          ],
+          "sha256": "4fb45eb561c53f8bd99fcb224463f4b8c3bd606d639a771b81f5a5c3a50b34bf"
+        }
+      ],
+      "links": [
+        "protocol/task-dependency-await",
+        "protocol/atlas-external-boundary"
+      ]
+    },
+    {
+      "id": "protocol/atlas-external-boundary",
+      "kind": "protocol",
+      "area": "agent",
+      "rankTier": 4,
+      "docStatus": "Locked",
+      "title": "업무의 조치 필요에서 새 외부 효과의 범위 허용하기",
+      "readWhen": "진행 중 업무가 외부 계정 연결·자료 전송·비용 집행에 닿아, 어느 행동을 멈추고 사용자가 무엇을 확인할지 정할 때.",
+      "aliases": [
+        "A-AUTH-01",
+        "A-AUTH-02",
+        "A-AUTH-03",
+        "외부 효과 위임 범위"
+      ],
+      "summary": "진행 중 업무는 현재 위임에서 벗어난 효과만 조치 필요에 올리고 실제 계정·대상·내용·기간·비용을 확인한다.",
+      "body": [
+        "- 새 외부 효과를 시작하기 전에 실제 대상과 계정, 내용, 기간, 비용을 확인한다.",
+        "- System은 기존 위임으로 할 수 없는 행동을 [조치 필요]에 올리고 해당 의존 작업만 기다리게 한다. 요청할 범위에는 제공자·가역성·보안과 데이터 영향도 보인다. 사용자의 허용·거부·보류, 결정자·만료·철회를 남긴다. 일반 위임 안의 로컬 작업은 독립적으로 진행한다.",
+        "- 일반 외부 권한은 A-AUTH-01~03, 도메인 인프라는 해당 A-INFRA-01~03을 쓴다. 동일한 효과의 결정을 두 번 받지 않는다. 직접 사이트 행동이 필요하면 [사이트에서 계속]을 열고, 완료는 실제 제공자 또는 외부 증거로 확인한다."
+      ],
+      "sources": [
+        {
+          "path": "ideas/confirmed/EGDESK_PRODUCT_INTERACTION_TRACE_ATLAS.md",
+          "headings": [
+            "AUTH-01. 새로운 외부 권한 또는 중대한 외부 효과 승인하기"
+          ],
+          "sha256": "2dcc657f36378d5530497db269448bef99718b6d100f77adbc10b25fd982fb64"
+        }
+      ],
+      "links": [
+        "protocol/atlas-action-batch",
+        "protocol/atlas-browser-effect-receipt",
+        "rule/atlas-doc-approval-record"
+      ]
+    },
+    {
+      "id": "protocol/atlas-ontology-cycle-binding",
+      "kind": "protocol",
+      "area": "ontology",
+      "rankTier": 4,
+      "docStatus": "Locked",
+      "title": "Agent 호출마다 적용한 Ontology와 당시 근거 확인",
+      "readWhen": "새 업무를 시작하거나 실행 중 기준이 바뀌었을 때, 어느 호출에 무슨 온톨로지 버전과 근거가 들어갔는지 확인할 때.",
+      "aliases": [
+        "첫 모델 호출 Ontology",
+        "Ontology Run binding",
+        "온톨로지 적용 기준 버전",
+        "호출별 검증 결과",
+        "Ontology 검사",
+        "당시 근거 열기",
+        "Ontology 후보 편집",
+        "이전 버전으로 적용"
+      ],
+      "summary": "첫 호출 전에 현재 위임 범위의 Ontology를 결합하고, 새 기준은 허용된 다음 호출에서 반영해 과거 근거와 함께 남긴다.",
+      "body": [
+        "- 담당자 방 [새 업무]에서는 조직·Desk·Agent 정책이 첫 호출에 필요한 버전·내용·권한을 찾는다. 사용자가 revision 번호를 고를 필요는 없다. 필수 근거 확인 실패는 의존 행동만 막는다.",
+        "- 추가 지시는 같은 작성기에서 보내고 [이 업무 중지]는 해당 업무에 적용한다. 허용된 새 기준·도구 관찰·조정은 다음 호출에 묶는다. 호출마다 참조·입력 revision, 검증된 전환과 채택·거부된 증거를 보존한다.",
+        "- 업무 [⋯] → [적용 기준] → [Ontology 검사]에서 실행과 호출을 고른다. 업무 없이 볼 때는 [설정] → [지식 관리]를 쓴다. [출처·버전], [당시 근거 열기], [현재 원본 확인]은 각각의 증거를 보여 준다. 계층·시간·관계로 좁히고 미확인·낡은 연결을 표시한다.",
+        "- 검사는 적용된 모델·업무 상태를 바꾸지 않는다. 검사에서 [변경 제안]이나 [후보 편집]으로 들어가는 동작 이후의 저장·검증·승격은 연결된 후보 쪽을 따른다."
+      ],
+      "sources": [
+        {
+          "path": "ideas/confirmed/EGDESK_PRODUCT_INTERACTION_TRACE_ATLAS.md",
+          "headings": [
+            "ONT-02. 관리되는 Ontology 아래에서 Agent 사이클 실행",
+            "ONT-01. Ontology가 관리하는 Agent 사이클 검사"
+          ],
+          "sha256": "9053bed3963fd35cdd9f81d7dafdb37c6c5ce93dbbe77d212bf648d233f6de31"
+        }
+      ],
+      "links": [
+        "concept/ontology",
+        "protocol/run-effective-binding",
+        "protocol/ontology-candidate-promotion"
+      ]
+    },
+    {
+      "id": "protocol/atlas-team-review-card",
+      "kind": "protocol",
+      "area": "collaboration",
+      "rankTier": 4,
+      "docStatus": "Locked",
+      "title": "공용 검수 카드의 보기·상태 변경·권한 회수",
+      "readWhen": "운영자가 준비한 검수 팀 앱에서 상태를 바꾸거나 읽기와 변경 권한을 따로 회수할 때.",
+      "aliases": [
+        "팀 앱 검수 체크리스트",
+        "검수 대기에서 보류",
+        "상태 변경 허용",
+        "변경 권한 회수"
+      ],
+      "summary": "검수 카드는 읽기 공개, 상태 변경 허용, 공개 회수를 각각 적용한다.",
+      "body": [
+        "- 검수 카드는 읽기 공개, 상태 변경 허용, 공개 회수를 각각 적용한다.",
+        "- 제공자는 [Board 작업] → [카드·사람 관리] → [팀 앱 항목 놓기]에서 [검수 체크리스트]와 업무 항목 번호를 고른다. [공개·회신 관리]에서 수신자를 공개하고 [상태 변경 허용…]을 별도로 적용한다. 수신자는 [보류로 변경…] → [이 변경 공유]에서 검수 대기 → 보류를 확정한다.",
+        "- 변경 권한만 회수하면 보류 상태는 읽을 수 있고 공개까지 회수하면 카드가 노출되지 않는다. 2026-12-13 기준 Atlas는 공식 팀 앱의 이 경로를 두 Firefox 프로필에서 확인했다. ERP 원본 저장과 배송 실행은 별도 업무다."
+      ],
+      "sources": [
+        {
+          "path": "ideas/confirmed/EGDESK_PRODUCT_INTERACTION_TRACE_ATLAS.md",
+          "headings": [
+            "COL-05. 공용 Board 검수 카드의 읽기·변경·회수"
+          ],
+          "sha256": "7898d051ff1a7e9f57d9a314994a09097d253da844bb6a638294bdcb4fb5951f"
+        }
+      ],
+      "links": [
+        "protocol/joint-board-card-disclosure"
+      ]
+    },
+    {
+      "id": "protocol/atlas-joint-board-reconnect",
+      "kind": "protocol",
+      "area": "collaboration",
+      "rankTier": 4,
+      "docStatus": "Locked",
+      "title": "협업 재시작 뒤 계속 공개된 카드 확인",
+      "readWhen": "협업 서비스나 Firefox를 재시작한 뒤 공용 Board에 갱신된 접근 범위를 다시 불러올 때.",
+      "aliases": [
+        "공용 Board 콜드 재시작",
+        "협업 서비스 재시작",
+        "회수 카드 재접속",
+        "협업 서비스 재인증"
+      ],
+      "summary": "각자의 기존 프로필에서 재인증한 뒤 공용 Board를 열면 현재 허용된 카드만 돌아온다.",
+      "body": [
+        "- 각자의 기존 프로필에서 재인증한 뒤 공용 Board를 열면 현재 허용된 카드만 돌아온다.",
+        "- 같은 서버 데이터로 협업 서비스를 시작한다. 각 참가자는 기존 Firefox 프로필에서 [Desk] → Board 목록 → [사람과 공유]로 들어가 [협업 서비스 주소]와 해당 계정을 확인한 뒤 [이 주소에 연결]을 누른다. 수신자는 왼쪽 목록에서 같은 공용 Board를 다시 연다.",
+        "- 계속 공개된 카드와 이미 회수한 카드의 표시를 각각 확인한다. 2026-12-13 Atlas의 검증 범위는 동일 서버 데이터와 두 프로필에서 한 콜드 재시작이다. 회수는 상대 기기에 이미 남긴 복사본 삭제를 증명하지 않는다."
+      ],
+      "sources": [
+        {
+          "path": "ideas/confirmed/EGDESK_PRODUCT_INTERACTION_TRACE_ATLAS.md",
+          "headings": [
+            "COL-06. 협업 서비스와 Firefox 재시작 뒤 권한 확인"
+          ],
+          "sha256": "e2f0561ee89df90a59f217bc0706fa39659c6f958c7d3040e0e1893d5736c3af"
+        }
+      ],
+      "links": [
+        "protocol/joint-board-card-disclosure"
+      ]
+    },
+    {
+      "id": "protocol/atlas-review-handoff-file",
+      "kind": "protocol",
+      "area": "collaboration",
+      "rankTier": 4,
+      "docStatus": "Locked",
+      "title": "검토 요청 파일과 원래 Board에 회신 추가",
+      "readWhen": "협업 서비스 밖에서 범위를 골라 검토 요청·회신 파일을 주고받을 때.",
+      "aliases": [
+        "검토 요청 파일 만들기",
+        "검토 파일 열기",
+        "원래 Board에 회신 추가",
+        "검토 회신 파일"
+      ],
+      "summary": "검토 파일을 열어 확인하고, 맞는 회신인 경우에만 원래 Board에 직접 추가한다.",
+      "body": [
+        "- 검토 파일을 열어 확인하고, 맞는 회신인 경우에만 원래 Board에 직접 추가한다.",
+        "- 보내는 쪽은 Board [⋯] → [검토 요청 파일 만들기…]에서 질문·원하는 답·공개 발췌를 고른다. 받는 쪽은 Desk의 [검토 파일 열기…]로 읽고 회신 파일을 만든다. 보낸 쪽은 같은 요청의 회신인지 확인한 뒤 [원래 Board에 회신 추가]를 선택한다.",
+        "- 파일 생성과 사람에게 전달, 회신 미리보기와 원래 Board 반영을 따로 확인한다. 받는 사람 표기는 신원 확인이 아니다. 잠긴 파일이어도 회신을 로컬 Board에 추가한 결과는 해당 기록에 평문으로 남음을 적용 전에 구분한다."
+      ],
+      "sources": [
+        {
+          "path": "ideas/confirmed/EGDESK_PRODUCT_INTERACTION_TRACE_ATLAS.md",
+          "headings": [
+            "다른 사람과 설정이나 답을 나누기"
+          ],
+          "sha256": "c0cbcfc6a1387296e5498743c6a55d7fe0dc9a335515c296370e2ee47add9966"
+        }
+      ],
+      "links": [
+        "protocol/joint-board-card-disclosure",
+        "protocol/portable-bundle-import"
+      ]
+    },
+    {
+      "id": "rule/atlas-keyboard-equivalence",
+      "kind": "rule",
+      "area": "accessibility",
+      "rankTier": 4,
+      "docStatus": "Locked",
+      "title": "포인터 없이 같은 대상에 도달하고 포커스 돌려주기",
+      "readWhen": "키보드·한글 입력·동작 줄이기 상태에서 카드, 답변, 목록을 쓰게 할 때.",
+      "aliases": [
+        "F6 도구모음 이동",
+        "IME 조합 확정",
+        "목록으로 보기 동등 경로",
+        "키보드 포커스 복귀"
+      ],
+      "summary": "핵심 흐름은 키보드와 동작 줄이기에서도 같은 대상과 행동에 닿아야 한다.",
+      "body": [
+        "- 핵심 흐름은 키보드와 동작 줄이기에서도 같은 대상과 행동에 닿아야 한다.",
+        "- F6 또는 리소스의 [도구모음으로 이동]으로 셸에 나온 뒤 Tab·Shift+Tab·방향키로 탐색하고 Enter·Space로 버튼을 활성화한다. 한글 IME 조합을 끝내는 키는 상위 실행이나 전송을 함께 일으키지 않는다. 닫기·취소 뒤에는 효과를 시작한 제어로 포커스를 돌린다.",
+        "- 그래프나 공간 배치를 대체하는 [목록으로 보기], 브리핑 단계 목록, Ontology 관계표로 같은 상태와 조작을 찾는다. 색과 모션만으로 상태를 구분하지 않는다. 실제 OS·보조기술·언어별 지원은 검증한 범위와 별도로 적는다."
+      ],
+      "sources": [
+        {
+          "path": "ideas/confirmed/EGDESK_PRODUCT_INTERACTION_TRACE_ATLAS.md",
+          "headings": [
+            "UX-01. 포인터 없이도, 움직임에만 의존하는 단서 없이도 EG-Desk 핵심 흐름 사용"
+          ],
+          "sha256": "9ff6567dc77733bf36ba3764b31dd9eee114c8b9f73d87edceacc2004f611b70"
+        }
+      ],
+      "links": [
+        "rule/anti-slop-briefing",
+        "protocol/desk-minimap-navigation"
+      ]
+    },
+    {
+      "id": "protocol/atlas-drag-to-chat-draft",
+      "kind": "protocol",
+      "area": "chat",
+      "rankTier": 4,
+      "docStatus": "Locked",
+      "title": "카드를 Chat에 끌어 질문 초안 만들기",
+      "readWhen": "파일이나 Browser 카드를 Canvas Chat 또는 Side Space Chat에 놓을 때.",
+      "aliases": [
+        "Universal Drag-to-Chat",
+        "놓으면 이 내용으로 질문",
+        "카드 드롭 초안",
+        "파일 카드 질문 초안"
+      ],
+      "summary": "카드를 Chat에 놓으면 카드가 원위치로 돌아가고 질문 초안이 들어간다.",
+      "body": [
+        "- 카드를 Chat에 놓으면 카드가 원위치로 돌아가고 질문 초안이 들어간다.",
+        "- 올바른 드롭 영역은 점선과 [놓으면 이 내용으로 질문] 안내를 보인다. 파일 카드의 경우 현재 열린 이름을 넣어 무엇에 관해 묻는지 구분한다. 비밀번호·토큰·개인정보·로컬 경로를 가려 초안에 넣는다. 자료를 읽을 실제 권한은 전송 시 다시 확인한다.",
+        "- 작성기는 사용자가 초안을 편집하거나 지우도록 남고, 직접 전송해야 Agent가 시작한다. Chat 드롭은 카드의 새 배치나 Side Space 고정이 아니다. 작성 중인 초안과 기존 카드의 위치를 보존한다."
+      ],
+      "sources": [
+        {
+          "path": "ideas/confirmed/EGDESK_PRODUCT_INTERACTION_TRACE_ATLAS.md",
+          "headings": [
+            "1.12 물리 조작, 집중/2분할 보기, 사이드 공간과 파일 작업 (`SPATIAL-01`)"
+          ],
+          "sha256": "79dd2ae2016bcf6dd46f21f76fa7f84eee7f562c0041f3575e5a72586f001704"
+        }
+      ],
+      "links": [
+        "protocol/side-space",
+        "protocol/atlas-request-submit"
+      ]
+    },
+    {
+      "id": "protocol/atlas-memory-map-merge",
+      "kind": "protocol",
+      "area": "ontology",
+      "rankTier": 4,
+      "docStatus": "Locked",
+      "title": "기억 지도에서 중복 주제를 합치고 되돌리기",
+      "readWhen": "시각 그래프의 중복 주제를 정리하거나 기억 지도에서 해당 프레임으로 이동할 때.",
+      "aliases": [
+        "기억 지도 합치기",
+        "주제 병합 되돌리기",
+        "캔버스에 묶기 기억 지도",
+        "그래프 주제 상세 카드"
+      ],
+      "summary": "기억 지도 상세에서 중복 주제를 합치기하면 병합 이력과 되돌릴 스냅샷을 보관한다.",
+      "body": [
+        "- 기억 지도 상세에서 중복 주제를 [합치기]하면 병합 이력과 되돌릴 스냅샷을 보관한다.",
+        "- 기억 지도는 [그래프 | 목록 | 기기·사용량 | 기억] 전환을 제공하고 그래프가 기본이다. 노드를 눌러 근거와 관련 대상을 확인한 뒤 [합치기]한다. [되돌리기] 토스트는 그 병합 전 상태로 돌아가는 경로다.",
+        "- [캔버스에 묶기]는 주제의 개념 프레임을 만들고 관련 실물 카드를 끌어 넣게 한다. 그래프에서 주제 노드를 더블클릭하면 연결 프레임으로 이동해 확대할 수 있다. 프레임 편입과 확대 문턱·원래 자리 보존은 Semantic Zoom 규칙을 쓴다."
+      ],
+      "sources": [
+        {
+          "path": "ideas/confirmed/EGDESK_PRODUCT_INTERACTION_TRACE_ATLAS.md",
+          "headings": [
+            "1.13 기억 지도(시각 그래프), 개념 프레임과 줌 인/아웃 흐름 (`ONTO-03`)"
+          ],
+          "sha256": "4a0e01ed95d8a59a97ea8eb2b56745fcd1db90c2bbcbc5d3665d23598e980ef7"
+        }
+      ],
+      "links": [
+        "concept/ontology",
+        "protocol/semantic-zoom"
+      ]
+    },
+    {
+      "id": "protocol/atlas-dm-recent-speech",
+      "kind": "protocol",
+      "area": "memory",
+      "rankTier": 4,
+      "docStatus": "Locked",
+      "title": "DM 최근 발언 12개의 인용을 앞으로 허용하기",
+      "readWhen": "일반 Agent DM에서 다음 발언부터 인용을 허용하고, 과거 발언이 외부 판정이나 다른 방으로 넘어가는지 확인할 때.",
+      "aliases": [
+        "이 DM의 다음 발언부터 허용",
+        "최근 12개 발언",
+        "대화 발언 허용 철회",
+        "DM 최근 인용"
+      ],
+      "summary": "이 DM의 다음 발언부터 허용을 켠 뒤의 최근 발언을 최대 12개까지 답변에 인용할 수 있다.",
+      "body": [
+        "- [이 DM의 다음 발언부터 허용]을 고른 뒤의 최근 발언을 최대 12개까지 사용할 수 있다.",
+        "- 같은 DM에서 문맥 선별 [사용]과 별도 동의가 유효할 때만 선택된 발언을 그 Agent 답변 입력에 더한다. 기본 선별은 현재 메시지의 출처·형태·시점을 분류하며 최근 발언 동의만으로 과거 발언 원문을 외부 판정 서비스에 전송하지 않는다.",
+        "- [대화 발언 허용 철회] 뒤 다시 허용해도 철회한 발언은 돌아오지 않는다. [끔]으로 바꾸는 것과 동의 철회는 별도다. 작업 메모·다른 방·Board 이력은 이 범위에 들지 않으며 이미 전달한 입력을 회수하는 기능도 아니다."
+      ],
+      "sources": [
+        {
+          "path": "ideas/confirmed/EGDESK_PRODUCT_INTERACTION_TRACE_ATLAS.md",
+          "headings": [
+            "일반 Agent DM에서 기억 근거를 허용하고 철회하기"
+          ],
+          "sha256": "685479114696da0907235bf117e45b4f23d5a07b03dda4b5390ac416f5cf2bf2"
+        }
+      ],
+      "links": [
+        "protocol/dm-evidence-line-binding",
+        "protocol/decision-session-topic-history"
+      ]
+    },
+    {
+      "id": "protocol/atlas-memory-owner-forget",
+      "kind": "protocol",
+      "area": "memory",
+      "rankTier": 4,
+      "docStatus": "Locked",
+      "title": "개인 기억과 조직 기억의 완전 망각",
+      "readWhen": "기억을 삭제할 때 개인 소유와 조직 소유에서 지우거나 남기는 범위를 정할 때.",
+      "aliases": [
+        "완전 망각",
+        "personal org 기억 소유",
+        "조직 기억 최소 감사 흔적",
+        "0바이트 망각"
+      ],
+      "summary": "완전 망각은 삭제할 대상과 개인·조직 소유에 따라 남는 정보를 먼저 보여 준다.",
+      "body": [
+        "- [완전 망각]은 삭제할 대상과 개인·조직 소유에 따라 남는 정보를 먼저 보여 준다.",
+        "- 개인 소유 Agent의 기억은 내용과 메타 흔적까지 남기지 않는 것이 원칙이다. 조직 소유는 원문을 파기하고 언제 요청으로 삭제됐는지 최소 감사 흔적만 남긴다. 조직에서 개인으로 임의 하향하지 않고 삭제된 원문은 이후 답변·인용의 후보로 삼지 않는다.",
+        "- 정정은 기존 기록을 덮어쓰는 망각 대신 새 개정 체인을 만든다. 정정본이 있는 경우 이후 턴에서 최신 정정을 쓴다. 이 규칙은 제품 기준이다. 원문·파생 자료·감사 흔적 전부에 구현되어 검증됐는지는 별도로 본다."
+      ],
+      "sources": [
+        {
+          "path": "ideas/confirmed/EGDESK_PRODUCT_INTERACTION_TRACE_ATLAS.md",
+          "headings": [
+            "1.15 에이전트 기억, 동적 권한, 보드 이동과 소유별 망각 (`MEM-01`)"
+          ],
+          "sha256": "4281c3109dc2b98d1d06b463a4058b444a5cd9d3cff60097bab234a978b1341c"
+        }
+      ],
+      "links": [
+        "protocol/agent-llm-wiki",
+        "protocol/agent-wiki-read-time-access"
+      ]
+    },
+    {
+      "id": "rule/atlas-keycast-sensitive-focus",
+      "kind": "rule",
+      "area": "accessibility",
+      "rankTier": 4,
+      "docStatus": "Locked",
+      "title": "키 입력 표시에서 민감한 입력 가리기",
+      "readWhen": "조작 영상의 키 입력 표시를 켜거나 비밀번호·인증 코드 입력에서 가려지는 범위를 고칠 때.",
+      "aliases": [
+        "Keycast HUD",
+        "키 입력 표시 0-echo",
+        "민감 필드 키캡",
+        "Shadow DOM 보안 입력"
+      ],
+      "summary": "키 입력 표시는 기본 꺼짐이며, 켜도 보안 입력에 초점이 들어간 동안 키캡을 내보내지 않는다.",
+      "body": [
+        "- 키 입력 표시는 기본 꺼짐이며, 켜도 보안 입력에 초점이 들어간 동안 키캡을 내보내지 않는다.",
+        "- 설정의 [키 입력 표시]를 켜면 화면 가장자리에 조작 키가 잠깐 보인다. 비밀번호·인증 코드·보안 입력과 Shadow DOM 내부의 민감 필드를 확인해 표시를 즉시 차단한다. 가림은 뒤에서 작성한 키 로그를 숨기는 방식이 아니라 민감 입력이 표시·기록 경로에 들어가지 않게 하는 경계다.",
+        "- 사용자는 언제든 같은 설정에서 끌 수 있다. 저장 실패 때는 지금 창의 표시 상태와 다음 시작에 저장된 설정이 적용되는지 따로 보인다. 실제 비밀값을 검증 자료에 넣지 않는다."
+      ],
+      "sources": [
+        {
+          "path": "ideas/confirmed/EGDESK_PRODUCT_INTERACTION_TRACE_ATLAS.md",
+          "headings": [
+            "1.16 에이전트 따라보기, 연속 자원 활용과 키 입력 표시 (`RES-01`)"
+          ],
+          "sha256": "8312062a6b8dba3e1fd6794527ebe4c3cc1b149e968b61e1b5fa495debdc6d8a"
+        }
+      ],
+      "links": [
+        "protocol/live-qa"
+      ]
+    }
+  ]
+}

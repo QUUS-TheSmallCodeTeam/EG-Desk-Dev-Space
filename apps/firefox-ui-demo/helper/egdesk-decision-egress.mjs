@@ -210,6 +210,7 @@ export const EGRESS_SITES = Object.freeze({
   'egdesk-browser-authority.mjs': ['page_text'], // scoped Browser client; only the source quote and proposed task
   'egdesk-browser-task.mjs': ['page_text'],
   'egdesk-browser-choice-reply.mjs': ['page_text'], // browser.choice_reply: resolves which listed choice candidate the person picked, through the Browser scope's page_text gate
+  'egdesk-browser-procedure-match.mjs': ['page_text'], // EGDESK_BROWSER_PROCEDURE_AUTO (default off): the person's words, the task, the Card's host and, of at most 8 saved procedures, the name, the kinds of steps and the names of the values; never a value, an address or page text. Through the Browser scope's page_text gate, like the loop's own steps
   'egdesk-browser-field-text.mjs': ['page_text'], // L8 a1: the field-text choice (the spans of the person's message and the goal, the field's label and the host), through the Browser scope's page_text gate, like the loop's own steps
   'egdesk-entry-placeless-measure.mjs': ['page_text'], // L8 c43: measurement only: the entry request (the message, the open card's title, host and first lines) exactly as the product sends it
   'egdesk-browser-open-item-combined.mjs': ['run_text', 'terminal_command', 'browser_task_record', 'page_text'], // L8 c42: measurement only: the resolver's request for a browser task and another open item, as the runtime sends it
@@ -315,6 +316,6 @@ export const EGRESS_SITES = Object.freeze({
   // Round 2026-12-17: Two-Layer Visual & Decision-Model Self-Inspection Engine (Layer B blind element-by-element critique).
   // Runs only after Layer A deterministic DOM/SVG geometry passes; strips author self-excuses, PII, secrets, and local host paths before dispatch.
   // Flag EGDESK_DECISION_RELAY (default off): POST /v1/decision/select, asked by a local program outside EG-Desk (the dev-wiki plugin) with its own conversation's words and its own wiki's pages.
-  'egdesk-decision-relay.mjs': ['run_text: the caller\'s own message or the work it hands on', 'memory_page: titles and the first 500 characters of the pages of the shared dev wiki (agent:egdesk-dev-wiki) only', 'previous_reply: the end of the assistant message before it; every text is masked, and a message with a key or token in it is refused before any request'],
+  'egdesk-decision-relay.mjs': ['run_text: the caller\'s own message or the work it hands on; for a question the caller\'s model is about to show, that question with what the user already said there and picked on the question cards of the same project (at most 500 characters each)', 'memory_page: titles and the first 500 characters of the pages of the shared dev wiki (agent:egdesk-dev-wiki) only', 'previous_reply: the end of the assistant message before it; every text is masked, and a message with a key or token in it is refused before any request'],
   'egdesk-visual-decision-audit.mjs': ['canvas_text: sanitized visual element inventory (E1..En), board topography summary, and caller-supplied goal/evidenceItems only; secrets, PII, local host paths, and author self-excuses stripped before dispatch'],
 })

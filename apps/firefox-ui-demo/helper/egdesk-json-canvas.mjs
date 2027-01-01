@@ -197,7 +197,7 @@ export function boardToJsonCanvas(body, { title, includeAttachments = false, inc
         const text = typeof state.text === 'string' ? state.text.slice(0, JSON_CANVAS_LIMITS.text) : ''
         Object.assign(node, { type: 'text', text: text ? `## ${heading}\n\n${text}` : `## ${heading}` })
       } else {
-        const name = oneLine(state.title, 120) || (plain(state.root) ? oneLine(state.root.name, 120) : '')
+        const name = oneLine(state.title, 120) || (includeAttachments && oneLine(state.name, 120)) || (plain(state.root) ? oneLine(state.root.name, 120) : '')
         Object.assign(node, { type: 'text', text: name ? `${label} · ${name}` : label })
       }
       if (includeEgdesk) {

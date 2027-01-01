@@ -1143,7 +1143,7 @@ export const LOCAL_QUOTA_SETTINGS_LIMITS = Object.freeze({
 
 export const LOCAL_QUOTA_SETTINGS_COPY = Object.freeze({
   sectionTitle: '할당량 초기화 일정',
-  description: '초기화 전 남은 구독 사용량을 적어두면 자원 현황과 기억 시간축에 함께 반영됩니다.',
+  description: '초기화 전 남은 구독 사용량을 적어두면 자원 현황과 기억 지도의 기기·사용량에 함께 반영됩니다.',
   nameLabel: '서비스 이름',
   namePlaceholder: '예: Claude 주간',
   remainingPctLabel: '남은 비율(%)',

@@ -43,6 +43,8 @@ class ClassList {
 }
 
 class Element {
+  // The CSS width of a freshly laid out node.
+  static width = 680;
   constructor(tag, props = {}, children = []) {
     this.tagName = String(tag).toUpperCase();
     this.children = [];
@@ -50,12 +52,13 @@ class Element {
     this.attrs = {};
     this.dataset = {};
     this.style = {};
+    Object.defineProperty(this.style, 'setProperty', { value(name, value) { this[name] = value; } });
     this.className = '';
     this.classList = new ClassList(this);
     this.listeners = new Map();
     this.scrollTop = 0;
     this.scrollLeft = 0;
-    this.clientWidth = 680;
+    this.clientWidth = Element.width;
     this.hidden = false;
     this.isConnected = true;
     for (const [k, v] of Object.entries(props || {})) {
@@ -604,6 +607,21 @@ function publicReaderWithDevice() {
 const sourceButton = (body, key) => byTest(body, 'ontology-source-' + key)[0];
 const wikiHost = body => body.querySelectorAll('.egd-ontology-wiki-reader-host')[0];
 const wikiUrl = 'http://127.0.0.1:39218/ontology/wiki-reader';
+const readerText = MapV2.ONTOLOGY_HUMAN_MAP_TEXT.reader;
+const wikiFailures = {
+  offline: readerText.sourceFailedOffline || 'EG-Desk 연결 프로그램이 답하지 않아요. 켜져 있는지 확인하고 다시 시도해 주세요.',
+  auth: readerText.sourceFailedAuth || '이 Firefox 프로필의 연결 권한을 확인할 수 없어요. 프로필을 확인하고 다시 시도해 주세요.',
+  busy: readerText.sourceFailedBusy || '다른 작업이 개발 위키를 쓰고 있어요. 잠시 후 다시 시도해 주세요.',
+  storage: readerText.sourceFailedStorage || '개발 위키 저장소를 읽기 전용으로 열지 못했어요. 다시 시도해도 같으면 저장소를 확인해 주세요.',
+};
+// The reader says which of the four it is, and nothing the error carried.
+function assertWikiFailure(body, kind, name = kind) {
+  const alert = sourceButton(body, 'failed');
+  assert.equal(alert.getAttribute('role'), 'alert', name);
+  assert.equal(alert.dataset.errorKind, kind, name);
+  assert.equal(wikiHost(body).textContent, wikiFailures[kind], name);
+  assert.equal(sourceButton(body, 'retry').textContent, readerText.sourceRetry, name);
+}
 
 test('The source switch requires the personal graph capability, map V2 and human map together', async t => {
   for (const [name, options] of [
@@ -723,8 +741,7 @@ test('Transient wiki failures and non-reader payloads leave the bound personal v
   ]) {
     click(sourceButton(body, 'retry') || sourceButton(body, 'wiki'));
     await settled();
-    assert.equal(sourceButton(body, 'failed').getAttribute('role'), 'alert');
-    assert.equal(wikiHost(body).textContent, MapV2.ONTOLOGY_HUMAN_MAP_TEXT.reader.sourceFailed);
+    assertWikiFailure(body, 'storage');
     assert.ok(stage.hidden && stage.inert);
     assert.equal(card._ontologyGraph, graph);
     assert.equal(card._ontologyState._mapV2, personal);
@@ -754,18 +771,19 @@ test('A missing binding never reaches the bridge and public retries recheck the 
   await settled();
   assert.equal(requests.length, 3, 'a missing marker does not reach the bridge');
   assert.equal(card._ontologyGraph, null);
-  assert.equal(sourceButton(body, 'failed').getAttribute('role'), 'alert');
+  assertWikiFailure(body, 'auth', 'no marker');
   assert.deepEqual(links, [[]]);
   invalidMarker = false;
   available = false;
   click(sourceButton(body, 'retry'));
   await settled();
   assert.ok(!requests.some(r => r.url === wikiUrl), 'a revoked capability does not open the reader');
+  assertWikiFailure(body, 'storage', 'no longer offered');
   available = true;
   response = { ...okRes(view), headers: { get: () => 'different' } };
   click(sourceButton(body, 'retry'));
   await settled();
-  assert.equal(wikiHost(body).textContent, MapV2.ONTOLOGY_HUMAN_MAP_TEXT.reader.sourceFailed);
+  assertWikiFailure(body, 'auth', 'another profile answered');
   response = okRes({ ...view, nodes: [], snapshots: [], occurrences: [], referenceEdges: [] });
   click(sourceButton(body, 'retry'));
   await settled();
@@ -838,7 +856,7 @@ test('A denied refresh retires the personal stage, state and frame links until a
     click(sourceButton(body, 'refresh'));
     await settled();
     assert.equal(requests.length, before + (target === 'marker' ? 1 : 2));
-    assert.equal(wikiHost(body).textContent, MapV2.ONTOLOGY_HUMAN_MAP_TEXT.reader.sourceFailed);
+    assertWikiFailure(body, 'auth');
     assert.deepEqual(links, [[]]);
     assert.equal(card._ontologyGraph, null);
     assert.notEqual(card._ontologyState, oldState);
@@ -1495,6 +1513,419 @@ test('Reader resolves repeated names, layer, children and directed links at the 
   assert.match(link.textContent, /서버랙/);
   click(link);
   assert.equal(card._ontologyState._mapV2.reader.partKey, 'part:' + rack);
+});
+
+function readerRelationScene(body) {
+  const nodes = kind => byTest(body, 'ontology-reader-' + kind);
+  const data = (node, key) => node.dataset[key] ?? node.getAttribute('data-' + key);
+  // A click rebuilds the card. Only use buttons on the current scene, never
+  // an overflow link, another frame's preview or a detached button.
+  const marks = () => nodes('part').filter(p => p.classList.contains('egd-reader-mark') && p.closest('.egd-reader-plane'));
+  const mark = ref => {
+    const part = readerPart(body, 'part:' + ref);
+    assert.ok(marks().includes(part), ref);
+    return part;
+  };
+  const kinds = node => (data(node, 'kinds') || '').split(/\s+/).filter(Boolean).sort();
+  const related = role => marks().filter(p => data(p, 'relate') === role).map(p => p.dataset.readerKey);
+  const noLabels = () => {
+    assert.equal(body.querySelectorAll('.egd-reader-relation-word').length, 0);
+    assert.equal(nodes('relation-word').length, 0);
+  };
+  const tie = (focus, kind, direction, word) => {
+    const paths = nodes('tie');
+    assert.equal(paths.length, related('peer').length);
+    const matches = paths.filter(p => data(p, 'kind') === kind);
+    assert.equal(matches.length, 1, kind);
+    const [path] = matches;
+    assert.equal(path.tagName, 'PATH');
+    assert.ok(path.classList.contains('egd-reader-tie'));
+    assert.equal(path.closest('.egd-reader-ties')?.tagName, 'SVG');
+    assert.equal(data(path, 'direction'), direction);
+    // Each line says what it stands for, and which way it runs unless it only holds a part.
+    const words = nodes('relation-word');
+    assert.equal(words.length, paths.length);
+    assert.equal(words[paths.indexOf(path)].textContent, word);
+    assert.ok(words.every(n => n.classList.contains('egd-reader-relation-word') && n.closest('.egd-reader-bonds')?.getAttribute('aria-hidden') === 'true'));
+    assert.equal(nodes('tie-head').length, paths.filter(p => data(p, 'kind') !== 'contains').length);
+    assert.ok(focus.getAttribute('aria-description')?.includes(word), word);
+  };
+  return { nodes, data, marks, mark, kinds, related, tie, noLabels };
+}
+
+test('Reader scene relations follow only the pointed namesake and its parent, then restore the selection until time changes', async t => {
+  const graph = readerGraph();
+  const row = ref => graph.occurrences.find(o => o.refId === ref);
+  const cpu = deviceRef + '.cpu', ram = deviceRef + '.ram';
+  // Record containment explicitly. The seed's composed_of is a different relation.
+  Object.assign(row(cpu), { label: '모듈', relation: 'contains' });
+  Object.assign(row(ram), { label: '모듈', relation: 'contains', conceptId: row(cpu).conceptId, order: 45 });
+  Object.assign(row('future.server.computer.rack.cpu'), { label: '모듈', relation: 'contains' });
+  row('server.second').label = row(deviceRef).label;
+  graph.referenceEdges.push({ id: 'off-plane', declaredBy: row(cpu).snapshotDocId,
+    sourceRef: cpu, relation: 'depends_on', targetRef: 'server.second' });
+  const { body } = await mountCard(t, { graph });
+  const { nodes, data, marks, mark, kinds, tie, noLabels } = readerRelationScene(body);
+  const check = (focus, selected) => {
+    const source = focus && mark(focus), parent = focus && mark(deviceRef);
+    const picked = selected && mark(selected);
+    for (const p of marks()) {
+      assert.equal(data(p, 'relate'), p === source ? 'focus' : p === parent ? 'peer' : null, p.dataset.readerKey);
+      assert.deepEqual(kinds(p), p === parent ? ['contains'] : [], p.dataset.readerKey);
+      assert.equal(p.getAttribute('aria-pressed'), String(p === picked), p.dataset.readerKey);
+    }
+    if (focus) tie(source, 'contains', 'in', '구성');
+    else {
+      assert.equal(nodes('tie').length, 0);
+      noLabels();
+    }
+  };
+  click(nodes('case')[0]);
+  assert.match(mark(ram).getAttribute('aria-label'), /모듈 · 1번째/);
+  assert.match(mark(cpu).getAttribute('aria-label'), /모듈 · 2번째/);
+  check();
+  mark(cpu).dispatch('pointerenter', { type: 'pointerenter', pointerType: 'mouse' });
+  check(cpu);
+  mark(cpu).dispatch('pointerleave', { type: 'pointerleave', pointerType: 'mouse' });
+  check();
+  click(mark(cpu));
+  check(cpu, cpu);
+  mark(ram).dispatch('focus', { type: 'focus' });
+  check(ram, cpu);
+  mark(ram).dispatch('blur', { type: 'blur' });
+  check(cpu, cpu);
+  click(nodes('time')[2]);
+  assert.equal(nodes('table')[0].dataset.slice, 'future');
+  check();
+  click(nodes('case')[0]);
+  assert.match(mark('future.server.computer.rack.cpu').textContent, /모듈/);
+  check();
+});
+
+test('Reader scene relations keep one directed runs_on path in both selections when containment overlaps', async t => {
+  const graph = readerGraph(), rack = 'future.server.computer.rack';
+  const row = ref => graph.occurrences.find(o => o.refId === ref);
+  const source = rack + '.cpu', sibling = rack + '.windows';
+  Object.assign(row(source), { label: '모듈', layer: 'virtual', relation: 'contains' });
+  Object.assign(row(sibling), { label: '모듈', relation: 'contains' });
+  graph.referenceEdges.push({ id: 'sample-link', declaredBy: row(rack).snapshotDocId,
+    sourceRef: source, relation: 'runs_on', targetRef: rack });
+  const { body } = await mountCard(t, { graph });
+  const { nodes, mark, marks, kinds, related, tie } = readerRelationScene(body);
+  click(nodes('time')[2]);
+  for (const [focus, peer, direction] of [[source, rack, 'out'], [rack, source, 'in']]) {
+    click(mark(focus));
+    assert.equal(mark(focus).getAttribute('aria-pressed'), 'true');
+    assert.deepEqual(related('focus'), [mark(focus).dataset.readerKey]);
+    const peers = related('peer');
+    if (focus === source) assert.deepEqual(peers, [mark(rack).dataset.readerKey]);
+    else assert.ok(peers.includes(mark(source).dataset.readerKey) && peers.includes(mark(sibling).dataset.readerKey));
+    assert.deepEqual(kinds(mark(peer)), ['contains', 'runs_on']);
+    const running = marks().filter(p => kinds(p).includes('runs_on'));
+    assert.deepEqual(running.map(p => p.dataset.readerKey), [mark(peer).dataset.readerKey]);
+    assert.deepEqual(kinds(mark(sibling)), focus === rack ? ['contains'] : []);
+    tie(mark(focus), 'runs_on', direction, '실행 환경');
+  }
+});
+
+function checkReaderPerspective(nodes, slices, active, pov) {
+  const [table] = nodes('table');
+  assert.equal(table.dataset.slice, active);
+  assert.deepEqual(nodes('time').filter(p => p.getAttribute('aria-pressed') === 'true').map(p => p.dataset.readerKey),
+    ['time:' + active]);
+  const views = byTest(table, 'ontology-reader-perspective');
+  assert.equal(views.length, 1);
+  const [view] = views;
+  assert.equal(view.tagName, 'SVG');
+  assert.ok(view.classList.contains('egd-reader-perspective'));
+  assert.ok(view.closest('.egd-reader-plane'));
+  assert.ok(['physical', 'virtual'].includes(view.dataset.pov));
+  if (pov) assert.equal(view.dataset.pov, pov);
+  const sheets = byTest(view, 'ontology-reader-sheet');
+  assert.equal(sheets.length, 2 * slices.length);
+  let center;
+  for (const slice of slices) {
+    const position = slice === active ? 'center' : slices.indexOf(slice) < slices.indexOf(active) ? 'left' : 'right';
+    const corners = layer => {
+      const matches = sheets.filter(p => p.dataset.layer === layer && p.dataset.slice === slice);
+      const key = slice + ' ' + layer;
+      assert.equal(matches.length, 1, key);
+      const [sheet] = matches;
+      assert.equal(sheet.tagName, 'POLYGON');
+      assert.equal(sheet.dataset.position, position, key);
+      const points = sheet.getAttribute('points').trim().split(/\s+/).map(pair => {
+        const xy = pair.split(',');
+        assert.ok(xy.length === 2 && xy.every(n => n && Number.isFinite(Number(n))), key);
+        return xy.map(Number);
+      });
+      assert.equal(points.length, 4, key);
+      const [[x0, y0], [x1, y1], [x2, y2], [x3, y3]] = points;
+      assert.ok(points.every(([, y]) => y >= 4 && y <= 540), key + ' stays inside the drawing');
+      assert.ok(x0 < x1 && x3 < x2 && y0 < y3 && y1 < y2, key);
+      if (position === 'center') {
+        assert.equal(y0, y1, key);
+        assert.equal(y3, y2, key);
+        assert.ok(x1 - x0 < x2 - x3, key);
+      } else {
+        // Both edges slant down toward the active time in SVG coordinates.
+        const slope = position === 'left' ? 1 : -1;
+        assert.equal(Math.sign(y1 - y0), slope, key);
+        assert.equal(Math.sign(y2 - y3), slope, key);
+      }
+      return points;
+    };
+    const upper = corners('virtual'), lower = corners('physical');
+    if (position === 'center') {
+      center = { upper, lower };
+      const depth = lower[0][1] - upper[0][1];
+      assert.ok(depth > 0 && lower[0][1] < upper[3][1], 'the two planes overlap with virtual above physical');
+      for (const [i, [x, y]] of upper.entries()) {
+        assert.equal(lower[i][0], x);
+        assert.ok(Math.abs(lower[i][1] - y - depth) < 0.01, 'equal projected frames');
+      }
+    }
+  }
+  return center;
+}
+
+test('Reader perspective keeps both layers together and recenters the recorded time with slanted wings', async t => {
+  const { nodes, part, selected } = await readerDestinations(t);
+  const slices = ['past', 'present', 'future'];
+  const initial = checkReaderPerspective(nodes, slices, 'present', 'virtual');
+  click(part('present.left'));
+  selected('present.left');
+  const physical = checkReaderPerspective(nodes, slices, 'present', 'physical');
+  assert.deepEqual(physical.lower, initial.upper, 'the selected surface moves to the same reading area');
+  click(part('present.left.c'));
+  selected('present.left.c');
+  assert.deepEqual(checkReaderPerspective(nodes, slices, 'present', 'virtual'), initial);
+  for (const slice of ['past', 'future', 'present']) {
+    click(nodes('time').find(p => p.dataset.readerKey === 'time:' + slice));
+    checkReaderPerspective(nodes, slices, slice);
+  }
+});
+
+test('Reader perspective omits missing time and returns to the same sheets when the plan overlay is off', async t => {
+  const { capabilityWorkspace, planCapabilityChange, planCapabilitySnapshot, projectWikiReaderGraph } =
+    await import('../helper/egdesk-ontology-capabilities.mjs');
+  const graph = { schemaVersion: 1, wikiWorkspaces: [capabilityWorkspace()],
+    nodes: [], edges: [], snapshots: [], occurrences: [], referenceEdges: [] };
+  // Project a plan and a later measurement through the same public model as the card.
+  const add = change => {
+    assert.equal(change.changes.length, 0);
+    for (const { collection, record } of change.added) graph[collection].push(record);
+    return change.id;
+  };
+  for (const timeSlice of ['future', 'present']) {
+    const planned = timeSlice === 'future';
+    const proof = (feature, target, layer) => add(planCapabilityChange(graph, {
+      provider: 'apple', feature, target, layer, environment: 'device', aspect: 'presence', version: '14.2',
+      timeSlice, kind: planned ? 'plan' : 'observation', source: planned ? 'roadmap' : 'device',
+      at: planned ? '2025-04-01T00:00:00.000Z' : '2025-04-02T00:00:00.000Z', state: 'yes', sourceHash: 'a'.repeat(64),
+    }));
+    const host = proof('computer', 'mac15-4', 'physical');
+    const os = proof('operating-system', 'macos', 'virtual');
+    add(planCapabilitySnapshot(graph, {
+      subject: 'local-workspace', concept: 'development-workspace', layer: 'virtual', timeSlice,
+      parts: [{ key: 'host', evidenceId: host }, { key: 'os', parentKey: 'host', evidenceId: os }],
+      relations: [{ sourceRole: 'os', relation: 'runs_on', targetRole: 'host' }],
+    }));
+  }
+  const { body } = await mountCard(t, { graph: projectWikiReaderGraph(graph), initial: { viewMode: 'list' } });
+  const nodes = kind => byTest(body, 'ontology-reader-' + kind);
+  const slices = ['present', 'future'];
+  const present = checkReaderPerspective(nodes, slices, 'present');
+  click(nodes('time')[2]);
+  assert.equal(nodes('table')[0].dataset.planOverlay, 'off');
+  const plan = checkReaderPerspective(nodes, slices, 'future');
+  click(nodes('plan-handle')[0]);
+  assert.equal(nodes('table')[0].dataset.planOverlay, 'on');
+  click(nodes('plan-handle')[0]);
+  assert.equal(nodes('table')[0].dataset.planOverlay, 'off');
+  assert.deepEqual(checkReaderPerspective(nodes, slices, 'future'), plan);
+  click(nodes('time')[0]);
+  assert.equal(nodes('empty').length, 1);
+  assert.equal(nodes('perspective').length, 0);
+  assert.equal(nodes('sheet').length, 0);
+  click(nodes('restore')[0]);
+  assert.deepEqual(checkReaderPerspective(nodes, slices, 'present'), present);
+});
+
+function readerWings(nodes, slices, active) {
+  checkReaderPerspective(nodes, slices, active);
+  const wings = kind => nodes('wing').filter(n => n.dataset.kind === kind);
+  const times = wings('time'), parts = wings('part');
+  assert.deepEqual(times.map(n => n.dataset.slice).sort(), slices.filter(s => s !== active).sort());
+  for (const wing of [...times, ...parts]) {
+    assert.ok(wing.closest('.egd-reader-plane'));
+    assert.equal(wing.dataset.position, slices.indexOf(wing.dataset.slice) < slices.indexOf(active) ? 'left' : 'right');
+  }
+  const paths = nodes('joint-path').filter(n => n.dataset.axis === 'time');
+  assert.equal(paths.length, parts.length);
+  return { times, parts, paths };
+}
+
+test('Reader perspective wings recenter each recorded time without linking namesakes', async t => {
+  const { nodes } = await readerDestinations(t);
+  const slices = ['past', 'present', 'future'];
+  let active = 'present';
+  for (const next of ['past', 'present', 'future', 'present']) {
+    const { times, parts } = readerWings(nodes, slices, active);
+    assert.equal(parts.length, 0, 'these matching names and concepts have no recorded time links');
+    click(times.find(n => n.dataset.slice === next));
+    active = next;
+  }
+  assert.equal(readerWings(nodes, slices, active).parts.length, 0);
+});
+
+test('Reader perspective wings connect only exposed parts and land on the linked occurrence across both time boundaries', async t => {
+  const graph = { schemaVersion: 3, mapV2: true, nodes: [], edges: [], snapshots: [], occurrences: [], referenceEdges: [] };
+  const slices = ['present', 'future'];
+  for (const timeSlice of slices) {
+    const frame = { subjectId: 'room', snapshotId: 'room@' + timeSlice, timeSlice,
+      status: timeSlice === 'future' ? 'planned' : 'observed' };
+    const ref = key => timeSlice + '.' + key;
+    graph.snapshots.push({ ...frame, id: ref('record'), rootRef: ref('root'),
+      continuesFrom: timeSlice === 'future' ? 'room@present' : null });
+    const add = (key, parent, conceptId, label, layer = 'physical') => graph.occurrences.push({
+      ...frame, refId: ref(key), parentRef: parent && ref(parent), conceptId, label, layer, order: graph.occurrences.length,
+    });
+    add('root', null, 'room', '작업실');
+    add('host', 'root', 'device', '장치');
+    add('os', 'host', 'system', '시스템', 'virtual');
+    add('a', 'host', 'module', '모듈');
+    add('b', 'host', 'module', '모듈');
+    add('c', 'host', 'auxiliary', '보조');
+  }
+  // The first module continues as the second. The other namesake has no link.
+  for (const [from, to] of [['a', 'b'], ['c', 'c']]) {
+    graph.referenceEdges.push({ id: 'link.' + from, declaredBy: 'future.record',
+      sourceRef: 'present.' + from, targetRef: 'future.' + to, relation: 'continues_as' });
+  }
+  const { body } = await mountCard(t, { graph, initial: { viewMode: 'list' } });
+  const nodes = kind => byTest(body, 'ontology-reader-' + kind);
+  const onEdge = ([x, y], slice, left) => {
+    const sheet = nodes('sheet').find(p => p.dataset.slice === slice && p.dataset.layer === 'physical');
+    const [tl, tr, br, bl] = sheet.getAttribute('points').trim().split(/\s+/).map(pair => pair.split(',').map(Number));
+    const [top, bottom] = left ? [tl, bl] : [tr, br];
+    const fraction = (y - top[1]) / (bottom[1] - top[1]);
+    assert.ok(fraction >= 0 && fraction <= 1);
+    // Both the sheet and the path round projected vertices to hundredths.
+    assert.ok(Math.abs(x - (top[0] + fraction * (bottom[0] - top[0]))) < 0.03, slice + ' boundary');
+  };
+  assert.equal(readerWings(nodes, slices, 'present').parts.length, 0, 'case closed');
+  click(nodes('case')[0]);
+  for (const [from, to, key] of [['present', 'future', 'b'], ['future', 'present', 'a']]) {
+    const { parts, paths } = readerWings(nodes, slices, from);
+    assert.deepEqual(parts.map(p => p.textContent).sort(), ['모듈', '보조']);
+    assert.ok(parts.every(p => p.dataset.slice === to));
+    const endpoints = new Set();
+    for (const path of paths) {
+      assert.equal(path.tagName, 'PATH');
+      assert.ok(path.classList.contains('egd-reader-joint'));
+      assert.equal(path.closest('.egd-reader-perspective')?.tagName, 'SVG');
+      const d = path.getAttribute('d');
+      assert.match(d, /^M[^ML]+(?:L[^ML]+){3}$/);
+      const points = d.slice(1).split('L').map(pair => pair.trim().split(/[,\s]+/).map(n => n ? Number(n) : NaN));
+      assert.ok(points.every(pair => pair.length === 2 && pair.every(Number.isFinite)), d);
+      endpoints.add(points[3].join(','));
+      for (const i of [1, 2]) {
+        const [a, b, c] = points.slice(i - 1, i + 2);
+        assert.notEqual((b[0] - a[0]) * (c[1] - b[1]), (b[1] - a[1]) * (c[0] - b[0]), 'a real bend at each boundary');
+      }
+      onEdge(points[1], from, to === 'present');
+      onEdge(points[2], to, to === 'future');
+    }
+    assert.equal(endpoints.size, parts.length, 'one distinct endpoint per linked part');
+    click(parts.find(p => p.textContent === '모듈'));
+    checkReaderPerspective(nodes, slices, to, 'physical');
+    const selected = nodes('part').filter(p => p.getAttribute('aria-pressed') === 'true');
+    assert.deepEqual(selected.map(p => p.dataset.readerKey), ['part:part:' + to + '.' + key]);
+  }
+  click(nodes('case')[0]);
+  assert.equal(readerWings(nodes, slices, 'present').parts.length, 0, 'case closed again');
+});
+
+test('Reader drills one level at a time and rebuilds the two planes, wings and joints on return', async t => {
+  const graph = { schemaVersion: 3, mapV2: true, nodes: [], edges: [], snapshots: [], occurrences: [], referenceEdges: [] };
+  const slices = ['present', 'future'];
+  for (const timeSlice of slices) {
+    const frame = { subjectId: 'room', snapshotId: 'room@' + timeSlice, timeSlice,
+      status: timeSlice === 'present' ? 'observed' : 'planned' };
+    const ref = key => timeSlice + '.' + key;
+    graph.snapshots.push({ ...frame, id: ref('record'), rootRef: ref('root'),
+      continuesFrom: timeSlice === 'future' ? 'room@present' : null });
+    for (const [key, parent, label, layer] of [
+      ['root', null, '작업실', 'virtual'], ['unit', 'root', '장치', 'physical'],
+      ['system', 'unit', '시스템', 'virtual'], ['aux', 'unit', '보조', 'physical'],
+      ['config', 'system', '설정', 'virtual'], ['sensor', 'system', '센서', 'physical'],
+      ['reading', 'sensor', '측정값', 'virtual'], ['other', 'root', '장치', 'physical'],
+    ]) graph.occurrences.push({ ...frame, refId: ref(key), parentRef: parent && ref(parent),
+      conceptId: key === 'other' ? 'unit' : key, label, layer, order: graph.occurrences.length });
+    graph.referenceEdges.push({ id: ref('depends'), declaredBy: ref('record'),
+      sourceRef: ref('config'), targetRef: ref('sensor'), relation: 'depends_on' });
+  }
+  // Identical names, concepts and ancestry alone cannot supply a time edge.
+  for (const key of ['unit', 'aux', 'config', 'reading']) graph.referenceEdges.push({
+    id: 'continue.' + key, declaredBy: 'future.record', sourceRef: 'present.' + key,
+    targetRef: 'future.' + key, relation: 'continues_as',
+  });
+  const { body } = await mountCard(t, { graph, initial: { viewMode: 'list' } });
+  const { nodes, marks, mark } = readerRelationScene(body);
+  const pick = key => click(mark('present.' + key));
+  const check = (keys, pov, peers, bridges) => {
+    const planes = checkReaderPerspective(nodes, slices, 'present', pov);
+    assert.deepEqual(marks().map(n => n.dataset.readerKey).sort(), keys.map(k => 'part:part:present.' + k).sort());
+    assert.deepEqual(nodes('part'), marks(), 'no hidden siblings in the overflow list');
+    assert.equal(mark('present.' + keys[0]).getAttribute('aria-pressed'), 'true');
+    assert.equal(nodes('case').length, 0, 'direct physical children are already exposed');
+    assert.equal(nodes('back')[0].closest('.egd-reader-notes'), null, 'the trail is above the scene');
+    const { parts, paths } = readerWings(nodes, slices, 'present');
+    assert.deepEqual(parts.map(n => n.textContent).sort(), peers);
+    assert.ok(parts.every(n => n.dataset.slice === 'future'));
+    assert.equal(nodes('far-part').length, peers.length);
+    const layer = nodes('joint-path').filter(n => n.dataset.axis === 'layer');
+    assert.equal(layer.length, bridges);
+    assert.equal(nodes('perspective')[0].querySelectorAll('.egd-reader-port').length, 2 * (peers.length + bridges));
+    return { planes, routes: [...layer, ...paths].map(n => n.getAttribute('d')) };
+  };
+  const initial = checkReaderPerspective(nodes, slices, 'present', 'virtual');
+  pick('unit');
+  const unit = () => check(['unit', 'system', 'aux'], 'physical', ['보조', '장치'], 1);
+  const first = unit();
+  assert.deepEqual(first.planes.lower, initial.upper);
+  const pips = ref => mark('present.' + ref).querySelectorAll('.egd-reader-pips').flatMap(n => n.children);
+  assert.equal(mark('present.unit').getAttribute('aria-expanded'), 'true');
+  assert.equal(mark('present.system').getAttribute('aria-expanded'), 'false');
+  assert.equal(pips('unit').length, 0);
+  assert.equal(pips('system').length, 2);
+  assert.equal(pips('aux').length, 0);
+  pick('system');
+  const system = () => check(['system', 'config', 'sensor'], 'virtual', ['설정'], 2);
+  const second = system();
+  assert.deepEqual(second.planes, initial);
+  assert.equal(pips('sensor').length, 1);
+  assert.equal(pips('system').length, 0);
+  pick('sensor');
+  const third = check(['sensor', 'reading'], 'physical', ['측정값'], 1);
+  assert.deepEqual(third.planes, first.planes);
+  click(readerWings(nodes, slices, 'present').parts[0]);
+  const future = readerWings(nodes, slices, 'future');
+  assert.deepEqual(marks().map(n => n.dataset.readerKey), ['part:part:future.sensor', 'part:part:future.reading']);
+  assert.equal(mark('future.reading').getAttribute('aria-pressed'), 'true');
+  assert.equal(future.parts.length, 1);
+  click(future.parts[0]);
+  assert.equal(mark('present.reading').getAttribute('aria-pressed'), 'true');
+  click(nodes('back')[0]);
+  assert.deepEqual(check(['sensor', 'reading'], 'physical', ['측정값'], 1), third);
+  click(nodes('crumb').find(n => n.textContent === '시스템'));
+  assert.deepEqual(system(), second);
+  click(nodes('back')[0]);
+  assert.deepEqual(unit(), first);
+  click(nodes('crumb').find(n => n.textContent === '작업실'));
+  assert.equal(nodes('back').length, 0);
+  assert.deepEqual(checkReaderPerspective(nodes, slices, 'present', 'virtual'), initial);
+  assert.equal(nodes('case')[0].getAttribute('aria-expanded'), 'false');
 });
 
 test('Reader switches time, drills to the correct occurrence, compares evidence and handles Escape without closing the map', async (t) => {
@@ -2383,6 +2814,111 @@ test('Reader time path reports replacement then continuation in chronological or
   }
 });
 
+test('둘러보기에서 옆 시점으로 가는 선은 이어짐, 구성 변경, 교체, 한쪽에만 있음이 모양으로 다르고, 짚으면 제 짝만 앞에 남는다', async t => {
+  const graph = { schemaVersion: 3, mapV2: true, nodes: [], edges: [], snapshots: [], occurrences: [], referenceEdges: [] };
+  const parts = { past: { a: '모듈 A', k: '받침' }, present: { b: '모듈 B', k2: '받침', n: '새 부품' }, future: { c: '모듈 C' } };
+  for (const [timeSlice, status, prior] of [['past', 'historical', null], ['present', 'observed', 'past'], ['future', 'planned', 'present']]) {
+    const frame = { subjectId: 'room', snapshotId: 'room@' + timeSlice, timeSlice, status, layer: 'virtual' };
+    const rootRef = timeSlice + '.root';
+    graph.snapshots.push({ ...frame, id: timeSlice + '.record', rootRef, continuesFrom: prior && 'room@' + prior });
+    graph.occurrences.push({ ...frame, refId: rootRef, parentRef: null, conceptId: 'room', label: '작업실' });
+    for (const [refId, label] of Object.entries(parts[timeSlice])) {
+      graph.occurrences.push({ ...frame, refId, parentRef: rootRef, conceptId: { a: 'old', n: 'new-part' }[refId] || (refId[0] === 'k' ? 'stand' : 'module'), label });
+    }
+  }
+  for (const [sourceRef, targetRef, relation, slice] of [['a', 'b', 'replaced_by', 'present'], ['k', 'k2', 'reconfigured_as', 'present'], ['b', 'c', 'continues_as', 'future']]) {
+    graph.referenceEdges.push({ id: sourceRef + '.' + targetRef, declaredBy: slice + '.record', sourceRef, targetRef, relation });
+  }
+  const { body } = await mountCard(t, { graph, initial: { viewMode: 'list' } });
+  const nodes = kind => byTest(body, 'ontology-reader-' + kind);
+  const table = () => nodes('table')[0];
+  const wing = (name, kind = 'part') => nodes('wing').find(n => n.dataset.kind === kind && n.textContent === name);
+  const lines = nodes('joint-path').filter(n => n.dataset.axis === 'time');
+  const strokes = n => n.getAttribute('d').split('M').length - 1;
+  assert.deepEqual(lines.map(n => [n.dataset.way, strokes(n)]).sort(), [['changed', 1], ['same', 1], ['swap', 2]]);
+  assert.deepEqual(nodes('way').map(n => n.dataset.way).sort(), ['changed', 'swap'], 'a line that runs on carries no sign');
+  for (const [name, word] of [['모듈 A', '교체'], ['받침', '구성 변경'], ['모듈 C', '이어짐']]) {
+    assert.equal(wing(name).dataset.wayWord, word);
+    assert.ok(wing(name).getAttribute('aria-label').endsWith(name + ' · ' + word));
+  }
+  // What only this time has stops on this side of either boundary.
+  assert.deepEqual(nodes('stub').map(n => n.dataset.slice).sort(), ['future', 'future', 'past']);
+  assert.ok(nodes('stub').every(n => strokes(n) === 2));
+  const near = () => ['b', 'k2', 'n'].filter(key => readerPart(body, 'part:' + key).dataset.relate === 'peer');
+  const bright = kind => nodes(kind).filter(n => n.dataset.bright === 'true').length;
+  const over = (node, on) => node.dispatch(on ? 'pointerenter' : 'pointerleave', { type: on ? 'pointerenter' : 'pointerleave', pointerType: 'mouse' });
+  const rest = () => assert.deepEqual([table().dataset.pointing, near(), bright('joint-path'), bright('stub')], [undefined, [], 0, 0]);
+  rest();
+  const times = nodes('time');
+  for (const [node, peers, joined, alone] of [[wing('모듈 A'), ['b'], 1, 0], [wing('모듈 C'), ['b'], 1, 0],
+    [wing('과거', 'time'), ['b', 'k2', 'n'], 2, 1], [times[0], ['b', 'k2', 'n'], 2, 1], [times[2], ['b', 'k2', 'n'], 1, 2]]) {
+    over(node, true);
+    assert.deepEqual([table().dataset.pointing, near(), bright('joint-path'), bright('stub')], ['true', peers, joined, alone], node.textContent);
+    over(node, false);
+    rest();
+    node.dispatch('focus', { type: 'focus' });
+    assert.deepEqual(near(), peers, 'the keyboard finds the same');
+    node.dispatch('blur', { type: 'blur' });
+    rest();
+  }
+  over(times[1], true);
+  rest();
+  over(times[1], false);
+  // On a narrow sheet the pointer meets the shape of a part. It finds the same there, and a press leads to the same place.
+  const pieces = nodes('wing').filter(n => n.dataset.kind === 'part'), shapes = nodes('far-part');
+  assert.equal(shapes.length, pieces.length);
+  const found = () => [near(), ...['far-part', 'wing', 'joint-path', 'stub'].map(kind => nodes(kind).map(n => n.dataset.bright === 'true'))];
+  for (const [i, shape] of shapes.entries()) {
+    over(pieces[i], true);
+    const told = found();
+    over(pieces[i], false);
+    over(shape, true);
+    assert.deepEqual(found(), told, pieces[i].textContent);
+    assert.deepEqual(told[1].flatMap((on, at) => on ? [at] : []), [i], 'its own shape and no other');
+    over(shape, false);
+    rest();
+  }
+  click(shapes[pieces.indexOf(wing('모듈 C'))]);
+  assert.equal(table().dataset.slice, 'future');
+});
+
+test('둘러보기에서 조각을 짚으면 제 층의 이름과 판이 함께 표시되고, 층의 이름을 짚으면 거기 놓인 것이 어느 시점에서든 앞에 남는다', async t => {
+  const graph = readerContainerGraph([['os', 'virtual'], ['disk', 'physical']], { slices: ['past', 'present', 'future'], layer: 'physical' });
+  const { body } = await mountCard(t, { graph, initial: { viewMode: 'list' } });
+  const nodes = kind => byTest(body, 'ontology-reader-' + kind);
+  click(nodes('case')[0]);
+  const name = layer => body.querySelectorAll(layer === 'virtual' ? '.egd-reader-upper' : '.egd-reader-lower')[0];
+  const told = () => ['virtual', 'physical'].filter(layer => name(layer).dataset.holds === 'true');
+  const sheets = () => nodes('sheet').filter(n => n.dataset.holds === 'true').map(n => n.dataset.layer + ' ' + n.dataset.position).sort();
+  const near = () => ['os', 'box', 'disk'].filter(key => readerPart(body, 'part:present.' + key).dataset.relate === 'peer');
+  const far = () => nodes('wing').filter(n => n.dataset.kind === 'part' && n.dataset.bright === 'true').map(n => n.textContent).sort();
+  const over = (node, on) => node.dispatch(on ? 'pointerenter' : 'pointerleave', { type: on ? 'pointerenter' : 'pointerleave', pointerType: 'mouse' });
+  const rest = [told(), sheets(), near(), far(), nodes('table')[0].dataset.pointing];
+  for (const [key, layer] of [['os', 'virtual'], ['disk', 'physical']]) {
+    over(readerPart(body, 'part:present.' + key), true);
+    assert.deepEqual([told(), sheets()], [[layer], [layer + ' center']], key);
+    over(readerPart(body, 'part:present.' + key), false);
+  }
+  const wing = (text, kind) => nodes('wing').find(n => n.dataset.kind === kind && n.textContent === text);
+  over(wing('os', 'part'), true);
+  assert.deepEqual([told(), sheets()], [['virtual'], ['virtual center', 'virtual left', 'virtual right']]);
+  over(wing('os', 'part'), false);
+  over(wing('과거', 'time'), true);
+  assert.deepEqual([told(), sheets()], [[], []], 'a time holds both layers');
+  over(wing('과거', 'time'), false);
+  for (const [layer, here] of [['virtual', ['os']], ['physical', ['box', 'disk']]]) {
+    over(name(layer), true);
+    assert.equal(nodes('table')[0].dataset.pointing, 'true');
+    assert.deepEqual([told(), near()], [[layer], here], layer);
+    assert.deepEqual(sheets(), ['center', 'left', 'right'].map(side => layer + ' ' + side));
+    const there = nodes('wing').filter(n => n.dataset.kind === 'part').map(n => n.textContent).filter(text => (text === 'os') === (layer === 'virtual')).sort();
+    assert.ok(there.length >= 2);
+    assert.deepEqual(far(), there, 'and what lies on it at another time');
+    over(name(layer), false);
+    assert.deepEqual([told(), sheets(), near(), far(), nodes('table')[0].dataset.pointing], rest);
+  }
+});
+
 test('Unified reader keeps one three-stop slider and returns from a waypoint after flipping or pinning its note', async t => {
   const { nodes, part, jump } = await readerTimePath(t);
   const one = kind => {
@@ -2432,4 +2968,1274 @@ test('Unified reader drops the previous return when the dial or the chosen occur
   click(nodes('return')[0]);
   assert.equal(part('b').getAttribute('aria-pressed'), 'true');
   assert.equal(nodes('journey-back').length, 0);
+});
+
+test('A round trip through a waypoint keeps the opened container and the part selected inside it', async t => {
+  const graph = { schemaVersion: 3, mapV2: true, nodes: [], edges: [], snapshots: [], occurrences: [], referenceEdges: [] };
+  let prior = null;
+  for (const [timeSlice, status] of [['past', 'historical'], ['present', 'observed'], ['future', 'planned']]) {
+    const frame = { subjectId: 'room', snapshotId: 'room@' + timeSlice, timeSlice, status };
+    const ref = key => timeSlice + '.' + key;
+    graph.snapshots.push({ ...frame, id: ref('record'), rootRef: ref('root'), continuesFrom: prior && 'room@' + prior });
+    for (const [key, parent, label, layer] of [
+      ['root', null, '작업실', 'physical'], ['box', 'root', '장치', 'physical'],
+      ['a', 'box', '모듈', 'virtual'], ['b', 'box', '설정', 'virtual'], ['other', 'root', '다른 장치', 'physical'],
+    ]) {
+      graph.occurrences.push({ ...frame, refId: ref(key), parentRef: parent && ref(parent), conceptId: key, label, layer,
+        order: graph.occurrences.length });
+      if (prior && ['box', 'a'].includes(key)) graph.referenceEdges.push({ id: ref('continue.' + key),
+        declaredBy: ref('record'), sourceRef: prior + '.' + key, targetRef: ref(key), relation: 'continues_as' });
+    }
+    prior = timeSlice;
+  }
+  const { body, card } = await mountCard(t, { graph, initial: { viewMode: 'list' } });
+  const nodes = kind => byTest(body, 'ontology-reader-' + kind);
+  const mark = ref => readerPart(body, 'part:' + ref);
+  const jump = key => nodes('dial')[0].dispatch('keydown', { key });
+  const reader = () => card._ontologyState._mapV2.reader;
+  const at = (slice, picked) => {
+    assert.equal(nodes('table')[0].dataset.slice, slice);
+    assert.equal(reader().scopeKey, 'part:' + slice + '.box');
+    assert.deepEqual(nodes('part').map(n => n.dataset.readerKey).sort(), ['a', 'b', 'box'].map(k => 'part:part:' + slice + '.' + k));
+    assert.equal(mark(slice + '.box').getAttribute('aria-expanded'), 'true');
+    assert.equal(mark(slice + '.' + picked).getAttribute('aria-pressed'), 'true');
+    assert.equal(nodes('perspective')[0].dataset.pov, picked === 'box' ? 'physical' : 'virtual');
+  };
+  const round = (key, from, to, picked) => {
+    jump(key);
+    at(to, picked);
+    click(nodes('waypoint')[0]);
+    at('present', picked);
+    click(nodes('journey-back')[0]);
+    at(to, picked);
+  };
+  jump('Home');
+  click(mark('past.box'));
+  at('past', 'box');
+  round('End', 'past', 'future', 'box');
+  click(mark('future.a'));
+  at('future', 'a');
+  round('Home', 'future', 'past', 'a');
+  // Pressing the same part again lets go of it, not of the container around it.
+  click(mark('past.a'));
+  at('past', 'box');
+  click(nodes('back')[0]);
+  assert.equal(reader().scopeKey, null);
+  // A pinned root in another record opens that whole scene. It is not a
+  // selection on one of its planes, whichever layer the root belongs to.
+  const past = reader().frameKey;
+  jump('End');
+  assert.equal(nodes('table')[0].dataset.slice, 'future');
+  reader().pov = 'virtual';
+  reader().pins = [{ frameKey: past, partKey: past }];
+  click(nodes('appearance')[0]);
+  click(nodes('appearance')[0]);
+  assert.equal(nodes('perspective')[0].dataset.pov, 'virtual');
+  click(nodes('pin')[0]);
+  assert.equal(nodes('table')[0].dataset.slice, 'past');
+  assert.equal(nodes('perspective')[0].dataset.pov, 'virtual');
+});
+
+// One container on the desk, seen at two or three linked times.
+function readerContainerGraph(children, { slices = ['present', 'future'], layer = 'virtual', links = [] } = {}) {
+  const graph = { schemaVersion: 3, mapV2: true, nodes: [], edges: [], snapshots: [], occurrences: [], referenceEdges: [] };
+  const statuses = { past: 'historical', present: 'observed', future: 'planned' };
+  let prior = null;
+  for (const timeSlice of slices) {
+    const frame = { subjectId: 'room', snapshotId: 'room@' + timeSlice, timeSlice, status: statuses[timeSlice] };
+    const ref = key => timeSlice + '.' + key;
+    graph.snapshots.push({ ...frame, id: ref('record'), rootRef: ref('root'), continuesFrom: prior && 'room@' + prior });
+    for (const [key, parent, label, plane] of [['root', null, '작업실', 'virtual'], ['box', 'root', '장치', layer],
+      ...children.map(([key, plane, label = key]) => [key, 'box', label, plane])]) {
+      graph.occurrences.push({ ...frame, refId: ref(key), parentRef: parent && ref(parent), conceptId: key, label, layer: plane,
+        order: graph.occurrences.length });
+      if (prior && parent) graph.referenceEdges.push({ id: ref('continue.' + key), declaredBy: ref('record'),
+        sourceRef: prior + '.' + key, targetRef: ref(key), relation: 'continues_as' });
+    }
+    for (const [from, to] of links) graph.referenceEdges.push({ id: ref(from + '.' + to), declaredBy: ref('record'),
+      sourceRef: ref(from), targetRef: ref(to), relation: 'depends_on' });
+    prior = timeSlice;
+  }
+  return graph;
+}
+
+// Projected boxes in the drawing's own 800 x 540 units.
+const unitBox = ({ style }) => {
+  const x = parseFloat(style.left) * 8, y = parseFloat(style.top) * 5.4;
+  const w = parseFloat(style.width) * 8, h = parseFloat(style.height) * 5.4;
+  return { x, y, w, h };
+};
+const pathPoints = node => node.getAttribute('d').slice(1).split('L').map(p => p.split(',').map(Number));
+const polygonPoints = node => node.getAttribute('points').trim().split(/\s+/).map(p => p.split(',').map(Number));
+
+test('Reader raises the virtual sheets and every connector that ends there with the separated layer', async t => {
+  const css = fs.readFileSync(path.join(APP_DIR, 'overlay/CSS/eg-desk-surface.uc.css'), 'utf8');
+  // The stylesheet moves the pieces. Read that distance instead of repeating it here.
+  const [, rise] = css.match(/g\.egd-reader-stratum\[data-layer="virtual"\] \{ translate: 0 calc\(-(\d+)px \* var\(--reader-lift\)\); \}/);
+  const own = css.slice(css.indexOf('/* One camera projects both the working copy and the saved scene. */'));
+  assert.match(own, new RegExp('polygon\\.egd-reader-sheet\\[data-layer="virtual"\\] \\{\\s*translate: 0 calc\\(-' + rise +
+    'px \\* var\\(--reader-lift\\)\\);'), 'the sheet and its pieces share one distance');
+  const graph = readerContainerGraph([['os', 'virtual'], ['disk', 'physical']], { slices: ['past', 'present', 'future'], layer: 'physical' });
+  const { body } = await mountCard(t, { graph, initial: { viewMode: 'list' } });
+  const nodes = kind => byTest(body, 'ontology-reader-' + kind);
+  const table = () => nodes('table')[0];
+  const handle = () => nodes('layers')[0];
+  const mark = key => readerPart(body, 'part:present.' + key);
+  click(nodes('case')[0]);
+  const routes = () => nodes('joint-path').map(n => [n.dataset.axis, n.getAttribute('d')]);
+  const wings = () => nodes('wing').map(n => [n.dataset.readerKey, n.style.top, n.style['--wing-x']]);
+  const facets = () => nodes('far-part').map(n => n.getAttribute('points'));
+  const scene = () => ({ routes: routes(), wings: wings(), facets: facets(),
+    sheets: nodes('sheet').map(n => n.getAttribute('points')) });
+  const close = (a, b, why) => assert.ok(Math.abs(a - b) < .03, why + ' ' + a + ' ' + b);
+  const check = amount => {
+    const up = layer => layer === 'virtual' ? rise * amount : 0;
+    assert.equal(Number(table().style['--reader-lift']), amount);
+    const seats = ['box', 'os', 'disk'].map(key => ({ layer: mark(key).dataset.layer, ...unitBox(mark(key)) }));
+    const os = seats[1], box = seats[0];
+    const layer = nodes('joint-path').filter(n => n.dataset.axis === 'layer');
+    assert.equal(layer.length, 1);
+    const ends = pathPoints(layer[0]);
+    const [upper, lower] = ends[0][1] < ends.at(-1)[1] ? [ends[0], ends.at(-1)] : [ends.at(-1), ends[0]];
+    close(upper[1], os.y + os.h / 2 - up('virtual'), 'the bridge leaves the lower edge of the raised piece');
+    close(lower[1], box.y - box.h / 2, 'and still rests on the device');
+    const time = nodes('joint-path').filter(n => n.dataset.axis === 'time');
+    assert.ok(time.length >= 4);
+    const seen = new Set();
+    for (const path of time) {
+      const [start, near, far, end] = pathPoints(path);
+      const seat = seats.find(s => Math.abs(Math.abs(start[0] - s.x) - s.w / 2) < .03 && Math.abs(start[1] - (s.y - up(s.layer))) < .03);
+      assert.ok(seat, 'a time connector starts at the painted piece');
+      seen.add(seat.layer);
+      const side = end[0] < start[0] ? 'left' : 'right';
+      for (const [point, position, inner] of [[near, 'center', side], [far, side, side === 'left' ? 'right' : 'left']]) {
+        const sheet = nodes('sheet').find(n => n.dataset.position === position && n.dataset.layer === seat.layer);
+        const [tl, tr, br, bl] = polygonPoints(sheet).map(([x, y]) => [x, y - up(seat.layer)]);
+        const [top, bottom] = inner === 'left' ? [tl, bl] : [tr, br];
+        const k = (point[1] - top[1]) / (bottom[1] - top[1]);
+        assert.ok(k >= 0 && k <= 1, 'the connector crosses the time boundary on its own raised sheet');
+        close(point[0], top[0] + k * (bottom[0] - top[0]), position);
+      }
+      const ports = path.parentNode.children;
+      const [a, b] = ports.slice(ports.indexOf(path) + 1, ports.indexOf(path) + 3);
+      assert.deepEqual([a, b].map(p => [Number(p.getAttribute('cx')), Number(p.getAttribute('cy'))].map(n => Math.round(n * 100) / 100)), [start, end]);
+    }
+    assert.deepEqual([...seen].sort(), ['physical', 'virtual']);
+    for (const facet of nodes('far-part')) {
+      const sheet = nodes('sheet').find(n => n.dataset.slice === facet.dataset.slice && n.dataset.layer === facet.dataset.layer);
+      const ys = polygonPoints(sheet).map(([, y]) => y - up(facet.dataset.layer));
+      for (const [, y] of polygonPoints(facet)) assert.ok(y >= Math.min(...ys) && y <= Math.max(...ys), 'a linked part stays on its raised sheet');
+    }
+  };
+  const together = scene();
+  check(0);
+  // Both selections keep the pair connected, whichever plane the camera follows.
+  for (const pick of ['os', 'disk']) {
+    if (pick === 'disk') click(mark('disk'));
+    assert.equal(nodes('perspective')[0].dataset.pov, pick === 'disk' ? 'physical' : 'virtual');
+    const flat = scene();
+    click(handle());
+    assert.equal(table().dataset.layers, 'apart');
+    check(1);
+    assert.notDeepEqual(routes(), flat.routes);
+    // A time name keeps its height on screen, clear of the dial above it.
+    const label = list => list.filter(([key]) => key.endsWith(':time')).map(([, top]) => Math.round(parseFloat(top) * 100) / 100);
+    assert.deepEqual(label(wings()), label(flat.wings));
+    click(handle());
+    assert.equal(table().dataset.layers, 'together');
+    assert.deepEqual(scene(), flat);
+    if (pick === 'os') assert.deepEqual(flat, together);
+    if (table().dataset.open !== 'true') click(nodes('case')[0]);
+  }
+});
+
+test('a line to a further piece passes through the gap beside the pieces between, never behind one of their names', async t => {
+  const graph = readerContainerGraph([['os', 'virtual'], ['cpu', 'physical'], ['ram', 'physical'], ['disk', 'physical']], { slices: ['present'], layer: 'physical' });
+  const { body } = await mountCard(t, { graph, initial: { viewMode: 'list' } });
+  const nodes = kind => byTest(body, 'ontology-reader-' + kind);
+  click(nodes('case')[0]);
+  const seat = key => unitBox(readerPart(body, 'part:present.' + key));
+  const [os, box, ...row] = ['os', 'box', 'cpu', 'ram', 'disk'].map(seat);
+  const line = nodes('joint-path').find(n => n.dataset.axis === 'layer');
+  const points = pathPoints(line);
+  assert.ok(row.every(({ y }) => y > os.y && y < box.y), 'the three stand between the two that are joined');
+  assert.ok(row.some(({ x, w }) => Math.abs(x - os.x) < w / 2), 'and the straight way would cross one of them');
+  for (const [x] of points) {
+    assert.ok(row.every(o => Math.abs(x - o.x) > o.w / 2), 'the line keeps clear of every piece between');
+    assert.ok([os, box].every(o => Math.abs(x - o.x) < o.w / 2), 'and still reaches both ends');
+  }
+  const ports = line.parentNode.children.slice(line.parentNode.children.indexOf(line) + 1).slice(0, 2);
+  assert.deepEqual(ports.map(n => n.dataset.axis), ['layer', 'layer'], 'its ends are known by the same line');
+});
+
+test('Reader keeps the connectors on the layer while it is pulled, and a cancelled pull restores them', async t => {
+  const graph = readerContainerGraph([['os', 'virtual']], { layer: 'physical' });
+  const { body } = await mountCard(t, { graph, initial: { viewMode: 'list' } });
+  const nodes = kind => byTest(body, 'ontology-reader-' + kind);
+  const routes = () => nodes('joint-path').map(n => n.getAttribute('d'));
+  const bridge = () => nodes('joint-path').find(n => n.dataset.axis === 'layer');
+  const upper = () => Math.min(...pathPoints(bridge()).map(([, y]) => y));
+  const flat = routes(), base = upper();
+  const pull = (type, dy) => nodes('layers')[0].dispatch(type, { type, pointerId: 3, button: 0, clientX: 10, clientY: 400 - dy });
+  // The handle travels 22% of the plane's height. The mock plane has none, so 400px applies.
+  pull('pointerdown', 0);
+  pull('pointermove', 44);
+  assert.equal(nodes('table')[0].dataset.lifting, 'true');
+  assert.ok(Math.abs(Number(nodes('table')[0].style['--reader-lift']) - .5) < 1e-9);
+  assert.ok(Math.abs(base - 22.5 - upper()) < .02);
+  pull('pointercancel', 44);
+  assert.equal(nodes('table')[0].dataset.layers, 'together');
+  assert.deepEqual(routes(), flat);
+  pull('pointerdown', 0);
+  pull('pointermove', 80);
+  pull('pointerup', 80);
+  assert.equal(nodes('table')[0].dataset.layers, 'apart');
+  assert.ok(Math.abs(base - 45 - upper()) < .02);
+  pull('pointerdown', 0);
+  pull('pointermove', -80);
+  pull('pointerup', -80);
+  assert.equal(nodes('table')[0].dataset.layers, 'together');
+  assert.deepEqual(routes(), flat);
+});
+
+// Lay the card out at one plane width, in the same units a browser reports.
+async function atReaderWidth(width, run) {
+  Element.width = width;
+  try { return await run(); } finally { Element.width = 680; }
+}
+
+// A container outside the first scene is picked from the list below it, then opened.
+function openReaderBox(body) {
+  click(readerPart(body, 'part:present.box'));
+  const [drill] = byTest(body, 'ontology-reader-drill');
+  if (drill) click(drill);
+  assert.equal(readerPart(body, 'part:present.box').getAttribute('aria-expanded'), 'true');
+}
+
+function readerTargets(body, width) {
+  const nodes = kind => byTest(body, 'ontology-reader-' + kind);
+  const px = width / 800, rows = [];
+  const add = (name, { x, y, w, h }) => {
+    const wide = Math.max(44, w * px), tall = Math.max(44, h * px);
+    rows.push({ name, own: w * px, left: x * px - wide / 2, right: x * px + wide / 2, top: y * px - tall / 2, bottom: y * px + tall / 2 });
+  };
+  for (const n of nodes('part').filter(n => !n.hidden)) add(n.dataset.readerKey.split('.').at(-1), unitBox(n));
+  for (const n of nodes('bunch').filter(n => !n.hidden)) add('bunch', unitBox(n));
+  return rows;
+}
+
+const overlap = (a, b) => Math.min(Math.min(a.right, b.right) - Math.max(a.left, b.left),
+  Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top));
+
+test('Reader seats 8 to 12 direct children in readable groups and reaches every one from the keyboard', async t => {
+  const kids = (layer, n) => Array.from({ length: n }, (_, i) => [layer[0] + (i + 1), layer]);
+  // Card planes at 304, 320, 390, 680 and 1100px.
+  for (const width of [304, 320, 390, 476, 574]) for (const [virtual, physical, layer] of [
+    [8, 0, 'virtual'], [12, 0, 'virtual'], [12, 9, 'virtual'], [10, 12, 'physical'], [0, 10, 'physical'], [2, 12, 'virtual'],
+  ]) await atReaderWidth(width, async () => {
+    const where = [width, virtual, physical, layer].join(' ');
+    const members = [...kids('virtual', virtual), ...kids('physical', physical)];
+    const { body, card, close } = await mountCard(t, { graph: readerContainerGraph(members, { layer, slices: ['past', 'present', 'future'] }),
+      initial: { viewMode: 'list' }, width: 680 });
+    const nodes = kind => byTest(body, 'ontology-reader-' + kind);
+    openReaderBox(body);
+    const more = () => nodes('bunch').filter(n => !n.hidden);
+    const seen = new Map(), pages = [];
+    for (let turn = 0; turn < 12; turn++) {
+      const rows = readerTargets(body, width);
+      const shown = rows.filter(r => /^[vp]\d+$/.test(r.name)).map(r => r.name);
+      if (pages.some(p => p.join() === shown.join())) break;
+      pages.push(shown);
+      assert.ok(rows.some(r => r.name === 'box'), where + ' keeps the opened container');
+      for (const name of shown) seen.set(name, (seen.get(name) || 0) + 1);
+      for (const [i, a] of rows.entries()) {
+        assert.ok(a.own >= 44, [where, a.name, a.own].join(' '));
+        if (/^[vp]/.test(a.name)) assert.ok(a.own >= 47, 'four syllables fit across ' + [where, a.name, a.own].join(' '));
+        assert.ok(a.left >= -.01 && a.right <= width + .01, where + ' stays inside the plane');
+        for (const b of rows.slice(i + 1)) assert.ok(overlap(a, b) < .05, [where, a.name, b.name, overlap(a, b)].join(' '));
+      }
+      // Hidden siblings keep neither a seat, a surface nor a connector.
+      for (const n of nodes('part')) if (n.hidden) assert.equal(n.tagName, 'BUTTON');
+      const linked = nodes('wing').filter(n => n.dataset.kind === 'part').map(n => n.textContent);
+      assert.ok(linked.every(name => name === '장치' || shown.includes(name)), where + ' links only what is on the planes');
+      if (!more().length) break;
+      const [next] = more();
+      assert.equal(next.tagName, 'BUTTON');
+      for (const [name, total, prefix] of [['가상', virtual, 'v'], ['물리', physical, 'p']]) {
+        const group = shown.filter(k => k.startsWith(prefix));
+        if (group.length === total) continue;
+        const numbers = group.map(k => Number(k.slice(1)));
+        assert.ok(next.getAttribute('aria-label').includes(name + ' ' + total + '개 중 ' + numbers[0] + '~' + numbers.at(-1) + '번째'),
+          next.getAttribute('aria-label'));
+      }
+      assert.ok(next.textContent.includes('+' + (members.length - shown.length)));
+      click(next);
+      assert.equal(card._ontologyState._mapV2.reader.scopeKey, 'part:present.box');
+    }
+    assert.deepEqual([...seen.keys()].sort(), members.map(([key]) => key).sort(), where);
+    assert.ok(pages.length > 1, where);
+    close();
+  });
+});
+
+test('Reader leaves up to four direct children where they were at every width', async t => {
+  for (const width of [304, 390, 476, 574]) for (const layer of ['virtual', 'physical']) await atReaderWidth(width, async () => {
+    const { body, close } = await mountCard(t, { graph: readerContainerGraph(
+      ['a', 'b', 'c', 'd'].flatMap(key => [[key, 'virtual'], [key + key, 'physical']]), { layer }), initial: { viewMode: 'list' }, width: 680 });
+    openReaderBox(body);
+    assert.equal(byTest(body, 'ontology-reader-bunch').filter(n => !n.hidden).length, 0);
+    const parts = byTest(body, 'ontology-reader-part');
+    assert.equal(parts.length, 9);
+    assert.ok(parts.every(n => !n.hidden));
+    assert.equal(byTest(body, 'ontology-reader-table')[0].dataset.dense, undefined);
+    const row = parts.filter(n => n.dataset.layer !== layer).map(unitBox);
+    // The row that holds only children keeps the middle seat of the two-plane layout.
+    const spatial = width < 545, back = layer === 'physical' ? (spatial ? 18 : 31) : spatial ? 110 : 113;
+    const v = layer === 'physical' ? .46 : .875;
+    const top = back + (layer === 'physical' ? 0 : spatial ? 92 : 82) + (spatial ? 308 : 316) * v;
+    assert.ok(row.every(r => Math.abs(r.y - top) < .02), [width, layer, ...row.map(r => r.y), top].join(' '));
+    close();
+  });
+});
+
+test('Reader brings the picked child into view, and points a relation at the group that holds the other end', async t => {
+  await atReaderWidth(304, async () => {
+    const members = Array.from({ length: 12 }, (_, i) => ['v' + (i + 1), 'virtual']);
+    const { body, card } = await mountCard(t, { graph: readerContainerGraph(members, { links: [['v1', 'v12']] }),
+      initial: { viewMode: 'list' }, width: 680 });
+    const nodes = kind => byTest(body, 'ontology-reader-' + kind);
+    const reader = () => card._ontologyState._mapV2.reader;
+    const shown = () => nodes('part').filter(n => !n.hidden).map(n => n.dataset.readerKey.split('.').at(-1));
+    const mark = key => readerPart(body, 'part:present.' + key);
+    openReaderBox(body);
+    assert.deepEqual(shown(), ['box', 'v1', 'v2', 'v3', 'v4']);
+    mark('v1').dispatch('focus', { type: 'focus' });
+    const more = () => nodes('bunch')[0];
+    assert.equal(more().dataset.relate, 'peer');
+    assert.ok(mark('v1').getAttribute('aria-description').includes('v12'));
+    mark('v1').dispatch('blur', { type: 'blur' });
+    mark('v2').dispatch('focus', { type: 'focus' });
+    assert.notEqual(more().dataset.relate, 'peer');
+    mark('v2').dispatch('blur', { type: 'blur' });
+    // A selection that leaves the planes goes back to the container around it.
+    click(mark('v2'));
+    assert.equal(mark('v2').getAttribute('aria-pressed'), 'true');
+    click(more());
+    assert.deepEqual(shown(), ['box', 'v5', 'v6', 'v7', 'v8']);
+    assert.equal(mark('box').getAttribute('aria-pressed'), 'true');
+    // Landing on a child from elsewhere opens the group that holds it.
+    reader().partKey = 'part:present.v11';
+    reader().bunch = null;
+    click(nodes('appearance')[0]);
+    click(nodes('appearance')[0]);
+    assert.ok(shown().includes('v11'));
+    assert.equal(mark('v11').getAttribute('aria-pressed'), 'true');
+    click(more());
+    assert.deepEqual(shown(), ['box', 'v1', 'v2', 'v3', 'v4']);
+  });
+});
+
+test('Reader regroups on resize around the focused child and rebuilds its connectors', async t => {
+  const observers = [], doc = { activeElement: null };
+  doc.defaultView = { ResizeObserver: class { constructor(run) { observers.push(run); } observe() {} disconnect() {} } };
+  Object.defineProperty(Element.prototype, 'ownerDocument', { configurable: true, value: doc });
+  Element.prototype.getBoundingClientRect = () => ({ left: 0, top: 0, width: 0, height: 0, right: 0, bottom: 0 });
+  t.after(() => { delete Element.prototype.ownerDocument; delete Element.prototype.getBoundingClientRect; });
+  await atReaderWidth(476, async () => {
+    const members = Array.from({ length: 12 }, (_, i) => ['v' + (i + 1), 'virtual']);
+    const { body } = await mountCard(t, { graph: readerContainerGraph(members), initial: { viewMode: 'list' }, width: 680 });
+    const nodes = kind => byTest(body, 'ontology-reader-' + kind);
+    const mark = key => readerPart(body, 'part:present.' + key);
+    const shown = () => nodes('part').filter(n => !n.hidden).map(n => n.dataset.readerKey.split('.').at(-1));
+    observers.length = 0;
+    click(mark('box'));
+    const wide = shown();
+    assert.ok(wide.length > 6 && wide.includes('v6'));
+    doc.activeElement = mark('v6');
+    const plane = mark('box').closest('.egd-reader-plane');
+    const resize = width => { plane.clientWidth = width; for (const run of [...observers]) run(); };
+    resize(304);
+    assert.equal(plane.dataset.spatial, 'small');
+    assert.deepEqual(shown(), ['box', 'v5', 'v6', 'v7', 'v8']);
+    const names = () => nodes('wing').filter(n => n.dataset.kind === 'part').map(n => n.textContent).sort();
+    assert.deepEqual(names(), ['v5', 'v6', 'v7', 'v8', '장치']);
+    assert.equal(nodes('joint-path').filter(n => n.dataset.axis === 'time').length, 5);
+    assert.equal(nodes('far-part').length, 5);
+    doc.activeElement = null;
+    resize(476);
+    assert.equal(shown().length, wide.length);
+    assert.ok(shown().includes('v5'));
+    // One width settles once. Another callback at that width changes nothing.
+    const paths = nodes('joint-path');
+    resize(476);
+    assert.ok(paths.every((n, i) => n === nodes('joint-path')[i]));
+    // A hidden card reports no width. It keeps the group it was showing.
+    const kept = shown();
+    resize(0);
+    assert.deepEqual(shown(), kept);
+    // A browser draws the next group before it can measure it. The way there
+    // is already in place for the focus, and the group survives the measurement.
+    resize(304);
+    observers.length = 0;
+    Element.width = 0;
+    const from = shown();
+    click(nodes('bunch')[0]);
+    assert.equal(nodes('bunch')[0].hidden, false);
+    mark('box').closest('.egd-reader-plane').clientWidth = 304;
+    for (const run of [...observers]) run();
+    assert.equal(shown().length, from.length);
+    assert.ok(shown().slice(1).every(key => !from.includes(key)), [from, shown()].join(' / '));
+  });
+});
+
+test('Reader keeps the way back in the path row, outside the scene that seats the side times', async t => {
+  const members = [['a', 'virtual'], ['b', 'virtual'], ['aa', 'physical'], ['bb', 'physical']];
+  for (const width of [304, 320, 360, 500, 620, 900]) for (const layer of ['virtual', 'physical']) await atReaderWidth(width, async () => {
+    const where = width + ' ' + layer;
+    const { body, close } = await mountCard(t, { graph: readerContainerGraph(members, { layer, slices: ['past', 'present', 'future'] }),
+      initial: { viewMode: 'list' }, width: 680 });
+    const nodes = kind => byTest(body, 'ontology-reader-' + kind);
+    assert.equal(nodes('home').length, 0, where + ' is already the whole scene');
+    openReaderBox(body);
+    const [home] = nodes('home'), [table] = nodes('table');
+    assert.equal(nodes('home').length, 1, where);
+    assert.equal(table.querySelectorAll('.egd-reader-perspective')[0].dataset.pov, layer, where);
+    const trail = home.parentNode, spread = table.closest('.egd-reader-spread');
+    assert.ok(trail.classList.contains('egd-reader-trail'), where);
+    assert.equal(home.closest('.egd-reader-table'), null, where);
+    assert.equal(trail.children.at(-1), home, where + ' ends the path it leaves');
+    // The row is laid out before the scene, so the keyboard meets it first.
+    assert.equal(trail.parentNode, spread.parentNode, where);
+    assert.ok(trail.parentNode.children.indexOf(trail) < trail.parentNode.children.indexOf(spread), where);
+    assert.equal(home.tagName, 'BUTTON');
+    assert.equal(home.getAttribute('tabindex'), null);
+    for (const side of ['left', 'right']) {
+      const [wing, ...rest] = nodes('wing').filter(n => n.dataset.position === side && n.dataset.kind === 'time');
+      assert.ok(wing && !rest.length, where + ' ' + side);
+      assert.equal(wing.tagName, 'BUTTON');
+      assert.equal(wing.closest('.egd-reader-table'), table, where + ' ' + side);
+    }
+    click(home);
+    assert.equal(nodes('home').length, 0, where);
+    assert.equal(nodes('table')[0].dataset.picked, 'false', where);
+    close();
+  });
+});
+
+// The real view with a few more named places, for steps that need a layout.
+const readerModuleWith = add => ({ ...ReaderModule, createOntologyReaderView(deps) {
+  const view = ReaderModule.createOntologyReaderView(deps);
+  return Object.assign(args => {
+    const node = view(args);
+    add(args.focusTargets, node);
+    return node;
+  }, view);
+} });
+
+// One scroll area, 400 high, with every control 300 below its top edge.
+function readerLayout(t, zoom = 1) {
+  const isMain = node => node.classList.contains('egd-ontology-human-main');
+  const live = new Set(), focused = [], shown = [];
+  const view = {
+    ResizeObserver: class {
+      nodes = [];
+      constructor(run) { this.run = run; }
+      observe(node) { this.nodes.push(node); live.add(this); }
+      disconnect() { live.delete(this); }
+    },
+    getComputedStyle: node => ({ overflowY: isMain(node) ? 'auto' : 'visible' }),
+  };
+  const added = {
+    ownerDocument: { value: { activeElement: null, defaultView: view } },
+    parentElement: { get() { return this.parentNode; } },
+    clientHeight: { get() { return isMain(this) ? 400 : 44; } },
+    offsetHeight: { get() { return isMain(this) ? 400 : 44; } },
+    scrollHeight: { get() { return isMain(this) ? 900 : 44; } },
+    focus: { value(options) { focused.push([this, options]); } },
+    scrollIntoView: { value(options) { shown.push([this, options]); } },
+    getBoundingClientRect: { value() {
+      const main = this.closest('.egd-ontology-human-main');
+      const top = 40 + (main && main !== this ? 300 - main.scrollTop : 0) * zoom;
+      const height = this.offsetHeight * zoom;
+      return { left: 0, right: 0, width: 0, top, height, bottom: top + height };
+    } },
+  };
+  for (const [name, get] of Object.entries(added)) {
+    assert.equal(name in Element.prototype, false, name);
+    Object.defineProperty(Element.prototype, name, { configurable: true, ...get });
+  }
+  t.after(() => { for (const name of Object.keys(added)) delete Element.prototype[name]; });
+  return { live, focused, shown };
+}
+
+function returnToReader(card, body, focus, y) {
+  const v2 = card._ontologyState._mapV2;
+  v2.pendingHumanFocus = { kind: 'reader', focus, ...(y == null ? {} : { y }) };
+  byTest(body, 'ontology-human-map')[0].parentNode._egdHumanRenderKey = null;
+  card._ontologyRender();
+  assert.equal(v2.pendingHumanFocus, null, focus);
+}
+
+test('Reader in the personal list returns a control to the height it had, on a zoomed canvas too', async t => {
+  for (const zoom of [1, .5]) await t.test('zoom ' + zoom, async t => {
+    const { focused, shown } = readerLayout(t, zoom);
+    const { card, body } = await mountCard(t, { graph: readerContainerGraph([['a', 'virtual']]), initial: { viewMode: 'list' } });
+    const main = () => byTest(body, 'ontology-human-main')[0];
+    const top = key => byTest(body, 'ontology-reader-part').find(n => n.dataset.readerKey === key).getBoundingClientRect().top;
+    const key = 'part:part:present.box';
+    main().scrollTop = 100;
+    const before = main();
+    returnToReader(card, body, key, 90);
+    assert.notEqual(main(), before, 'the scroll area itself was replaced');
+    assert.ok(Math.abs(top(key) - 90) < 1e-9, top(key) + 'px');
+    assert.equal(focused.at(-1)[0].dataset.readerKey, key);
+    assert.deepEqual(focused.at(-1)[1], { preventScroll: true });
+    assert.deepEqual(shown.at(-1), [focused.at(-1)[0], { block: 'nearest', inline: 'nearest', behavior: 'instant' }]);
+    // Without a height to return to, the list follows the control as before.
+    main().scrollTop = 350;
+    returnToReader(card, body, 'position');
+    assert.ok(Math.abs(main().scrollTop - 288) < 1e-9, main().scrollTop + 'px');
+  });
+});
+
+test('Reader in the personal list brings the same group into view as the wiki panel', async t => {
+  const { shown } = readerLayout(t);
+  const groups = { stack: 'board', 'pin:0': 'board', 'trace-open': 'trace-result', 'part:sample': '', 'route:sample': 'routes',
+    'route-tag:sample': 'routes', 'bundle-handle': 'bundle', 'bundle-join': 'bundle', 'leaf:sample': 'bundle', dial: 'history', 'history-sample': 'history' };
+  const places = readerModuleWith((targets, reader) => {
+    for (const [key, group] of Object.entries(groups)) {
+      const control = new Element('button', { data: { sample: key } });
+      reader.appendChild(new Element('div', { class: group && 'egd-reader-' + group, data: { sample: group } }, [control]));
+      targets.set(key, control);
+    }
+  });
+  const taken = () => shown.splice(0).filter(([node]) => node.dataset.sample).map(([node, o]) => [node.dataset.sample, o.block, o.inline, o.behavior]);
+  const graph = readerContainerGraph([['a', 'virtual']]);
+  const { card, body } = await mountCard(t, { graph, initial: { viewMode: 'list' }, links: { readerModule: () => places } });
+  const el = (tag, props, ...children) => new Element(tag, props, children);
+  const topic = MapV2.buildOntologyWorldLoopModel(graph).focusedTopic;
+  const nearest = name => [name, 'nearest', 'nearest', 'instant'];
+  for (const [key, group] of Object.entries(groups)) {
+    shown.length = 0;
+    returnToReader(card, body, key);
+    const listed = taken();
+    places.mountOntologyReaderPanel({ host: el('main'), topics: [topic], resolve: id => id === topic.id ? topic : null,
+      state: { pendingHumanFocus: { kind: 'reader', focus: key } }, el, renderSubjectReader: places.createOntologyReaderView({ el, svgEl: el }),
+      isCurrent: () => true, T: MapV2.ONTOLOGY_HUMAN_MAP_TEXT.reader });
+    assert.deepEqual(listed, taken(), key);
+    assert.deepEqual(listed, group === 'board' ? [['board', 'center', 'nearest', 'instant'], nearest(key)]
+      : group === 'routes' ? [nearest('routes'), nearest(key)] : [nearest(group || key)], key);
+  }
+});
+
+test('Reader in the personal list places a finding once it is drawn and never keeps a watch on an old one', async t => {
+  const { live } = readerLayout(t);
+  const placed = [], drawn = [];
+  const places = readerModuleWith((targets, reader) => {
+    const [spread, anchor, result] = ['spread', 'anchor', 'result'].map(name => new Element('div', { data: { sample: name } }));
+    reader.append(spread, anchor, result);
+    drawn.push([spread, result, anchor]);
+    targets.set('trace-placement', { spread, anchor, result, place: () => placed.push([result, !!result.closest('.egd-ontology-human-main')]) });
+  });
+  const watches = () => [...live].filter(w => w.nodes.some(n => n.dataset.sample === 'result'));
+  const { card, body, close } = await mountCard(t, { graph: readerContainerGraph([['a', 'virtual']]), initial: { viewMode: 'list' },
+    links: { readerModule: () => places } });
+  const current = () => {
+    assert.equal(watches().length, 1);
+    assert.deepEqual(watches()[0].nodes, drawn.at(-1));
+    return watches()[0];
+  };
+  assert.deepEqual(placed.at(-1), [drawn.at(-1)[1], true], 'placed inside the list, not before it');
+  current();
+  for (let turn = 0; turn < 3; turn++) {
+    const old = current(), count = placed.length;
+    returnToReader(card, body, 'position');
+    assert.equal(live.has(old), false, 'a redraw stops the earlier watch');
+    assert.equal(placed.length, count + 1);
+    current().run();
+    assert.deepEqual(placed.at(-1), [drawn.at(-1)[1], true]);
+    assert.equal(placed.length, count + 2);
+  }
+  // A finding that left the document stops its own watch.
+  const gone = current(), count = placed.length;
+  drawn.at(-1)[1].isConnected = false;
+  gone.run();
+  assert.equal(watches().length, 0);
+  assert.equal(placed.length, count);
+  returnToReader(card, body, 'position');
+  current();
+  close();
+  assert.equal(watches().length, 0, 'closing the card stops the last watch');
+});
+
+// A finding with a watch of its own on every reader drawn from this module.
+function watchedReader(live) {
+  const places = readerModuleWith((targets, reader) => {
+    const [spread, anchor, result] = ['spread', 'anchor', 'result'].map(name => new Element('div', { data: { sample: name } }));
+    reader.append(spread, anchor, result);
+    targets.set('trace-placement', { spread, anchor, result, place() {} });
+  });
+  const watches = () => [...live].flatMap(w => w.nodes.filter(n => n.dataset.sample === 'result'));
+  return { places, inWiki: () => watches().filter(n => n.closest('.egd-ontology-wiki-reader-host')).length,
+    inList: () => watches().filter(n => n.closest('.egd-ontology-human-main')).length, count: () => watches().length };
+}
+
+test('Leaving the wiki panel by its tab, a refresh, a denial or the card stops the watch on its finding at once', async t => {
+  const { live } = readerLayout(t);
+  const { places, inWiki, count } = watchedReader(live);
+  let response = okRes(publicReaderGraph());
+  const mount = () => mountCard(t, { graph: wikiSourceGraph(), initial: { viewMode: 'list' }, links: { readerModule: () => places },
+    respond: url => url === wikiUrl && response });
+  const { body, close } = await mount();
+  const open = async key => {
+    const old = [...live];
+    click(sourceButton(body, key));
+    // The answer has not arrived yet, but the panel it replaces is already gone.
+    assert.equal(inWiki(), 0, key);
+    await settled();
+    assert.equal(inWiki(), 1, key);
+    return old;
+  };
+  await open('wiki');
+  await open('refresh');
+  click(sourceButton(body, 'personal'));
+  assert.equal(inWiki(), 0, 'back to the personal list');
+  await open('wiki');
+  // A choice inside the panel redraws it. The last watch is the one to stop.
+  click(byTest(wikiHost(body), 'ontology-reader-part').find(n => n.getAttribute('aria-pressed') === 'false'));
+  assert.equal(inWiki(), 1);
+  response = { ok: false, status: 503 };
+  click(sourceButton(body, 'refresh'));
+  await settled();
+  assert.equal(inWiki(), 0, 'a failed refresh');
+  response = okRes(publicReaderGraph());
+  await open('retry');
+  response = { ok: false, status: 403 };
+  click(sourceButton(body, 'refresh'));
+  await settled();
+  assert.equal(count(), 0, 'a denial takes the wiki and the personal reader');
+  close();
+  response = okRes(publicReaderGraph());
+  const second = await mount();
+  click(sourceButton(second.body, 'wiki'));
+  await settled();
+  assert.equal(inWiki(), 1);
+  second.close();
+  assert.equal(count(), 0, 'closing the card');
+});
+
+test('Diagnostics in place of the list stops its watch, and diagnostics in a drawer beside it does not', async t => {
+  const { live } = readerLayout(t);
+  const { places, inList, count } = watchedReader(live);
+  let drawer = false, drawn = 0;
+  const { card, body } = await mountCard(t, { graph: readerContainerGraph([['a', 'virtual']]), initial: { viewMode: 'list' },
+    links: { readerModule: () => places, unifiedDebugDrawerOn: () => drawer,
+      openUnifiedDebugDrawer: ({ graph, renderWorldDebug }) => {
+        const host = new Element('div');
+        assert.equal(renderWorldDebug(host, graph), true);
+        drawn += byTest(host, 'ontology-map-v2').length;
+        return true;
+      } } });
+  const toggle = () => click(byTest(body, 'ontology-human-debug-toggle')[0]);
+  assert.equal(inList(), 1);
+  toggle();
+  assert.equal(byTest(body, 'ontology-map-v2').length, 1);
+  assert.equal(count(), 0, 'the list is gone from the card');
+  toggle();
+  assert.equal(inList(), 1);
+  // Both ways into the drawer draw a copy of the state. The list stays on screen.
+  drawer = true;
+  toggle();
+  assert.equal(drawn, 1);
+  assert.equal(inList(), 1);
+  const host = new Element('div');
+  assert.equal(card._renderUnifiedOntologyDebug(host, card._ontologyGraph), true);
+  assert.equal(byTest(host, 'ontology-map-v2').length, 1);
+  assert.equal(inList(), 1);
+  assert.equal(byTest(body, 'ontology-human-map').length, 1);
+});
+
+test('A reader panel restores a height only inside its host, and shows the scene again when a part is left', async t => {
+  const { focused, shown } = readerLayout(t);
+  const graph = readerContainerGraph([['a', 'virtual']]);
+  const topic = MapV2.buildOntologyWorldLoopModel(graph).focusedTopic;
+  const el = (tag, props, ...children) => new Element(tag, props, children);
+  const key = 'part:part:present.box';
+  const mount = (host, state) => ReaderModule.mountOntologyReaderPanel({ host, topics: [topic], resolve: id => id === topic.id ? topic : null,
+    state, el, renderSubjectReader: ReaderModule.createOntologyReaderView({ el, svgEl: el }), isCurrent: () => true, T: MapV2.ONTOLOGY_HUMAN_MAP_TEXT.reader });
+  const part = host => byTest(host, 'ontology-reader-part').find(n => n.dataset.readerKey === key);
+  // The scroll area of another surface around a host that does not scroll.
+  const around = el('div', { class: 'egd-ontology-human-main' }), inner = el('main');
+  around.appendChild(inner);
+  around.scrollTop = 120;
+  mount(inner, { pendingHumanFocus: { kind: 'reader', focus: key, y: 90 } });
+  assert.equal(focused.at(-1)[0], part(inner));
+  assert.equal(around.scrollTop, 120, 'the scroll area outside is not the reader\'s to move');
+  // The host's own scroll area still returns the part to its height.
+  const own = el('main', { class: 'egd-ontology-human-main' });
+  own.scrollTop = 120;
+  mount(own, { pendingHumanFocus: { kind: 'reader', focus: key, y: 90 } });
+  assert.equal(part(own).getBoundingClientRect().top, 90);
+  click(part(own));
+  shown.length = 0;
+  click(byTest(own, 'ontology-reader-home')[0]);
+  const [position] = byTest(own, 'ontology-reader-position');
+  assert.deepEqual(focused.at(-1), [position, { preventScroll: true }]);
+  assert.deepEqual(shown, [[position, { block: 'nearest', inline: 'nearest', behavior: 'instant' }]]);
+});
+
+const PLANNED_AT = '2025-04-01T00:00:00.000Z', MEASURED_AT = '2025-04-02T00:00:00.000Z', RERUN_AT = '2025-04-02T00:05:00.000Z';
+
+// Public records as the development wiki serves them. Every record is about
+// the presence of one named program, so only its source or target can differ.
+async function capabilityRecords() {
+  const { capabilityWorkspace, planCapabilityChange, planCapabilitySnapshot, projectWikiReaderGraph } =
+    await import('../helper/egdesk-ontology-capabilities.mjs');
+  const graph = { schemaVersion: 1, wikiWorkspaces: [capabilityWorkspace()],
+    nodes: [], edges: [], snapshots: [], occurrences: [], referenceEdges: [] };
+  const add = change => {
+    for (const { collection, record } of change.added) graph[collection].push(record);
+    return change.id;
+  };
+  const record = (target, kind, source, state, at, change) => add(planCapabilityChange(graph, {
+    provider: 'nodejs', feature: 'runtime', target, layer: 'virtual', environment: 'session', aspect: 'presence', version: '1.3',
+    timeSlice: kind === 'plan' ? 'future' : 'present', kind, source, state, at, sourceHash: 'a'.repeat(64), ...change }));
+  const take = (timeSlice, parts, change) => add(planCapabilitySnapshot(graph, { subject: 'project-wiki', concept: 'dev-wiki', layer: 'virtual',
+    timeSlice, parts: parts.map(([key, evidenceId, parentKey = null]) => ({ key, evidenceId, parentKey })), ...change }));
+  return { record, take, view: () => structuredClone(projectWikiReaderGraph(graph)) };
+}
+
+// One plan for four programs and a later look at three of them.
+async function comparedPlan(measured = true) {
+  const { record, take, view } = await capabilityRecords();
+  take('future', ['found', 'absent', 'unsure', 'unseen'].map(name => [name, record(name, 'plan', 'roadmap', 'yes', PLANNED_AT)]));
+  if (measured) take('present', [['found', 'yes'], ['absent', 'no'], ['unsure', 'unknown']]
+    .map(([name, state]) => [name, record(name, 'observation', 'inspection', state, MEASURED_AT)]));
+  return view();
+}
+
+// Two systems planned for one computer. The later look finds only the first.
+async function linkedPlan() {
+  const { record, take, view } = await capabilityRecords();
+  for (const [timeSlice, kind, source, at, second] of [['future', 'plan', 'roadmap', PLANNED_AT, 'yes'], ['present', 'observation', 'device', MEASURED_AT, 'no']]) {
+    const part = (target, state, change) => record(target, kind, source, state, at, { provider: 'apple', environment: 'device', ...change });
+    const system = (version, state) => part('macos', state, { feature: 'operating-system', version });
+    take(timeSlice, [['host', part('mac15-4', 'yes', { feature: 'computer', layer: 'physical', version: 'unversioned' })],
+      ['first', system('14.2', 'yes'), 'host'], ['second', system('14.3', second), 'host']],
+    { subject: 'local-workspace', concept: 'development-workspace',
+      relations: ['first', 'second'].map(sourceRole => ({ sourceRole, relation: 'runs_on', targetRole: 'host' })) });
+  }
+  return view();
+}
+
+// Two documents and two looks at one program, none of them in agreement.
+async function disputedProgram() {
+  const { record, take, view } = await capabilityRecords();
+  record('program', 'document_claim', 'manual', 'no', PLANNED_AT);
+  record('program', 'document_claim', 'release_notes', 'yes', PLANNED_AT);
+  take('present', [['settings', record('program', 'observation', 'inspection', 'yes', MEASURED_AT)],
+    ['running', record('program', 'observation', 'runtime', 'no', RERUN_AT)],
+    ['quiet', record('quiet', 'observation', 'inspection', 'yes', MEASURED_AT)]]);
+  return view();
+}
+
+async function wikiCard(t, view) {
+  const { body } = await mountCard(t, { graph: wikiSourceGraph(), initial: { viewMode: 'list' },
+    respond: url => url === wikiUrl && okRes(view) });
+  click(sourceButton(body, 'wiki'));
+  await settled();
+  const nodes = kind => byTest(wikiHost(body), 'ontology-reader-' + kind);
+  const part = name => nodes('part').find(n => n.dataset.readerKey.endsWith('.' + name));
+  const origin = () => {
+    click(nodes('evidence')[0]);
+    return nodes('origin')[0];
+  };
+  return { nodes, part, origin, all: () => JSON.stringify(serializeTree(wikiHost(body))) };
+}
+const verdictOf = part => part.querySelectorAll('.egd-reader-verdict').map(n => n.textContent).join('');
+const listed = (root, id) => byTest(root, 'ontology-reader-' + id).map(n => n.textContent);
+
+test('A plan says verified absence, no observation yet, and no verdict in three different ways', async t => {
+  const expected = { found: 'matched', absent: 'verified_absent', unsure: 'unobserved', unseen: 'unobserved' };
+  const words = { matched: '실측 기록과 일치해요.', verified_absent: '실측에서 없는 것으로 확인했어요.',
+    unobserved: '실측에서 아직 확인하지 못했어요. 없다는 뜻은 아니에요.' };
+  const compared = await comparedPlan();
+  const { nodes, part, origin } = await wikiCard(t, compared);
+  click(nodes('time')[2]);
+  for (const [name, status] of Object.entries(expected)) {
+    assert.equal(part(name).dataset.planStatus, status, name);
+    // Only a finding that needs a second look takes room on its piece.
+    const seen = verdictOf(part(name)) || part(name).textContent;
+    assert.equal(seen.includes('없음'), status === 'verified_absent', name);
+  }
+  assert.equal(verdictOf(part('absent')), '실측에 없음');
+  assert.match(part('absent').getAttribute('aria-label'), / · 실측에 없음$/);
+  assert.equal(nodes('findings').length, 0, 'the overview leaves the detail to each part');
+  assert.deepEqual(listed(origin(), 'finding'), Object.values(expected).map(status => words[status]));
+  for (const [name, status] of Object.entries(expected)) {
+    click(part(name));
+    const [group] = nodes('findings');
+    assert.deepEqual(listed(group, 'finding'), [words[status]], name);
+    assert.equal(group.closest('.egd-reader-notes'), null, 'the finding is not folded away');
+    assert.deepEqual(listed(origin(), 'finding'), [words[status]], name);
+    click(nodes('home')[0]);
+  }
+
+  // Nothing was measured, which is one of the three verdicts. The other view
+  // comes without any verdict and must not borrow that one.
+  const pending = await wikiCard(t, await comparedPlan(false));
+  assert.ok(Object.keys(expected).every(name => pending.nodes('part').length === 4 && pending.part(name).dataset.planStatus === 'unobserved'));
+  const unjudged = structuredClone(compared);
+  for (const row of unjudged.readerEvidence) delete row.planStatus;
+  const silent = await wikiCard(t, unjudged);
+  click(silent.nodes('time')[2]);
+  for (const name of Object.keys(expected)) {
+    assert.equal(silent.part(name).dataset.planStatus, undefined, name);
+    assert.equal(verdictOf(silent.part(name)), '', name);
+    click(silent.part(name));
+    assert.deepEqual([silent.nodes('findings').length, listed(silent.origin(), 'finding').length], [0, 0], name);
+    assert.doesNotMatch(silent.all(), /unobserved|없다는 뜻은 아니에요/, name);
+    click(silent.nodes('home')[0]);
+  }
+});
+
+test('A plan is still held against its measurement when that found nothing or could not tell', async t => {
+  const { nodes, part } = await wikiCard(t, await comparedPlan());
+  click(nodes('time')[2]);
+  assert.equal(nodes('table')[0].dataset.planOverlay, 'off');
+  click(nodes('plan-handle')[0]);
+  assert.equal(nodes('table')[0].dataset.planOverlay, 'on');
+  assert.match(nodes('plan-summary')[0].textContent, /^계획한 4개 중 실측 기록과 같은 부품 1개/);
+  const expected = { found: 'yes', absent: 'absent', unsure: 'unknown' };
+  assert.deepEqual(Object.keys(expected).map(name => part(name).dataset.planMatch), Object.values(expected));
+  const findings = { yes: '실측 기록과 일치해요', absent: '실측에서 없는 것으로 확인했어요', unknown: '실측과 일치하는지 확인되지 않았어요' };
+  for (const [name, match] of Object.entries(expected)) {
+    click(part(name));
+    const [detail] = nodes('plan-detail');
+    assert.equal(detail.dataset.match, match, name);
+    assert.equal(detail.querySelectorAll('.egd-reader-plan-finding')[0].textContent, findings[match], name);
+    assert.equal(detail.querySelectorAll('.egd-reader-plan-proof').length, match === 'yes' ? 1 : 0, name);
+    assert.equal(nodes('table')[0].dataset.planDetail, 'true');
+  }
+  click(part('unsure'));
+  assert.deepEqual([nodes('plan-detail').length, nodes('table')[0].dataset.planDetail], [0, undefined]);
+  // The measurement keeps the state of each part it looked at.
+  click(nodes('time')[1]);
+  assert.deepEqual(['found', 'absent', 'unsure'].map(name => part(name).dataset.observed), [undefined, 'absent', 'unsure']);
+  assert.deepEqual(['found', 'absent', 'unsure'].map(name => verdictOf(part(name))), ['', '없음', '미확인']);
+});
+
+// How many ways the plan of a view offers to hold it against its measurement,
+// after a change to the two frames that the reader is given.
+function planHandles(view, change = () => {}) {
+  const el = (tag, props, ...children) => new Element(tag, props, children);
+  const topic = MapV2.buildOntologyWorldLoopModel(structuredClone(view)).focusedTopic;
+  const frame = slice => topic.reader.timeline.find(f => f.slice === slice);
+  change(frame('future'), frame('present'));
+  const host = el('main');
+  ReaderModule.mountOntologyReaderPanel({ host, topics: [topic], resolve: id => id === topic.id ? topic : null, state: {}, el,
+    renderSubjectReader: ReaderModule.createOntologyReaderView({ el, svgEl: el }), isCurrent: () => true, T: MapV2.ONTOLOGY_HUMAN_MAP_TEXT.reader });
+  click(byTest(host, 'ontology-reader-time').find(n => n.dataset.readerKey === 'time:future'));
+  return byTest(host, 'ontology-reader-plan-handle').length;
+}
+
+test('Only a positive plan and a settled measurement of the same moment can form that comparison', async t => {
+  readerLayout(t);
+  const view = await comparedPlan();
+  const handles = change => planHandles(view, change);
+  assert.equal(handles(), 1);
+  const proof = (frame, i, change) => { frame.parts[i].proof = { ...frame.parts[i].proof, ...change }; };
+  for (const [label, change] of [
+    ['a plan part that is not positive', plan => proof(plan, 0, { state: 'no' })],
+    ['an open plan part', plan => proof(plan, 3, { state: 'unknown' })],
+    ['a state the reader does not know', (plan, seen) => proof(seen, 1, { state: 'maybe' })],
+    ['an absence that claims to be verified presence', (plan, seen) => proof(seen, 1, { verified: true })],
+    ['a presence nobody verified', (plan, seen) => proof(seen, 0, { verified: false })],
+    ['a stale measurement', (plan, seen) => proof(seen, 2, { stale: true })],
+    ['a simulated measurement', (plan, seen) => proof(seen, 2, { simulation: true })],
+    ['more matches than positive measurements', plan => { plan.planComparison = { ...plan.planComparison, matched: 2 }; }],
+  ]) assert.equal(handles(change), 0, label);
+});
+
+test('A link counts towards a match only when the measurement saw both of its ends', async t => {
+  readerLayout(t);
+  const view = await linkedPlan();
+  const linked = frame => frame.parts.flatMap(p => p.links.map(link => [p.proof.state, link.kind, frame.byKey.get(link.key).proof.state].join(' ')));
+  const report = relationsMatched => planHandles(view, (plan, seen) => {
+    assert.deepEqual(plan.planComparison, { observedAt: MEASURED_AT, matched: 2, total: 3, relationsMatched: 1, relationsTotal: 2 });
+    // The link of the missing system is still on record, but it proves nothing.
+    assert.deepEqual([linked(plan), linked(seen)], [['yes runs_on yes', 'yes runs_on yes'], ['yes runs_on yes', 'no runs_on yes']]);
+    plan.planComparison = { ...plan.planComparison, relationsMatched };
+  });
+  assert.deepEqual([0, 1, 2].map(report), [1, 1, 0]);
+  // Both systems were seen, but not the computer that their links lead to.
+  const lost = relationsMatched => planHandles(view, (plan, seen) => {
+    for (const [i, state] of ['no', 'yes', 'yes'].entries()) seen.parts[i].proof = { ...seen.parts[i].proof, state, verified: state === 'yes' };
+    assert.deepEqual(linked(seen), ['yes runs_on no', 'yes runs_on no']);
+    plan.planComparison = { ...plan.planComparison, relationsMatched };
+  });
+  assert.deepEqual([0, 1].map(lost), [1, 0]);
+});
+
+test('Disagreeing sources stand on the piece, below the scene and beside its evidence', async t => {
+  const view = await disputedProgram();
+  // Local bookkeeping of the server, planted at every depth it could reach.
+  for (const row of view.readerEvidence) if (row.conflicts) {
+    row.conflictGroup = 987654;
+    row.conflicts = row.conflicts.map(pair => ({ ...pair, conflictGroup: 987654, left: { ...pair.left, conflictGroup: 987654 } }));
+  }
+  const { nodes, part, origin, all } = await wikiCard(t, view);
+  assert.doesNotMatch(all(), /conflictGroup|987654/);
+  for (const name of ['settings', 'running']) {
+    assert.equal(part(name).dataset.conflict, 'true', name);
+    assert.match(part(name).getAttribute('aria-label'), /기록 엇갈림$/, name);
+  }
+  assert.deepEqual(['settings', 'running', 'quiet'].map(name => verdictOf(part(name))), ['기록 엇갈림', '없음 · 엇갈림', '']);
+  assert.deepEqual([part('running').dataset.observed, part('quiet').dataset.conflict], ['absent', undefined]);
+
+  const kinds = root => byTest(root, 'ontology-reader-conflict').map(n => n.dataset.kind);
+  const three = ['claim_vs_claim', 'claim_vs_observation', 'observation_vs_observation'];
+  // Both looks carry the disagreement between the documents. It is one fact.
+  const whole = origin();
+  assert.deepEqual(kinds(whole), [...three, ...three.slice(1)]);
+  const [settings, running] = whole.querySelectorAll('.egd-reader-origin-proof');
+  assert.deepEqual([kinds(settings), kinds(running)], [three, three.slice(1)]);
+  const clock = row => row.textContent.match(/관측 시각 (\d{4}\.\d\d\.\d\d \d\d:\d\d)/)[1];
+  const [seen, rerun] = [clock(settings), clock(running)];
+  assert.notEqual(seen, rerun);
+  const written = byTest(settings, 'ontology-reader-conflict')[0].textContent.match(/\d{4}\.\d\d\.\d\d \d\d:\d\d/)[0];
+  const lines = { claim_vs_claim: ['문서끼리 엇갈려요', '사용 설명서 · 존재 없음 · ' + written, '릴리스 노트 · 존재 있음 · ' + written],
+    claim_vs_observation: ['문서와 관측이 엇갈려요', '사용 설명서 · 존재 없음 · ' + written, '설정 확인 · 존재 확인됨 · ' + seen],
+    observation_vs_observation: ['관측끼리 엇갈려요', '설정 확인 · 존재 확인됨 · ' + seen, '실행 환경 확인 · 존재 없음 · ' + rerun] };
+  assert.deepEqual(byTest(settings, 'ontology-reader-conflict').map(n => n.children.map(c => c.textContent)), three.map(kind => lines[kind]));
+
+  // Each look still tells the whole story when it is read alone.
+  for (const name of ['settings', 'running']) {
+    click(part(name));
+    const [group] = nodes('findings');
+    assert.deepEqual(kinds(group), three, name);
+    assert.equal(group.closest('.egd-reader-notes'), null, name);
+    assert.deepEqual(kinds(origin()), three, name);
+    assert.doesNotMatch(all(), /conflictGroup|987654/, name);
+    click(nodes('home')[0]);
+  }
+  click(part('quiet'));
+  assert.equal(nodes('findings').length, 0);
+  assert.deepEqual(kinds(origin()), []);
+});
+
+test('A repeated document disagreement is folded only for the same target', () => {
+  const T = MapV2.ONTOLOGY_HUMAN_MAP_TEXT.reader;
+  const el = (tag, props, ...children) => new Element(tag, props, children);
+  const { findings } = ReaderModule.createOntologyReaderView({ el, svgEl: el });
+  const side = (source, state, observedAt = PLANNED_AT) => ({ source, state, observedAt });
+  const papers = { kind: 'claim_vs_claim', left: side('manual', 'no'), right: side('release_notes', 'yes') };
+  const part = (source, change = {}, conflicts = [papers]) => ({ label: '프로그램', conceptId: 'capability.runtime', layer: 'virtual', ...change,
+    proof: { at: MEASURED_AT, clock: '2025.04.02 09:00', aspect: '존재', source: source + ' · 세션', engine: 'Node.js', version: '1.3',
+      wasPlan: false, stale: false, simulation: false, conflicts, ...change.proof } });
+  const counts = (...parts) => findings(T, parts).map(rows => rows.length);
+  assert.deepEqual(counts(part('설정 확인'), part('실행 환경 확인')), [1, 0]);
+  // One source looks at one target once, so the other name is another target.
+  assert.deepEqual(counts(part('설정 확인'), part('설정 확인', { label: '다른 프로그램' })), [1, 1]);
+  for (const change of [{ conceptId: 'capability.hooks' }, { layer: 'physical' }, { proof: { engine: 'Codex' } }, { proof: { version: '1.4' } }])
+    assert.deepEqual(counts(part('설정 확인'), part('실행 환경 확인', change)), [1, 1], JSON.stringify(change));
+  assert.deepEqual(counts(part('설정 확인'), part('실행 환경 확인', {}, [{ ...papers, right: side('release_notes', 'yes', MEASURED_AT) }])), [1, 1]);
+  // Another scope is another target. A device names its own scope only once.
+  const at = ' · 관측 시각 2025.04.02 09:00';
+  const scoped = (...sources) => counts(...sources.map(source => part('', { proof: { source: source + at } })));
+  assert.deepEqual(scoped('설정 확인 · 작업 공간', '실행 환경 확인 · 세션'), [1, 1]);
+  assert.deepEqual(scoped('설정 확인 · 작업 공간', '설정 확인 · 세션', '실행 환경 확인 · 작업 공간', '실행 환경 확인 · 세션'), [1, 1, 0, 0]);
+  assert.deepEqual(scoped('장치 확인', '설정 확인 · 장치', '실행 환경 확인 · 세션'), [1, 0, 1]);
+  // Times read at the offset of the capture, not at this machine's.
+  const text = p => findings(T, [p])[0].map(row => row.textContent).join();
+  assert.equal(text(part('설정 확인')), '문서끼리 엇갈려요사용 설명서 · 존재 없음 · 2025.04.01 09:00릴리스 노트 · 존재 있음 · 2025.04.01 09:00');
+  assert.match(text(part('설정 확인', { proof: { clock: '2025.04.01 20:00' } })), /2025\.03\.31 20:00$/);
+  // An unknown word or clock is left out rather than printed raw.
+  for (const pair of [{ ...papers, kind: 'toString' }, { ...papers, kind: 'guess' }, { ...papers, left: side('token-canary', 'no') },
+    { ...papers, left: side('manual', 'constructor') }, { ...papers, right: side('release_notes', 'yes', 'soon') }])
+    assert.deepEqual(counts(part('설정 확인', {}, [pair])), [0], JSON.stringify(pair));
+  // A broken row is skipped. The rows around it still stand.
+  for (const broken of [null, undefined, 0, 'manual', true, [], {}])
+    for (const pair of [broken, { ...papers, left: broken }, { ...papers, right: broken }, { ...papers, left: broken, right: broken }])
+      assert.deepEqual(counts(part('설정 확인', {}, [pair, papers, pair]), part('실행 환경 확인', {}, [pair])), [1, 0], JSON.stringify(pair));
+  for (const conflicts of [null, 'claim_vs_claim', {}]) assert.deepEqual(counts(part('설정 확인', { proof: { conflicts } })), [0]);
+  for (const proof of [{ stale: true }, { simulation: true }, { wasPlan: true }]) assert.deepEqual(counts(part('설정 확인', { proof })), [0]);
+});
+
+test('A wiki that does not open says whether the link, the grant, a lock or the store is the cause', async t => {
+  const leak = /private|SELECT|locked|\.sqlite/;
+  const status = (code, status = 503) => () => ({ ...okRes({ code, error: 'SELECT private FROM /private/ontology.sqlite: database is locked' }), ok: false, status });
+  const failing = (name, message = 'http://127.0.0.1/private') => () => Promise.reject(Object.assign(new Error(message), { name }));
+  for (const [name, kind, failure] of [
+    ['the bridge is gone', 'offline', failing('TypeError', 'NetworkError at /private/ontology.sqlite')],
+    ['the read was aborted', 'offline', failing('AbortError')],
+    ['the answer broke off', 'offline', () => ({ ...okRes(null), json: failing('TypeError') })],
+    ['unauthorized', 'auth', () => ({ ok: false, status: 401 })],
+    ['forbidden', 'auth', status('ONTOLOGY_TOKEN_REQUIRED', 403)],
+    ['another profile', 'auth', status('ONTOLOGY_PROFILE_MISMATCH', 409)],
+    ['no profile', 'auth', status('ONTOLOGY_PROFILE_UNAVAILABLE')],
+    ['a lock', 'busy', status('ONTOLOGY_STORE_BUSY')],
+    ['a closed store', 'storage', status('ONTOLOGY_STORE_UNAVAILABLE')],
+    ['an unknown code', 'storage', status('constructor')],
+    ['a broken answer', 'storage', () => ({ ...okRes(null), json: failing('SyntaxError') })],
+  ]) await t.test(name, async t => {
+    let failed = true;
+    const graph = wikiSourceGraph();
+    const { body, card } = await mountCard(t, { graph, initial: { viewMode: 'list' },
+      respond: url => url === wikiUrl && (failed ? failure() : okRes(publicReaderGraph())) });
+    click(sourceButton(body, 'wiki'));
+    await settled();
+    assertWikiFailure(body, kind);
+    assert.doesNotMatch(JSON.stringify(serializeTree(body)), leak);
+    assert.equal(card._ontologyGraph, kind === 'auth' ? null : graph, 'only a denial takes the personal graph');
+    failed = false;
+    click(sourceButton(body, 'retry'));
+    await settled();
+    assert.equal(sourceButton(body, 'failed'), undefined);
+    assert.ok(byTest(wikiHost(body), 'ontology-reader').length);
+    assert.equal(sourceButton(body, 'refresh').textContent, readerText.refreshSource);
+  });
+  assert.equal(new Set(Object.values(wikiFailures)).size, 4);
+});
+
+test('A wiki read past its time limit is offline, and a fault while drawing the answer is not', async t => {
+  let broken = false;
+  const { body } = await mountCard(t, { graph: wikiSourceGraph(), initial: { viewMode: 'list' },
+    respond: (url, { signal } = {}) => url === wikiUrl && (broken ? okRes(publicReaderGraph())
+      : new Promise((_, reject) => signal.addEventListener('abort', () => reject(signal.reason)))),
+    links: { readerModule: () => ({ ...ReaderModule, renderWikiReaderPanel(options) {
+      if (broken) throw new TypeError('a drawing fault');
+      return ReaderModule.renderWikiReaderPanel(options);
+    } }) } });
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const turn = () => new Promise(resolve => setImmediate(resolve));
+  click(sourceButton(body, 'wiki'));
+  await turn();
+  t.mock.timers.tick(7999);
+  await turn();
+  assert.ok(sourceButton(body, 'loading'));
+  t.mock.timers.tick(1);
+  await turn();
+  assertWikiFailure(body, 'offline');
+  broken = true;
+  click(sourceButton(body, 'retry'));
+  await turn();
+  assertWikiFailure(body, 'storage');
+});
+
+test('The personal search can be emptied beside its field, and one press brings the scene back from any filter', async t => {
+  const { focused } = readerLayout(t);
+  const { body, card } = await mountCard(t, { graph: readerGraph(), initial: { viewMode: 'list' } });
+  const v2 = card._ontologyState._mapV2;
+  const one = id => byTest(body, id)[0];
+  const search = () => one('ontology-human-search'), clear = () => one('ontology-human-search-clear-inline');
+  const type = (value, event = {}) => { search().value = value; search().dispatch('input', { target: search(), ...event }); };
+  const scene = () => byTest(body, 'ontology-reader').length;
+  assert.equal(scene(), 1);
+  assert.equal(clear().hidden, true);
+  assert.equal(one('ontology-human-filter-reset'), undefined);
+
+  type('MacBook');
+  assert.equal(scene(), 0, 'a search lists the matches');
+  assert.ok(byTest(body, 'ontology-human-entry').length);
+  assert.equal(one('ontology-human-empty'), undefined);
+  assert.equal(clear().hidden, false, 'offered while there are matches');
+  assert.equal(clear().getAttribute('aria-label'), '검색어 지우기');
+  let kept = 0;
+  clear().dispatch('mousedown', { preventDefault() { kept++; } });
+  assert.equal(kept, 1, 'pressing it leaves the field focused');
+  click(clear());
+  assert.deepEqual([v2.searchQuery, scene(), clear().hidden], ['', 1, true]);
+  assert.equal(focused.at(-1)[0], search());
+
+  // An unfinished syllable is a search to clear as well. Emptying the field
+  // ends the draft, and its last event still carries the old text.
+  search().dispatch('compositionstart');
+  type('맥', { isComposing: true });
+  assert.equal(clear().hidden, false);
+  const composing = search();
+  Object.defineProperty(composing, 'value', { configurable: true, get: () => '맥',
+    set() { delete composing.value; composing.dispatch('compositionend', { target: { value: '맥' } }); } });
+  click(clear());
+  assert.deepEqual([v2.searchQuery, v2.searchComposing, scene()], ['', false, 1]);
+
+  const reset = () => one('ontology-human-filter-reset');
+  for (const [name, change] of [
+    ['search', () => type('MacBook')],
+    ['one time', () => Object.assign(v2, { humanSliceFilter: 'present' })],
+    ['conflicts', () => Object.assign(v2, { humanFilter: 'conflicts' })],
+    ['hidden earlier plans', () => Object.assign(v2, { humanHideSuperseded: true })],
+    ['all of them', () => { Object.assign(v2, { humanFilter: 'conflicts', humanSliceFilter: 'future', humanHideSuperseded: true }); type('없는 말'); }],
+  ]) {
+    change();
+    card._ontologyRender();
+    if (name !== 'hidden earlier plans') assert.equal(scene(), 0, name);
+    assert.equal(reset().textContent, '필터 초기화', name);
+    assert.equal(reset().parentNode, one('ontology-human-filters'), name);
+    click(reset());
+    assert.deepEqual([v2.searchQuery, v2.humanFilter, v2.humanSliceFilter, v2.humanHideSuperseded], ['', 'all', 'all', false], name);
+    assert.deepEqual([scene(), reset(), search().value], [1, undefined, undefined], name);
+    assert.equal(focused.at(-1)[0].dataset.testid, 'ontology-human-topic', name);
+  }
+});
+
+test('The text of the personal search ends before its clear button, which takes no room of its own', async t => {
+  readerLayout(t);
+  const { body, card } = await mountCard(t, { graph: readerGraph(), initial: { viewMode: 'list' } });
+  const v2 = card._ontologyState._mapV2;
+  const search = () => byTest(body, 'ontology-human-search')[0], clear = () => byTest(body, 'ontology-human-search-clear-inline')[0];
+  const now = () => [search().style.paddingInlineEnd, clear().hidden];
+  assert.deepEqual(now(), ['5px', true]);
+
+  // A draft keeps the same field, so the room has to follow the live text.
+  const field = search();
+  field.dispatch('compositionstart');
+  field.dispatch('input', { target: { value: '맥' }, isComposing: true });
+  assert.equal(search(), field);
+  assert.deepEqual(now(), ['30px', false]);
+  field.dispatch('input', { target: { value: '' }, isComposing: true });
+  assert.deepEqual(now(), ['5px', true]);
+  field.dispatch('compositionend', { target: { value: 'MacBook' } });
+  assert.notEqual(search(), field);
+  assert.deepEqual(now(), ['30px', false], 'a field drawn with a search in it');
+  click(clear());
+  assert.deepEqual(now(), ['5px', true]);
+  v2.searchQuery = 'MacBook';
+  card._ontologyRender();
+  assert.deepEqual(now(), ['30px', false]);
+
+  const { style } = clear();
+  const px = value => { assert.match(value, /^-?\d+px$/); return Number.parseInt(value, 10); };
+  assert.deepEqual([style.width, style.minWidth, style.height, style.minHeight], Array(4).fill('22px'), 'inside the 25.6px between the borders');
+  const gap = px(clear().parentNode.style.gap);
+  assert.equal(gap + px(style.marginInlineStart) + px(style.width), 0, 'what follows stays where it was');
+  // Both measured back from the outer end of the field. A focus ring adds 4px.
+  const near = -(gap + px(style.marginInlineStart) + px(style.insetInlineStart));
+  assert.ok(near - px(style.width) >= 1, 'clear of the end border');
+  assert.ok(px(search().style.paddingInlineEnd) + 1 >= near + 4, 'the text ends before the button and its ring');
+  assert.deepEqual(Object.keys(style).filter(key => key.startsWith('background')), [], 'the stylesheet paints rest and hover');
+});
+
+// Three subjects: two looks and two documents that disagree, a computer whose
+// planned system was not found, and one that nothing speaks against.
+async function markedTopics() {
+  const { record, take, view } = await capabilityRecords();
+  record('program', 'document_claim', 'manual', 'no', PLANNED_AT);
+  record('program', 'document_claim', 'release_notes', 'yes', PLANNED_AT);
+  take('present', [['settings', record('program', 'observation', 'inspection', 'yes', MEASURED_AT)]]);
+  for (const [timeSlice, kind, source, at, state] of [['future', 'plan', 'roadmap', PLANNED_AT, 'yes'], ['present', 'observation', 'device', MEASURED_AT, 'no']]) {
+    const part = (target, change, found = 'yes') => record(target, kind, source, found, at, { provider: 'apple', environment: 'device', ...change });
+    take(timeSlice, [['host', part('mac15-4', { feature: 'computer', layer: 'physical', version: 'unversioned' })],
+      ['system', part('macos', { feature: 'operating-system', version: '14.2' }, state), 'host']],
+    { subject: 'local-workspace', concept: 'development-workspace' });
+  }
+  take('present', [['quiet', record('quiet', 'observation', 'inspection', 'yes', MEASURED_AT)]], { subject: 'workspace-wiki-settings' });
+  return view();
+}
+
+test('The wiki narrows its topics to disagreement, absence or a name without losing the place in the others', async t => {
+  let view = await markedTopics();
+  const { body, requests } = await mountCard(t, { graph: wikiSourceGraph(), initial: { viewMode: 'list' },
+    respond: url => url === wikiUrl && okRes(view) });
+  click(sourceButton(body, 'wiki'));
+  assert.equal(byTest(body, 'ontology-wiki-filters')[0].hidden, true, 'nothing to filter while reading');
+  await settled();
+  const filter = name => byTest(body, 'ontology-wiki-filter-' + name)[0];
+  const nodes = kind => byTest(wikiHost(body), 'ontology-reader-' + kind);
+  const topics = () => nodes('subject').map(n => n.textContent);
+  const pressed = () => ['all', 'marked'].map(name => filter(name).getAttribute('aria-pressed'));
+  const type = value => { filter('name').value = value; filter('name').dispatch('input', { target: filter('name') }); };
+  const gaps = String(filter('all').parentNode.style.gap).split(' ').map(Number.parseFloat);
+  assert.ok(gaps.every(gap => gap >= 6), 'a 4px focus ring stays clear of the next button, beside it or above');
+  assert.equal(filter('all').textContent, '전체');
+  assert.equal(filter('marked').textContent, '엇갈림·없음');
+  assert.equal(topics().length, 3);
+  assert.deepEqual(pressed(), ['true', 'false']);
+  assert.equal(wikiHost(body).children.includes(filter('all').parentNode), false, 'the reader redraws its host, not the filters');
+
+  // Leave a pin on the quiet topic, which the filter then takes out of view.
+  const model = MapV2.buildOntologyWorldLoopModel(view, {});
+  const quiet = model.topics.findIndex(topic => !MapV2.buildOntologyWorldLoopModel(view, { subjectId: topic.id })
+    .focusedTopic.reader.timeline.some(f => f.parts.some(p => p.proof.state === 'no' || p.proof.conflicts || p.proof.planStatus === 'verified_absent')));
+  const quietId = model.topics[quiet].id;
+  const labels = new Map(model.topics.map(topic => [topic.id, topic.label]));
+  const openQuiet = () => {
+    for (const [i] of topics().entries()) {
+      click(nodes('subject')[i]);
+      if (nodes('part').some(n => n.dataset.readerKey.endsWith('.quiet'))) return;
+    }
+    assert.fail('the quiet topic is listed');
+  };
+  openQuiet();
+  click(nodes('part')[0]);
+  click(nodes('keep')[0]);
+  assert.equal(nodes('pin').length, 1);
+
+  const reads = requests.length;
+  click(filter('marked'));
+  assert.deepEqual(pressed(), ['false', 'true']);
+  assert.equal(topics().length, 2);
+  const seen = topics().map((_, i) => { click(nodes('subject')[i]); return JSON.stringify(serializeTree(wikiHost(body))); });
+  assert.ok(seen.every(html => !html.includes('.quiet') && /"conflict":"true"|"observed":"absent"/.test(html)), 'each topic shows its mark');
+  const scene = nodes('scene')[0] || byTest(wikiHost(body), 'ontology-reader')[0];
+  type('  ');
+  assert.equal(nodes('scene')[0] || byTest(wikiHost(body), 'ontology-reader')[0], scene, 'the same topics are not drawn again');
+
+  type('작업 환경');
+  assert.equal(byTest(wikiHost(body), 'ontology-reader').length, 1);
+  assert.equal(topics().length, 0, 'a single topic needs no list');
+  type('없는 이름');
+  assert.equal(byTest(wikiHost(body), 'ontology-reader').length, 0);
+  assert.equal(byTest(body, 'ontology-wiki-filter-empty')[0].getAttribute('role'), 'status');
+  filter('name').dispatch('input', { target: { value: '작ㅇ' }, isComposing: true });
+  assert.equal(byTest(body, 'ontology-wiki-filter-empty').length, 1, 'a draft waits for its syllable');
+
+  // The choice stays through a refresh, and applies to what that one brings.
+  click(sourceButton(body, 'refresh'));
+  await settled();
+  assert.equal(filter('name').getAttribute('value'), '없는 이름');
+  assert.deepEqual(pressed(), ['false', 'true']);
+  assert.equal(byTest(body, 'ontology-wiki-filter-empty').length, 1);
+  click(filter('all'));
+  assert.deepEqual([pressed(), filter('name').value, topics().length], [['true', 'false'], '', 3]);
+  openQuiet();
+  assert.equal(nodes('pin').length, 1, 'the pin is still there');
+  assert.equal(labels.has(quietId), true);
+  assert.equal(requests.length, reads + 2, 'filters read nothing: only the refresh did');
+
+  // A filter left behind by an earlier panel cannot redraw a later one.
+  const old = filter('marked');
+  view = publicReaderGraph();
+  click(sourceButton(body, 'refresh'));
+  await settled();
+  click(old);
+  assert.equal(byTest(body, 'ontology-wiki-filters')[0].hidden, true, 'one topic leaves nothing to choose from');
+  assert.equal(byTest(wikiHost(body), 'ontology-reader').length, 1);
+});
+
+test('A restored binding opens on graph or list, whichever was in use, and on nothing else that was held', async t => {
+  for (const [name, state, expected] of [
+    ['graph', { viewMode: 'graph' }, 'graph'],
+    ['list', { viewMode: 'list' }, 'list'],
+    ['timeline from the list', { viewMode: 'timeline', prevNonTimelineViewMode: 'list', humanResourceTimeline: true }, 'list'],
+    ['agent memory', { viewMode: 'wiki', prevNonTimelineViewMode: 'wiki' }, 'graph'],
+    ['an unknown view', { viewMode: 'secret-view' }, 'graph'],
+  ]) await t.test(name, async t => {
+    let denied = false;
+    const { body, card } = await mountCard(t, { graph: readerGraph(),
+      respond: url => denied && !url.endsWith('binding.json') && { ok: false, status: 403 } });
+    Object.assign(card._ontologyState._mapV2, state, { searchQuery: 'private words', humanSubjectId: 'private-subject',
+      graphSelectedNodeId: 'private-node', humanFilter: 'conflicts' });
+    denied = true;
+    await card._ontologyReload();
+    assert.equal(card._ontologyGraph, null);
+    assert.equal(byTest(body, 'ontology-human-map').length, 0);
+    assert.deepEqual(card._ontologyState._mapV2, { viewMode: expected, prevNonTimelineViewMode: expected });
+    denied = false;
+    await card._ontologyReload();
+    const [map] = byTest(body, 'ontology-human-map');
+    assert.equal(map.dataset.viewMode, expected);
+    assert.doesNotMatch(JSON.stringify(serializeTree(body)), /private|secret-view/);
+    assert.ok(byTest(body, expected === 'graph' ? 'ontology-visual-graph' : 'ontology-reader').length);
+  });
 });

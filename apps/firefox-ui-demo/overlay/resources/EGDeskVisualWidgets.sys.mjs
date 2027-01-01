@@ -243,6 +243,7 @@ const MAX_ARTBOARD_SVG_DEPTH = 8;
 const MAX_ARTBOARD_SVG_VISITED = 2048;
 const MAX_ARTBOARD_SVG_NUM_LEN = 24;
 const MAX_ARTBOARD_SVG_VIEWBOX_LEN = 96;
+const DEFAULT_ARTBOARD_VIEWBOX = '0 0 360 240';
 
 function safePrimitiveString(raw) {
   if (typeof raw === 'string') return raw;
@@ -272,6 +273,7 @@ const ARTBOARD_WARNING_MESSAGES = Object.freeze({
   'raw-hex-color': (where, tag, subject) => `${where} <${tag}> ${subject}: raw #hex 색은 쓸 수 없어 속성을 제거했습니다(부모 색을 따릅니다). var(--egd-*) 토큰을 쓰세요.`,
   'non-token-color': (where, tag, subject) => `${where} <${tag}> ${subject}: 허용되지 않은 색이라 속성을 제거했습니다. none · transparent · currentColor · var(--egd-*) · 같은 svg 안 url(#id)만 쓸 수 있습니다.`,
   'unresolved-ref': (where, tag, subject) => `${where} <${tag}> ${subject}: 같은 svg 안에 정의된 id 가 없어 참조를 제거했습니다.`,
+  'no-frame': (where) => `${where}: 그림의 크기(viewBox)를 읽지 못해 "${DEFAULT_ARTBOARD_VIEWBOX}" 틀로 그렸습니다. 그 밖으로 나간 부분은 보이지 않습니다. ${where}.viewBox 에 그림 전체가 드는 "0 0 너비 높이"를 적어 다시 보내세요.`,
   'duplicate-id': (where, tag, subject) => `${where} <${tag}> ${subject}: 같은 svg 안에서 id 가 겹쳐 뒤쪽 id 를 제거했습니다.`,
 });
 
@@ -358,27 +360,31 @@ function sanitizeArtboardSvgNode(raw, budget, depth) {
   return out;
 }
 
+function cleanArtboardViewBox(raw) {
+  const text = Array.isArray(raw) && raw.length === 4 ? raw.map(safePrimitiveString).join(' ') : raw;
+  if (typeof text !== 'string' || text.length > 256) return '';
+  const viewBox = text.trim().replace(/\s*,\s*|\s+/g, ' ');
+  if (viewBox.length > MAX_ARTBOARD_SVG_VIEWBOX_LEN || !SAFE_VIEWBOX_RE.test(viewBox)) return '';
+  const [x, y, width, height] = viewBox.split(' ').map(Number);
+  return Math.abs(x) <= 100000 && Math.abs(y) <= 100000 && width > 0 && width <= 10000 && height > 0 && height <= 10000
+    ? viewBox
+    : '';
+}
+
+// 그림의 틀(viewBox)을 읽는다. 제자리는 svg.viewBox 지만, svg 를 다른 노드처럼 적어 attrs 에 넣거나 너비·높이만 적는 AI 도 있다.
+// 못 읽으면 빈 글을 돌려준다(여기서 지어내지 않는다).
+export function readArtboardViewBox(raw) {
+  if (!raw || typeof raw !== 'object') return '';
+  const attrs = raw.attrs && typeof raw.attrs === 'object' ? raw.attrs : {};
+  const size = key => safePrimitiveString(raw[key] ?? attrs[key]).trim().replace(/px$/i, '');
+  return cleanArtboardViewBox(raw.viewBox)
+    || cleanArtboardViewBox(attrs.viewBox)
+    || cleanArtboardViewBox(`0 0 ${size('width')} ${size('height')}`);
+}
+
 export function sanitizeArtboardSvg(raw, budget = { count: 0 }) {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
-  const rawVb = typeof raw.viewBox === 'string' && raw.viewBox.length <= 256
-    ? raw.viewBox.trim().replace(/\s+/g, ' ')
-    : '0 0 360 240';
-  let viewBox = '0 0 360 240';
-  if (rawVb.length <= MAX_ARTBOARD_SVG_VIEWBOX_LEN && SAFE_VIEWBOX_RE.test(rawVb)) {
-    const parts = rawVb.split(' ').map(Number);
-    if (
-      parts.length === 4
-      && parts.every(Number.isFinite)
-      && Math.abs(parts[0]) <= 100000
-      && Math.abs(parts[1]) <= 100000
-      && parts[2] > 0
-      && parts[2] <= 10000
-      && parts[3] > 0
-      && parts[3] <= 10000
-    ) {
-      viewBox = rawVb;
-    }
-  }
+  const viewBox = readArtboardViewBox(raw);
   const rawChildren = Array.isArray(raw.children) ? raw.children : [];
   const children = [];
   for (const child of rawChildren) {
@@ -387,7 +393,8 @@ export function sanitizeArtboardSvg(raw, budget = { count: 0 }) {
     if (cleanChild) children.push(cleanChild);
   }
   if (!children.length) return null;
-  return { viewBox, children };
+  if (!viewBox) noteArtboardWarning(budget, { code: 'no-frame', tag: 'svg', attr: 'viewBox', value: raw.viewBox });
+  return { viewBox: viewBox || DEFAULT_ARTBOARD_VIEWBOX, children };
 }
 
 // 임시 이름: 한 svg(최상위 도식 하나 또는 패널 하나) 안의 id · 참조를 정리한다.
@@ -1748,6 +1755,24 @@ function computeMatrixColumnWidths(widget) {
     columnWidths.push(Math.max(clamped, Math.min(maxDataColW, Math.ceil(headerW))));
   }
 
+  // A 320px card has room for three 96px columns. Keep the full width for
+  // long labels, badges, and identifiers that would be split mid-word.
+  const available = colMin - padX2;
+  const fitsTwoLines = text => {
+    if (/[\r\n]/.test(text)) return false;
+    const width = estimateVisualTextWidthPx(text, cellFs);
+    if (width <= available) return true;
+    if (width > 2 * available + estimateVisualTextWidthPx(' ', cellFs)) return false;
+    const words = text.trim().split(/\s+/);
+    return words.some((_, i) => i > 0 &&
+      estimateVisualTextWidthPx(words.slice(0, i).join(' '), cellFs) <= available &&
+      estimateVisualTextWidthPx(words.slice(i).join(' '), cellFs) <= available);
+  };
+  if (dataColCount <= 2 && widget.columns.every(col => estimateVisualTextWidthPx(col, headerFs) <= available) &&
+      widget.rows.every(row => !row.recommended && estimateVisualTextWidthPx(row.label, cellFs) <= available &&
+        row.cells.every(cell => fitsTwoLines(cell?.text || '')))) {
+    columnWidths.fill(colMin);
+  }
   const tableMinWidth = columnWidths.reduce((sum, w) => sum + w, 0);
   const headerNeedsWrap = [false];
   let maxHeaderLines = 1;
@@ -1977,6 +2002,16 @@ function parseSvgViewBoxDims(viewBox) {
   return { width: 360, height: 240 };
 }
 
+// The smallest sheet a drawing can still be read on, up to the usual 160 px: a low, wide one would have an empty band above and below it.
+function artboardStageFloor(svg) {
+  const { width, height } = parseSvgViewBoxDims(svg.viewBox);
+  let smallest = 14;
+  const read = nodes => { for (const node of nodes || []) { const size = Number.parseFloat(node.attrs?.['font-size']); if (node.tag === 'text' && size > 0) smallest = Math.min(smallest, size); read(node.children); } };
+  read(svg.children);
+  const scale = Math.min(1, 760 / width), least = Math.min(1, Math.max(0.72, 10.5 / (smallest * scale)));
+  return { width: Math.ceil(Math.min(760, width) * least), height: Math.min(160, Math.max(64, Math.round(height * scale * least) + 22)) };
+}
+
 /**
  * Compute recommended card dimensions and inner layout metrics for any widget spec.
  * Used by Whole-Board-Aware placement and set onto rendered widget roots via data attributes.
@@ -2057,14 +2092,17 @@ export function computeWidgetRecommendedSize(rawSpec) {
       const topSvgH = topDims
         ? Math.round((topDims.height / Math.max(1, topDims.width)) * Math.min(innerW - 16, 760))
         : 0;
+      const sheet = topDims && !panelCount ? artboardStageFloor(widget.svg) : null;
+      const low = !!sheet && sheet.height < 160; // the card is as high as the drawing needs
       const innerH = (widget.badge ? 30 : 0)
-        + (topDims ? Math.max(160, Math.min(380, topSvgH)) + 16 : 0)
+        + (topDims ? Math.max(low ? sheet.height : 160, Math.min(380, topSvgH)) + 16 : 0)
         + (panelCount > 0 ? panelH + 16 : 0)
         + (widget.footer ? 38 : 0);
       const width = clamp(Math.max(innerW + CARD_BODY_PAD_X, titleMinW, 540), 460, 1180);
-      const height = clamp(CARD_CHROME_HEADER_PX + CARD_BODY_PAD_Y + subtitleH + innerH + 12, 280, 820);
-      const minWidth = Math.max(380, Math.min(width, panelCount > 1 ? Math.ceil(width * 0.75) : 420));
-      const minHeight = Math.max(240, Math.min(height, Math.ceil(height * 0.78)));
+      const height = clamp(CARD_CHROME_HEADER_PX + CARD_BODY_PAD_Y + subtitleH + innerH + 12, low ? 170 : 280, 820);
+      const minWidth = Math.max(380, Math.min(width, panelCount > 1 ? Math.ceil(width * 0.75) : Math.max(420, sheet ? sheet.width + CARD_BODY_PAD_X + 24 : 0)));
+      const least = low ? Math.max(150, CARD_CHROME_HEADER_PX + CARD_BODY_PAD_Y + subtitleH + (widget.badge ? 30 : 0) + sheet.height + (widget.footer ? 38 : 0)) : 240;
+      const minHeight = Math.max(Math.min(240, least), Math.min(height, Math.ceil(height * 0.78)));
       return {
         width,
         height,
@@ -4025,15 +4063,16 @@ export function renderVisualWidget(doc, rawSpec, callbacks = {}) {
         const stage = el(doc, 'div', { className: 'egd-artboard-canvas-stage' });
         const fullSvg = renderArtboardSvgTree(doc, widget.svg, 'egd-artboard-svg egd-artboard-svg-full', `${idScope}-s0-`);
         stage.appendChild(fullSvg);
+        const floor = widget.panels.length ? null : { 'box-sizing': 'border-box', 'min-height': `${artboardStageFloor(widget.svg).height}px` };
+        for (const [prop, value] of Object.entries(floor || {})) setArtboardStyleProp(stage.style, prop, value);
         structuralNodes.push([stage, {
           flex: '1 1 0',
-          'min-height': widget.panels.length ? '0' : '160px',
+          ...(floor ? {} : { 'min-height': '0', 'box-sizing': 'border-box' }),
           padding: '8px',
           display: 'flex',
           'align-items': 'center',
           'justify-content': 'center',
           overflow: 'hidden',
-          'box-sizing': 'border-box',
         }]);
         structuralNodes.push([fullSvg, {
           width: '100%',

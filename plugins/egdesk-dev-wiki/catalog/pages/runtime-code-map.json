@@ -1,0 +1,86 @@
+{
+  "version": 3,
+  "about": "코드 지도에서 메서드 메모와 대상 작업 폴더를 찾는 규약",
+  "pages": [
+    {
+      "id": "protocol/code-map-symbol-staleness",
+      "kind": "protocol",
+      "area": "tools",
+      "rankTier": 4,
+      "docStatus": "Locked",
+      "title": "고친 메서드의 메모만 낡았다고 표시하기",
+      "readWhen": "코드 지도에서 한 메서드를 편집했는데 같은 클래스와 다른 메서드 메모의 상태를 볼 때",
+      "aliases": [
+        "map_note_update",
+        "file#Class.method",
+        "code-map symbol hash",
+        "메서드별 지문"
+      ],
+      "summary": "심볼별로 자기 줄을 확인하며 확인한 메모의 stale은 눈으로 검토한 뒤 푼다.",
+      "body": [
+        "- 메서드 지문은 자기 범위, 클래스 지문은 메서드 본문을 뺀 범위다. 메서드 본문을 고치면 해당 메서드와 파일 메모가 stale이 되고 다른 메서드와 클래스는 자기 범위가 그대로면 유지된다.",
+        "- 편집 전 Claude는 old_string, Codex는 패치가 지운 줄과 추가 문맥으로 연결한다. 셸 편집은 이 훅이 잡지 않는 경우가 있어 증분 scan에서 blob을 다시 대조한다. 여러 사본의 공유 DB에서는 마지막으로 훑은 사본이 기준이다.",
+        "- 수동 검토 뒤 map_note_update에 confirm 또는 replaces를 쓴다. code-map의 선택 Stop은 기본 꺼짐이며 on에서 그 세션의 같은 미확인 메모를 한 번만 다룬다."
+      ],
+      "sources": [
+        {
+          "path": "plugins/code-map/README.md",
+          "headings": [
+            "메서드 단위 메모",
+            "Stop 점검(기본 꺼짐)",
+            "한계(v0)"
+          ],
+          "sha256": "bbebc85d5aa3a6a0f20db68e98462d99d52d1598a658f2499803b133d12dc4e1"
+        }
+      ],
+      "links": [
+        "rule/code-map-plugin"
+      ]
+    },
+    {
+      "id": "protocol/code-map-mcp-working-root",
+      "kind": "protocol",
+      "area": "tools",
+      "rankTier": 4,
+      "docStatus": "Locked",
+      "title": "코드 지도 MCP에 작업 폴더 넘기기",
+      "readWhen": "map_search가 저장소를 못 찾거나 Codex 플러그인 폴더에서 뜬 MCP에 cwd를 전달할 때",
+      "aliases": [
+        "code_map.py codex-config",
+        "CODE_MAP_DB",
+        "map_search cwd",
+        "code-map repository root"
+      ],
+      "summary": "플러그인 폴더에서 뜬 코드 지도 도구에는 호출할 작업 사본의 cwd를 준다.",
+      "body": [
+        "- Codex plugin folder에서 뜬 code-map은 호출의 cwd로 작업 저장소를 확인한다. 같은 git-common-dir의 지도면 worktree가 달라도 메모는 공유하며 CODE_MAP_DB로 파일을 지정할 수 있다.",
+        "- scan은 git 구조와 변경된 심볼을 재구성한다. export/import는 의미 메모를 이동하며 같은 ID는 updated_at이 더 새 기록만 받는다. 파일 메모는 4,000자 한도이고 기술 비밀값은 거절한다.",
+        "- 편집 훅은 지도 DB를 먼저 만들지 않고 실패하면 출력 없이 지나간다. 설치 선언 뒤 Codex /hooks에서 신뢰와 활성 상태를 확인한다. Claude와 Codex의 설치와 관련 설정은 각 엔진의 로더를 따른다.",
+        "- plugins/code-map/bin/code-map codex-config로 만든 MCP와 훅은 같은 실행기를 쓴다. 위키의 파일 메모도 러스트 wiki-note로 읽었던 판을 대조하고, 다른 사람이 먼저 고쳤으면 다시 읽는다. 지원하는 실행 파일이 없을 때만 쓰기 전에 Python을 고른다.",
+        "- EG-Desk 안에서는 EGDESK_CODEMAP_RUST=on인 일반 작업 대화에 한해 Codex와 Claude가 읽기 도구 세 가지와 파일 메모, 활성 제품 개념을 받는다. 작업 폴더는 대화가 정하고, 파일 지문이 다르면 개념을 싣지 않는다. 제안과 확정은 따로 표시한다."
+      ],
+      "sources": [
+        {
+          "path": "plugins/code-map/README.md",
+          "headings": [
+            "Codex",
+            "명령줄",
+            "저장",
+            "지키는 것"
+          ],
+          "sha256": "a5e45f7fe8c2bd5d69b631ac653b4730ee14a9413867976b8e860d84be706b85"
+        },
+        {
+          "path": "apps/firefox-ui-demo/docs/AGENT_LLM_WIKI_DESIGN.md",
+          "headings": [
+            "14.6 단계 (라운드 단위 제안)"
+          ],
+          "sha256": "de8fd2e714c67635e3f35dac4d5cfeb4a64a889232be58455b893ccf207cd3dc"
+        }
+      ],
+      "links": [
+        "rule/code-map-plugin"
+      ]
+    }
+  ]
+}

@@ -5,7 +5,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { PassThrough } from 'node:stream'
 
-import { createEgdeskMcpServer } from './egdesk-mcp-core.mjs'
+import { createEgdeskMcpServer, fitGuidanceContextToBudget } from './egdesk-mcp-core.mjs'
 import { startEgdeskStdioMcp } from './egdesk-mcp-stdio.mjs'
 import {
   createAntigravitySingleToolRpcWrapper,
@@ -36,6 +36,116 @@ async function guidance(routes) {
 }
 
 const ids = cards => cards.map(card => card.cardId)
+
+test('첫 안내가 지금 화면에 걸친 카드와 화면 밖 선택, 저장된 위젯을 구별한다', async () => {
+  const { body: { context }, text } = await guidance({
+    '/health': { process: { screens: 1 } },
+    '/v1/desk/inspect': { ok: true, live: true, board: { id: 'here' }, selectedCardId: 'away', cards: [
+      { id: 'chat', kind: 'chat', title: '작업 대화', inView: false, side: '위쪽', seenPart: 0.88 },
+      { id: 'widget', kind: 'widget', title: '비교', inView: false, side: '오른쪽', seenPart: 0.55 },
+      { id: 'away', kind: 'memo', title: '선택한 메모', inView: false, side: '왼쪽' },
+      { id: 'other', boardId: 'elsewhere', inView: true, title: '다른 방 위젯' },
+    ] },
+    '/v1/brief/context': { board: { id: 'here' }, cards: [
+      { cardId: 'chat', title: '예전에 저장한 제목' }, { cardId: 'closed', kind: 'widget', title: '이미 닫은 표' },
+    ] },
+    '/v1/desk/current': { state: { cards: [{ id: 'old', type: 'widget', title: '저장본 그림' }] } },
+  })
+  assert.deepEqual(ids(context.visibleCards), ['chat', 'widget'])
+  assert.equal(context.visibleCardsCount, 2)
+  assert.deepEqual(context.visibleCards.map(c => [c.inView, c.seenPart, c.side]), [[false, 0.88, '위쪽'], [false, 0.55, '오른쪽']])
+  assert.deepEqual(context.screenEvidence, { source: 'desk_inspect', image: false, onCanvas: 3, inView: 0, partial: 2 })
+  assert.deepEqual(ids(context.selectedCards), ['away'])
+  assert.equal(context.selectedCards[0].inView, false)
+  assert.match(context.note, /화면 이미지/)
+  assert.doesNotMatch(text, /저장본 그림|다른 방 위젯|이미 닫은 표|예전에 저장한 제목/)
+  const trimmed = fitGuidanceContextToBudget(context, { cardsBudgetBytes: 134 })
+  assert.deepEqual(ids(trimmed.selectedCards), ['away'])
+  assert.equal(trimmed.visibleCards.length, 0)
+  assert.equal(trimmed.visibleCardsCount, 2)
+})
+
+test('실시간 위치가 있으면 보이는 카드부터 세고, 다른 자료에만 있는 가림 표시는 유지한다', async () => {
+  const { body: { context }, text } = await guidance({
+    '/v1/desk/inspect': { ok: true, live: true, cards: [
+      ...Array.from({ length: 65 }, (_, i) => ({ id: 'off-' + i, kind: 'memo', inView: false, side: '위쪽' })),
+      { id: 'here', kind: 'browser', title: '가릴 창 제목', host: 'example.com', inView: true },
+    ] },
+    '/v1/brief/context': { cards: [{ cardId: 'here', kind: 'browser', opaque: true }] },
+  })
+  assert.deepEqual(ids(context.visibleCards), ['here'])
+  assert.equal(context.visibleCards[0].opaque, true)
+  assert.equal(context.visibleCards[0].inView, true)
+  assert.equal(context.screenEvidence.onCanvas, 66)
+  assert.doesNotMatch(text, /가릴 창 제목|example\.com/)
+})
+
+test('닫힌 책상과 화면을 가린 안내에서는 저장 위치를 실시간 화면으로 단정하지 않는다', async () => {
+  for (const [screens, obstruction] of [[0, undefined], [1, 'window-dialog'], [1, 'initial-browser']]) {
+    const { body: { context } } = await guidance({
+      '/health': { process: { screens } },
+      '/v1/desk/inspect': { ok: true, live: true, ontologyMapObstruction: obstruction, cards: [{ id: 'm', kind: 'memo', inView: true }] },
+    })
+    assert.equal(context.screenEvidence.image, false)
+    assert.equal(context.screenEvidence.source, screens ? 'obstructed' : 'saved')
+    assert.equal(context.screenEvidence.inView, undefined)
+    assert.doesNotMatch(context.note, /보이는 카드\(/)
+    if (!screens) assert.deepEqual(ids(context.visibleCards), ['m'])
+  }
+})
+
+test('가려진 책상은 화면에 보이는 카드와 선택 사실을 구분하고 다른 출처로 목록을 채우지 않는다', async () => {
+  for (const obstruction of ['window-dialog', 'initial-browser']) {
+    const { body: { context }, text } = await guidance({
+      '/health': { process: { screens: 1 } },
+      '/v1/desk/inspect': {
+        ok: true, live: true, ontologyMapObstruction: obstruction, selectedCardId: 'choice',
+        cards: [
+          { id: 'choice', kind: 'browser', title: '가릴 선택 제목', inView: true },
+          { id: 'behind', title: '창 뒤에 가려진 메모', inView: false, seenPart: 0.6 },
+        ],
+      },
+      '/v1/brief/context': { cards: [{ cardId: 'choice', opaque: true }, { cardId: 'past', title: '예전 제목' }] },
+      '/v1/desk/current': { state: { cards: [{ id: 'closed', type: 'memo', title: '닫은 메모' }] } },
+    })
+    assert.deepEqual(context.screenEvidence, { source: 'obstructed', image: false })
+    assert.equal(context.ontologyMapObstruction, obstruction)
+    assert.deepEqual(context.visibleCards, [])
+    assert.equal(context.visibleCardsCount, 0)
+    assert.equal(context.visibleCardsRead, false)
+    assert.equal(context.status, 'partial')
+    assert.match(context.note, /보이는 카드 수는 알 수 없습니다.*화면 이미지는 확인하지 않았습니다/)
+    assert.doesNotMatch(context.note, /visibleCards|카드가 없습니다|카드 0장/)
+    assert.ok(context.unavailable.some(u => u.field === 'visibleCards' && /가려/.test(u.reason)))
+    assert.deepEqual(context.selectedCards, [{ cardId: 'choice', kind: 'browser', title: '', opaque: true }])
+    assert.doesNotMatch(text, /창 뒤에 가려진 메모|가릴 선택 제목|예전 제목|닫은 메모/)
+    const tiny = fitGuidanceContextToBudget(context, { cardsBudgetBytes: 5 })
+    assert.equal(tiny.selectedCardsOmitted, 1)
+    assert.equal(tiny.visibleCardsTruncated, undefined)
+    assert.doesNotMatch(tiny.note, /0개 중 0개/)
+  }
+})
+
+test('대화상자 뒤 61번째 선택도 보드 경계와 가림 규칙을 통과한 뒤 남는다', async () => {
+  const { body: { context }, text } = await guidance({
+    '/health': { process: { screens: 1 } },
+    '/v1/desk/inspect': {
+      ok: true, live: true, board: { id: 'here' }, ontologyMapObstruction: 'window-dialog',
+      selectedCardIds: ['last', 'other-board'],
+      cards: [
+        ...Array.from({ length: 60 }, (_, i) => ({ id: 'item-' + i, kind: 'memo', inView: false })),
+        { id: 'last', kind: 'browser', title: '숨은 제목', inView: true },
+        { id: 'other-board', boardId: 'elsewhere', title: '다른 보드 제목', inView: true },
+      ],
+    },
+    '/v1/brief/context': { cards: [{ cardId: 'last', opaque: true, boardId: 'elsewhere' }] },
+  })
+  assert.equal(context.visibleCardsRead, false)
+  assert.deepEqual(context.visibleCards, [])
+  assert.equal(context.selectedCardsRead, true)
+  assert.deepEqual(context.selectedCards, [{ cardId: 'last', kind: 'browser', title: '', opaque: true }])
+  assert.doesNotMatch(text, /다른 보드 제목|숨은 제목|other-board/)
+})
 
 test('P5T room scope: desk-state cards of another board (own boardId, projection membership) are left out; cards with no board mark and this room cards stay', async () => {
   const { text, body } = await guidance({

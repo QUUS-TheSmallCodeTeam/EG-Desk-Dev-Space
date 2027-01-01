@@ -16,6 +16,7 @@ import {
   evaluateVisualAuditDecisions,
   runTwoLayerVisualAudit,
   sanitizeVisualAuditText,
+  unjudgedHints,
 } from '../helper/egdesk-visual-decision-audit.mjs';
 
 import {
@@ -795,6 +796,27 @@ test('Layer B honestly reports decision_unavailable (pass: false) on missing cli
   assert.equal(refusalRes.pass, false);
   assert.equal(refusalRes.status, 'decision_unavailable');
   assert.equal(refusalRes.decisionAudit.stats.answeredCount, 0);
+
+  // 5. Every one of these answers tells the Agent what was checked and where to stop, so an unavailable model is never a loop.
+  for (const { decisionError, revisionHints, geometryAudit: layerA } of [noClientRes, timeoutRes, nullRes, refusalRes]) {
+    const said = revisionHints.join('\n');
+    assert.equal(layerA, geometryAudit, 'the whole Layer A result stays in the answer');
+    assert.match(said, /^Layer A passed/, decisionError.code);
+    assert.ok(said.includes(`The content was not judged (${decisionError.code})`), said);
+    assert.match(said, /content not judged/);
+    if (decisionError.retryable) assert.match(said, /ask once more.*If that also comes back not judged, stop/);
+    else assert.match(said, /Do not repeat this check for the same cards/);
+  }
+});
+
+test('an unavailable decision model: what to do next follows the reason, and faults that were judged still come first', () => {
+  const said = options => unjudgedHints(options).join('\n');
+  assert.match(said({ code: 'decision_mode_off' }), /does not have the decision model set to use.*nothing was sent out/);
+  assert.match(said({ code: 'not_configured' }), /no key is saved.*nothing was sent out/);
+  assert.doesNotMatch(said({ code: 'invalid_key' }), /nothing was sent out|once more/);
+  assert.match(said({ code: 'rate_limited', retryable: true, retryAfterMs: 2_400 }), /ask once more after 3 seconds/);
+  assert.match(said({ code: 'insufficient_decisions', judged: ['Fix E2'], fixFirst: true }), /^Fix E2\nLayer A passed[^]*Fix the faults named above and check once more[^]*stop/);
+  assert.match(said({ code: 'insufficient_decisions', judged: ['Warning on E2'] }), /^Warning on E2\nLayer A passed[^]*Do not repeat this check/, 'a warning is not a fault to fix');
 });
 
 // ===========================================================================

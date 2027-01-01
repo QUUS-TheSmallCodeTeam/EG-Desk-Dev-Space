@@ -178,10 +178,10 @@ export const RAIL_SEARCH_QUICK_ACTIONS = Object.freeze([
     type: 'action',
     section: '빠른 실행',
     typeLabel: '실행',
-    title: '기억 · 실물 시간축 보기',
-    subtitle: '온톨로지 기억 지도의 실물 · 시간축 화면을 바로 엽니다',
+    title: '기기·사용량과 최근 기억 보기',
+    subtitle: '기억 지도의 기기·사용량 화면을 바로 엽니다',
     hint: 'Enter',
-    keywords: Object.freeze(['실물', '시간축', '온톨로지', '기억', '초기화', 'timeline']),
+    keywords: Object.freeze(['기기', '사용량', '실물', '시간축', '온톨로지', '기억', '초기화', 'timeline']),
   }),
 ]);
 

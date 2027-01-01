@@ -3,7 +3,9 @@
 import { createHash } from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
-import { readCapabilityRows, readOntologyTimeline, capabilityDeliveryScope, codexHookStage, isCapabilityName, mainCheckoutForHooks } from './readers.mjs'
+import { readCapabilityRows, readOntologyTimeline, capabilityDeliveryScope, codexHookStage, consistentCounts, isCapabilityName, mainCheckoutForHooks } from './readers.mjs'
+import { asks, asksState, sentences } from './dev-space.mjs'
+import { deadlineClock } from './formatter.mjs'
 import { containsSecret } from './sanitizer.mjs'
 
 const hash = value => createHash('sha256').update(value).digest('hex')
@@ -41,20 +43,19 @@ function describeEvidenceState(e) {
 const labels = { definition:'개념', document_claim:'문서', observation:'관측', plan:'계획' }
 const times = { past:'과거', present:'현재 기록', future:'예정' }
 const match = (text, re) => typeof text === 'string' && re.test(text)
-const hookQuery = /(?:훅|후크|(?:^|[^a-z])hooks?(?:[^a-z]|$)|preinvocation|sessionstart|pretooluse|egdesk-dev-wiki)/i
+const hookQuery = /(?:훅|후크|(?:^|[^a-z])hooks?(?:[^a-z]|$)|preinvocation|sessionstart|pretooluse)/i
+// 경로는 훅 등록이나 훅 코드를 가리킬 때만 훅 이야기로 본다. 플러그인 폴더나 엔진 이름이 경로에 든 것만으로는 아니다.
+const pathToken = /[\w.@~-]*(?:\/[\w.@~-]+)+/g
+const hookFile = /(?:^|[/._-])hooks?(?:[/._-]|$)|\.claude\/settings(?:\.local)?\.json$/i
+const mentionsHooks = text => hookQuery.test(text.replace(pathToken,' ')) || (text.match(pathToken) ?? []).some(file=>hookFile.test(file))
 const paths = ['feature','target','provider','version','environment','aspect','layer']
 const fields = [...paths,'kind','source','state','at','sourceHash','timeSlice']
 const countedFields = [...fields,'observedCount','expectedCount']
 
 // The plugin can be installed independently of the host. Reconstruct the
 // same schema-1 revision key and reject inconsistent or unrelated counts.
-function validStageCounts(e) {
-  const { observedCount: observed, expectedCount: expected } = e
-  return codexHookStage(e) && e.timeSlice === 'present' && /^\d{1,5}\.\d{1,6}\.\d{1,6}$/.test(e.version) &&
-    Number.isSafeInteger(expected) && expected > 0 && Number.isSafeInteger(observed) &&
-    !Object.is(observed, -0) && observed >= 0 && observed <= expected &&
-    e.state === (observed === expected ? 'yes' : observed === 0 ? 'no' : 'unknown')
-}
+const validStageCounts = e => codexHookStage(e) && e.timeSlice === 'present' &&
+  /^\d{1,5}\.\d{1,6}\.\d{1,6}$/.test(e.version) && consistentCounts(e)
 
 const rowsFor = (env, root, loaded) => {
   const workspace = hash(fs.realpathSync(root))
@@ -95,7 +96,11 @@ const rowsFor = (env, root, loaded) => {
 }
 
 // A matching manifest proves the local declaration only. Never execute its command.
-const settings = { codex: '.codex/hooks.json', antigravity: '.agents/hooks.json' }
+// Claude Code merges the hook entries of both project files. For any single
+// value the later, local file wins. Keep these rules and the source hash equal
+// to the app's inspection, or its current records would look stale here.
+const settings = { codex: '.codex/hooks.json', antigravity: '.agents/hooks.json',
+  claude: ['.claude/settings.json','.claude/settings.local.json'] }
 function wikiCommand(command,agy,event) {
   if (typeof command!=='string') return false
   // Only the literal profile binding generated for the two wrappers is optional.
@@ -104,26 +109,76 @@ function wikiCommand(command,agy,event) {
     plain.slice(plain.indexOf('" ')+2)===(agy?'hook-agy ':'hook ')+event
 }
 
+const object = value => value && typeof value==='object' && !Array.isArray(value)
+
+// Null means that no such file exists. One that exists but cannot be read
+// safely is an error, so a peer file cannot vouch for the merged settings.
+function readHookFile(file) {
+  const stat = fs.lstatSync(file,{throwIfNoEntry:false})
+  if (!stat) return null
+  if (!stat.isFile() || stat.size>65536 || fs.realpathSync(file)!==file) throw new Error('unavailable')
+  const bytes = fs.readFileSync(file)
+  return {hash:hash(bytes),content:JSON.parse(bytes)}
+}
+
+function declaresWikiHook(events, agy, honorSwitch = true) {
+  const supported = agy ? ['SessionStart','PreInvocation','PreToolUse','PostToolUse','Stop'] :
+    ['SessionStart','UserPromptSubmit','PreToolUse','PostToolUse','SubagentStart','Stop']
+  const on = item => !honorSwitch || item?.enabled!==false
+  return on(events) && supported.some(event => Array.isArray(events[event]) && events[event].some(group => {
+    const commands = agy && group?.type==='command' ? [group] : group?.hooks
+    return on(group) && Array.isArray(commands) && commands.some(h =>
+      on(h) && h?.type==='command' && wikiCommand(h.command,agy,event))
+  }))
+}
+
+// One reading serves both callers. A reason tells an absent entry from a file
+// that settles nothing. Only a result the app would also record has a hash.
+function inspectDeclaration(root, provider, names) {
+  let files
+  try { files = [names].flat().map(name=>readHookFile(path.join(root,name))).filter(Boolean) }
+  catch (error) { return {state:'unknown',reason:error instanceof SyntaxError ? 'invalid_format' : 'unreadable'} }
+  if (!files.length) return {state:'no',reason:'missing_file'}
+  const contents = files.map(f=>f.content), merged = Array.isArray(names), agy = provider==='antigravity'
+  // Files merged by Claude Code also hold unrelated preferences, so having no
+  // hooks is a readable answer. Check every file before trusting any one of them.
+  // A switch that is not a boolean does not say whether hooks are off.
+  if (!contents.every(object) ||
+      (merged && contents.some(c=>Object.hasOwn(c,'disableAllHooks') && typeof c.disableAllHooks!=='boolean')))
+    return {state:'unknown',reason:'invalid_format'}
+  const key = agy ? 'egdesk-dev-wiki' : 'hooks'
+  const sections = contents.filter(c=>Object.hasOwn(c,key)).map(c=>c[key])
+  if (!sections.every(object)) return {state:'unknown',reason:'invalid_format'}
+  if (!merged && !sections.length) return {state:'no',reason:'not_declared'}
+  const sourceHash = files.length===1 ? files[0].hash : hash(JSON.stringify(files.map(f=>f.hash)))
+  const off = merged && contents.findLast(c=>Object.hasOwn(c,'disableAllHooks'))?.disableAllHooks === true
+  if (!off && sections.some(s=>declaresWikiHook(s,agy))) return {state:'yes',reason:'declared',sourceHash}
+  return {state:'no',reason:sections.some(s=>declaresWikiHook(s,agy,false)) ? 'disabled' : 'not_declared',sourceHash}
+}
+
 function declarations(root, paths = manifests) {
   const found = new Map()
-  for (const [provider,name] of Object.entries(paths)) {
-    try {
-      const file = path.join(root,name)
-      const stat = fs.lstatSync(file)
-      if (!stat.isFile() || stat.size>65536 || fs.realpathSync(file)!==file) continue
-      const bytes = fs.readFileSync(file), agy = provider==='antigravity'
-      const events = JSON.parse(bytes)[agy?'egdesk-dev-wiki':'hooks']
-      if (!events || typeof events!=='object' || Array.isArray(events)) continue
-      const supported = agy ? ['SessionStart','PreInvocation','PreToolUse','PostToolUse','Stop'] :
-        ['SessionStart','UserPromptSubmit','PreToolUse','PostToolUse','SubagentStart','Stop']
-      const present = events?.enabled !== false && supported.some(event => Array.isArray(events?.[event]) && events[event].some(group => {
-        const commands = agy && group?.type==='command' ? [group] : group?.hooks
-        return group?.enabled!==false && Array.isArray(commands) && commands.some(h =>
-          h?.enabled!==false && h?.type==='command' && wikiCommand(h.command,agy,event))
-      }))
-      found.set(provider,{sourceHash:hash(bytes),state:present ? 'yes' : 'unknown'})
-    } catch { /* An unavailable source is not a negative observation. */ }
+  for (const [provider,names] of Object.entries(paths)) {
+    // An unavailable source is not a negative observation, and a file without
+    // the command cannot rule out a declaration somewhere else.
+    const {state,sourceHash} = inspectDeclaration(root,provider,names)
+    if (sourceHash) found.set(provider,{sourceHash,state:state==='yes' ? 'yes' : 'unknown'})
   }
+  return found
+}
+
+/** What this checkout's own settings files declare. It says nothing about
+ * plugins, user or managed settings, trust or execution. A linked checkout can
+ * use the main checkout's Codex hooks, so report that file separately. */
+export function workspaceHookDeclarations(root) {
+  const read = (base,provider) => {
+    const {state,reason} = inspectDeclaration(base,provider,settings[provider])
+    return {state,reason}
+  }
+  const found = Object.fromEntries(['codex','claude','antigravity'].map(provider=>
+    [provider,{files:[settings[provider]].flat(),...read(root,provider)}]))
+  const main = mainCheckoutForHooks(root)
+  if (main) found.codex.mainCheckout = read(main,'codex')
   return found
 }
 
@@ -168,9 +223,13 @@ function bindHookFrames(graph,byRef,turnMembers) {
     for (const r of s.refs) {
       const e=byRef.get(r)
       if (!e) continue
-      r.proof={at:e.at,kind:e.kind,feature:e.feature,target:e.target,aspect:e.aspect,
-        provider:e.provider,version:e.version,stage:codexHookStage(e),setting:localSetting(e) && e.layer==='virtual'}
+      // The short names of a device, an OS and a setting state that it exists.
+      // Any other result keeps the reader's label, which carries that result.
+      const confirmed=e.state==='yes'
+      r.proof={at:e.at,kind:e.kind,...(confirmed?{feature:e.feature}:{}),target:e.target,aspect:e.aspect,
+        provider:e.provider,version:e.version,stage:codexHookStage(e),setting:confirmed && localSetting(e) && e.layer==='virtual'}
       if (Object.hasOwn(e,'observedCount')) r.proof.count=e.observedCount+'/'+e.expectedCount+'개'
+      else if (r.proof.stage && !confirmed) r.proof.count=values[e.state]+' (개수 미기록)'
       // A verified turn stays together even if the budget omits the whole turn.
       if (r.hookAspect==='receipt' || r.hookAspect==='citation') turnMembers.add(e.id)
     }
@@ -210,18 +269,7 @@ export function questionProjection(context, hooks) {
   return {graph,planMatches,markShown,get linked(){return view.shown.size>0},capability:options=>renderCapability(context,options,view)}
 }
 
-const topicFor = scope => feature => hash(JSON.stringify([scope,feature]))
 const positive = map => [...map].filter(([,value])=>value.state==='yes').map(([name])=>name)
-
-export function capabilityTopics({ env,root }, query) {
-  try {
-    const text = String(query).slice(0,16000).toLowerCase()
-    const topic = topicFor(capabilityDeliveryScope(env,root))
-    const topics = new Set(hookQuery.test(text)?[topic('hooks')]:[])
-    for (const e of rowsFor(env,root)) if (text.includes(e.feature) || text.includes(e.target)) topics.add(topic(e.feature))
-    return [...topics].slice(0,8)
-  } catch { return [] }
-}
 
 // 질문의 원문이나 임의 단어를 전달 키로 남기지 않는다. 확인할 근거가 달라지는 경우만 구분한다.
 const readmeQuestion = text => /readme|리드미/.test(text) && /당시|시점|지금|현재|현\s*상황|미래|과거|예정|계획|실제|구현|지원|current|when|present|future/.test(text)
@@ -232,9 +280,43 @@ const products = [
   ['Gemini', /gemini|제미나이/], ['Codex', /codex|코덱스/], ['Claude', /claude|클로드/],
 ]
 export const hookProviders = text => products.filter(([,pattern])=>pattern.test(text)).map(([name])=>name.toLowerCase())
-export const asksAboutHooks = text => hookQuery.test(text)
+export const asksAboutHooks = mentionsHooks
+// 훅을 두고 물을 만한 사실. 걸렸는지, 승인됐는지, 도는지, 글을 받는지와 그 때와 자리.
+const HOOK_FACTS = '작동|동작|실행|설치|등록|선언|승인|신뢰|지원|적용|연결|연계|활성화?|주입|수신|인용|목록|단계|시점|시간별|시간축|과거|현재|미래|당시|계획|예정|이력|구성|구조|계층|상태|버전|관측'
+const hookFact = new RegExp(HOOK_FACTS+String.raw`|받[고는았]|바뀌|바뀐|다른가|마지막|\b(?:work|run|install|support|trust|approv|activ|enabl|receiv|deliver|regist|declar|list|status|version|history|plan)`)
+// 묻는 꼴 없이 알고 싶은 것만 적은 말(훅 설치 확인, 훅의 계획과 관측 비교해 줘).
+const hookTopic = new RegExp('(?:'+HOOK_FACTS+'|변경|확인|점검|검증|비교|대조)(?:해 ?(?:줘|주세요))?[.!~]*$')
+/** 파일 이름과 코드에 든 hooks나 ontology는 그것을 묻는 말이 아니다. */
+export const withoutCode = text => text.replace(/`[^`]*`/g,' ').replace(pathToken,' ').replace(/[\w.@~-]+\.(?:[cm]?js|json|md|sh)\b/g,' ')
+const hookQuestion = line => hookQuery.test(withoutCode(line)) && (asksState(line) || (hookFact.test(line) && asks(line)) || hookTopic.test(line))
+/** 훅이 걸려 있고, 승인됐고, 돌고, 글을 받는지를 묻는 문장만 고른다. 훅을 만들거나 고치라는 말과 훅이 적힌 배정문은 이 근거로 답이 바뀌지 않는다. */
+export const hookQuestions = text => sentences(text).filter(hookQuestion)
 export const planInterest = text => /계획|미래|예정|로드맵|\b(?:future|plans?|planned|roadmap)\b/.test(text)
 export const historyQuestion = text => /과거|당시|이전|예전|아까|지난|변경|바뀌|시간별|시간축|타임라인|previous|history|timeline|\bpast\b/.test(text)
+// Compare one current record per source, as the app does. An unresolved result
+// and a simulation contradict nothing. Each side lists the whole conflict, with
+// the peers it differs from first.
+function currentConflicts(rows) {
+  const subjects = new Map()
+  for (const e of rows) {
+    if (e.timeSlice!=='present' || e.environment==='simulation' || !['document_claim','observation'].includes(e.kind)) continue
+    const latest = subjects.get(e.subjectId) ?? new Map()
+    if (!latest.has(e.source) || latest.get(e.source).at<e.at) latest.set(e.source,e)
+    subjects.set(e.subjectId,latest)
+  }
+  const conflicts = new Map()
+  for (const latest of subjects.values()) {
+    const known = [...latest.values()].filter(e=>e.state!=='unknown')
+    for (const e of known) {
+      const peers = known.filter(p=>p.state!==e.state)
+      if (!peers.length) continue
+      const mixed = peers.some(p=>p.kind!==e.kind), alike = peers.some(p=>p.kind===e.kind)
+      conflicts.set(e.id,{group:[...peers,...known.filter(p=>p.state===e.state)],label:(mixed?'문서와 관측 불일치 · ':'')+
+        (alike?(e.kind==='observation'?'관측끼리':'문서끼리')+' 불일치 · ':'')})
+    }
+  }
+  return conflicts
+}
 // Match the question before spending the bounded hook context on newer but
 // unrelated records. Keep both sides of a conflict and one revision of each
 // relevant state before additional repeated measurements.
@@ -263,7 +345,8 @@ function orderEvidence(rows, text, disagrees, providers) {
     const other = providers.length && !providers.includes(e.provider)
     return { e, rank: (other ? 20 : 0) + (repeated ? 10 : 0) + interest(e) }
   })
-  return ranked.sort((a,b)=>a.rank-b.rank).map(r=>r.e)
+  // Among equally relevant records, a disagreement matters more than a newer date.
+  return ranked.sort((a,b)=>a.rank-b.rank || disagrees(b.e)-disagrees(a.e)).map(r=>r.e)
 }
 function refersBack(text) {
   const compact = text.trim().replace(/\s+/g,' ')
@@ -298,28 +381,28 @@ export function capabilityContext(context,options) {
   return renderCapability(context,options,{})
 }
 
-function renderCapability({ env,root,delivery,store }, { phase, query, topics, max, coverage }, view) {
+function renderCapability({ env,root,delivery,store,channel='codex' }, { phase, query, max, coverage }, view) {
   try {
     if (!root || max < 120) return ''
     const text = String(query || '').slice(0,16000).normalize('NFC').toLowerCase()
-    const all = phase === 'start'
-    const scope = capabilityDeliveryScope(env,root), topic = topicFor(scope)
-    const explicit = hookQuery.test(text)
-    const hookTopic = topic('hooks')
+    const scope = capabilityDeliveryScope(env,root)
     const asking = phase === 'question'
-    const previous = asking && delivery?.recording
-      ? store.exchangeQuestionTopic(delivery.sessionId,delivery.agentKey,explicit ? hookTopic : null) : null
-    const followUp = previous === hookTopic && text.length <= 300 && (readmeQuestion(text) || refersBack(text))
-    const hooks = all || explicit || followUp || topics?.includes(hookTopic)
+    // A hook brings this evidence only to a question it can answer. A direct lookup only has to name hooks.
+    const explicit = asking ? hookQuestions(text).length > 0 : mentionsHooks(text)
+    const hookKey = hash(JSON.stringify([scope,'hooks']))
+    const recording = asking && Boolean(delivery?.recording)
+    const previous = recording ? store.exchangeQuestionTopic(delivery.sessionId,delivery.agentKey,explicit ? hookKey : null) : null
+    const followUp = previous === hookKey && text.length <= 300 && (readmeQuestion(text) || refersBack(text))
+    const hooks = explicit || followUp
     if (asking && hooks && coverage) coverage.hookEvidence = true
     // Feature and target identifiers are ASCII. Without an explicit hook
     // topic or one such token no standalone row can possibly match.
     if (asking && !hooks && !/[a-z]/.test(text)) return ''
-    const requested = hooks && !all ? hookProviders(text) : []
+    const requested = hooks ? hookProviders(text) : []
     const inScope = provider => !requested.length || requested.includes(provider)
     const rows = (view.records??rowsFor(env,root)).filter(e=>{
-      if (hooks && e.feature==='hooks') return inScope(e.provider) || (requested.includes('gemini') && e.provider==='antigravity')
-      return all || topics?.includes(topic(e.feature)) || text.includes(e.feature) || text.includes(e.target)
+      if (e.feature==='hooks') return hooks && (inScope(e.provider) || (requested.includes('gemini') && e.provider==='antigravity'))
+      return text.includes(e.feature) || text.includes(e.target)
     })
     const declared = hooks || rows.some(r=>r.source==='manifest') ? view.declared??declarations(root) : new Map()
     const local = hooks || rows.some(localSetting) ? view.local??declarations(root,settings) : new Map()
@@ -330,8 +413,11 @@ function renderCapability({ env,root,delivery,store }, { phase, query, topics, m
     const mainSetting = main && declarations(main,{codex:settings.codex}).get('codex')?.state === 'yes'
     if (!rows.length && !named.length && !configured.length && !mainSetting && !requested.length) return ''
     const lines = []
-    if (hooks && named.length) lines.push('이 저장소의 개발 위키 플러그인에서 '+named.join(', ')+' 훅 선언을 확인했습니다.')
-    if (hooks && configured.length) lines.push('이 작업 폴더의 '+configured.join(', ')+' 설정에 위키 훅 명령이 있습니다. 실행 파일은 다른 폴더에 있을 수 있습니다.')
+    // 줄이 전하는 사실. 물음에 따라 꼬리표나 함께 적는 엔진이 달라져도 이미 준 사실인지 알아본다.
+    const facts = new Map()
+    const tell = (line, known=[line]) => { lines.push(line); facts.set(line, known) }
+    if (hooks && named.length) tell('이 저장소의 개발 위키 플러그인에 '+named.join(', ')+'에 거는 훅이 적혀 있습니다.', named.map(name=>'manifest '+name))
+    if (hooks && configured.length) tell('이 작업 폴더의 '+configured.join(', ')+' 설정에 위키 훅 명령이 있습니다. 실행 파일은 다른 폴더에 있을 수 있습니다.', configured.map(name=>'settings '+name))
     if (main && (mainSetting || configured.includes('codex'))) {
       const location = mainSetting ? '본 저장소의 Codex 설정에 위키 훅 명령이 있습니다.' : '본 저장소의 Codex 설정에서 위키 훅 명령을 확인하지 못했습니다.'
       lines.push(location+' 연결된 작업 폴더에서는 본 저장소 설정을 읽을 수 있습니다. /hooks에서 실제 목록과 신뢰 상태를 확인하세요.')
@@ -339,7 +425,7 @@ function renderCapability({ env,root,delivery,store }, { phase, query, topics, m
     // Only the checked declarations and included records count as evidence.
     // Warnings and instructions may still be useful when all proofs expire.
     const hookFacts = new Set(lines)
-    if (hooks) lines.push('제공자 지원·구현·설치·승인·현재 실행은 각각 별도 근거로 확인하세요.')
+    if (hooks) lines.push('훅이 적혀 있다고 승인됐거나 지금 돌고 있는 것은 아닙니다. 하나씩 따로 확인하세요.')
     let readme
     const fresh = rows.filter(e=>{
       if (e.timeSlice!=='present') return true
@@ -351,31 +437,45 @@ function renderCapability({ env,root,delivery,store }, { phase, query, topics, m
       return (e.source!=='manifest' && !localSetting(e)) || (probe?.sourceHash===e.sourceHash && probe.state===e.state)
     })
     if (fresh.length!==rows.length) lines.push('원본이 바뀌었거나 읽히지 않아 이전 기록은 현재 근거에서 뺐습니다.')
-    const conflicts = new Set()
-    const observations = new Map(fresh.filter(r=>r.kind==='observation' && r.timeSlice==='present' && r.state!=='unknown').map(r=>[r.subjectId,r.state]))
-    for (const doc of fresh) if (doc.kind==='document_claim' && doc.timeSlice==='present' && doc.state!=='unknown' &&
-      observations.has(doc.subjectId) && observations.get(doc.subjectId)!==doc.state) conflicts.add(doc.subjectId)
-    const disagrees = e => conflicts.has(e.subjectId) && e.timeSlice==='present' && (e.kind==='observation' ||
-      (e.kind==='document_claim' && e.state!=='unknown' && e.state!==observations.get(e.subjectId)))
+    const conflicts = currentConflicts(fresh)
+    const disagrees = e => conflicts.has(e.id)
+    const lastChecks = hooks && store?.engineReceipts ? store.engineReceipts() : new Map()
+    if (!lastChecks) lines.push('이 기기의 훅 상태 확인 기록을 읽지 못했습니다.')
     for (const provider of requested) {
-      if (!fresh.some(e=>e.provider===provider && e.feature==='hooks') && !named.includes(provider) &&
+      if (lastChecks?.get(provider) === null) {
+        lines.push(provider+' 훅의 최근 상태 확인 시각을 읽지 못했습니다.')
+      } else if (lastChecks?.has(provider)) {
+        const line = provider+' 훅의 최근 상태 확인(이 기기의 모든 대화) · '+deadlineClock(lastChecks.get(provider))+'. 이 대화의 자동 수신은 미확인입니다.'
+        // 지금 실행 중인 엔진의 시각은 자주 바뀐다. 다른 엔진의 시각만 새 사실로 본다.
+        tell(line, provider===channel ? ['receipt '+provider] : undefined)
+        hookFacts.add(line)
+      } else if (!fresh.some(e=>e.provider===provider && e.feature==='hooks') && !named.includes(provider) &&
           !configured.includes(provider) && !(provider==='codex' && mainSetting))
         lines.push(provider+'의 훅을 판단할 공개 근거가 이 범위에 없습니다. 다른 실행기의 기록으로 대신 판단하지 마세요.')
     }
-    const ordered = orderEvidence(fresh, text, disagrees, requested)
+    // A short budget must not keep one side of a conflict and drop the other.
+    const ordered = new Set()
+    for (const e of orderEvidence(fresh, text, disagrees, requested)) {
+      if (ordered.has(e)) continue
+      ordered.add(e)
+      for (const peer of conflicts.get(e.id)?.group ?? []) ordered.add(peer)
+    }
+    // Sources keep separate timelines, so one present cannot retire another's past.
+    const series = e => e.source+':'+e.subjectId
     const current = new Set()
     if (view.shown?.size && !historyQuestion(text)) {
-      for(const e of fresh) if (e.timeSlice==='present' && view.shown.has(displayKey(e))) current.add(e.subjectId)
+      for(const e of fresh) if (e.timeSlice==='present' && view.shown.has(displayKey(e))) current.add(series(e))
     }
-    // Keep the first two records (in particular a conflicting pair) ahead of optional hints.
     const checks = hooks && asking ? hookChecks(text) : []
     const recordsStart = lines.length
+    // For each record line, the subject whose conflict it belongs to.
+    const disputes = []
     const plans=[]
     for (const record of ordered) {
       // A plan's timestamp dates the evidence, never a scheduled execution.
       const e=record.kind==='plan' ? {...record,at:'근거 기록 시각 '+record.at} : record
       if (view.turnMembers?.has(e.id) || (view.shown?.has(displayKey(e)) && !disagrees(e))) continue
-      if (e.kind==='observation' && e.timeSlice==='past' && current.has(e.subjectId)) continue
+      if (e.kind==='observation' && e.timeSlice==='past' && current.has(series(e))) continue
       // Keep the relevant distinction in a Gemini/Antigravity question while
       // explicitly marking the application record as a different subject.
       const other = e.feature==='hooks' && !inScope(e.provider)
@@ -383,21 +483,46 @@ function renderCapability({ env,root,delivery,store }, { phase, query, topics, m
       const separate = view.shown?.size && !other && !mismatch ? '개별 기록 · ' : ''
       const target = separate+[e.provider,e.target,e.feature,...(e.version==='unversioned'?[]:[e.version]),environments[e.environment]].join(' / ')
       const axis = [...new Set([e.layer==='virtual'?'가상':'물리',e.status==='cancelled'?'과거 · 취소됨':times[e.timeSlice],labels[e.kind],sources[e.source]])].join(' · ')
-      const line=(other?'별도 실행기 · ':'')+(mismatch?'문서와 관측 불일치 · ':'')+target+' \u2014 '+describeEvidenceState(e)+' ('+axis+', '+e.at+')'
+      const line=(other?'별도 실행기 · ':'')+(mismatch?conflicts.get(e.id).label:'')+target+' \u2014 '+describeEvidenceState(e)+' ('+axis+', '+e.at+')'
+      facts.set(line, [line.replace('별도 실행기 · ','').replace('개별 기록 · ','')])
       if (e.kind==='plan' && !other && planInterest(text)) plans.push(line)
-      else lines.push(line)
+      else {
+        lines.push(line)
+        disputes.push(mismatch ? e.subjectId : null)
+      }
       if (e.feature==='hooks' && !other) hookFacts.add(line)
     }
-    lines.splice(recordsStart+2,0,...checks)
-    lines.unshift(...plans)
+    // Keep the first two records ahead of optional hints, and all of a
+    // conflict that reaches past them, whatever its number of sources.
+    let lead = 2
+    while (disputes[lead] && disputes[lead]===disputes[lead-1]) lead++
+    const leading = lines.slice(recordsStart,recordsStart+lead)
+    lines.splice(recordsStart+lead,0,...checks)
+    // 한 대화에는 같은 사실을 한 번만 붙인다. 달라졌거나 아직 주지 않은 줄만 남긴다.
+    const told = new Set(recording ? store.deliveries(delivery.sessionId,delivery.agentKey).map(row=>row.key) : [])
+    const keysOf = line => (facts.get(line)??[line]).map(fact=>'capability:line:'+hash(scope+fact))
+    const unheard = line => keysOf(line).some(key=>!told.has(key))
+    if (coverage && [...hookFacts].some(line=>!unheard(line))) coverage.toldHookProof = true
     let out = 'EG-Desk 온톨로지 근거'
-    for (const line of lines) {
-      if (out.length+line.length+3>max) continue
+    const fits = extra => out.length+extra<=max
+    const add = line => {
       out += '\n- '+line
       if (coverage && hookFacts.has(line)) coverage.hasHookProof = true
+      if (recording) for (const key of keysOf(line)) delivery.once(key)
     }
-    // A direct MCP lookup is an explicit request, independent of hook delivery.
-    if (!out.includes('\n') || (delivery && !asking && !delivery.once('capability:'+phase+':'+hash(scope+out)))) return ''
-    return out
+    for (const line of plans.filter(unheard)) if (fits(line.length+3)) add(line)
+    // The general notes above the records must leave room for a leading conflict.
+    const held = new Set()
+    let reserved = 0
+    if (disputes.slice(0,lead).some(Boolean)) for (const line of leading.filter(unheard)) {
+      if (!fits(reserved+line.length+3)) break
+      held.add(line)
+      reserved += line.length+3
+    }
+    for (const line of lines.filter(unheard)) {
+      if (held.delete(line)) reserved -= line.length+3
+      if (fits(reserved+line.length+3)) add(line)
+    }
+    return out.includes('\n') ? out : ''
   } catch { return '' }
 }

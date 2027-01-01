@@ -1,0 +1,42 @@
+[
+  {
+    "query": "더 꼼꼼하게 답하라고 할 때마다 추론 강도 드롭다운을 띄울까?",
+    "page": "rule/design-p1-feedback-in-chat"
+  },
+  {
+    "query": "초안 만들 때도 확인받아야 해? 메일 보내기 버튼에는 뭘 보여 줘야 돼?",
+    "page": "rule/design-p3-when-to-interrupt"
+  },
+  {
+    "query": "누를 수 없는 라벨도 알약으로 그리면 안 돼?",
+    "page": "rule/design-p5-quiet-chrome"
+  },
+  {
+    "query": "아직 재지 않은 CPU 고리를 0으로 채우면 돼?",
+    "page": "rule/design-p7-show-real-state"
+  },
+  {
+    "query": "브라우저랑 메모가 옆에 있으면 같은 보드 일로 보고 선을 이어도 돼?",
+    "page": "rule/design-p9-spatial-evidence"
+  },
+  {
+    "query": "카드를 바꿨다는 팝업만 띄우면 대화 사용자는 알아볼까?",
+    "page": "rule/design-p10-in-place-feedback"
+  },
+  {
+    "query": "끌어서 넣었을 땐 되고 말로 넣으면 다른 보드에 잡히는데 어떤 쪽을 따라야 해?",
+    "page": "rule/design-p12-speech-and-hand-parity"
+  },
+  {
+    "query": "0.5초 걸리는 열기에도 스피너를 띄울까? 10초 넘으면?",
+    "page": "rule/design-p14-wait-time-states"
+  },
+  {
+    "query": "답 밑에 붙은 기억 줄 눌렀는데 출처로 가는 길은 어디에 있어야 해?",
+    "page": "rule/design-p15-memory-provenance-jump"
+  },
+  {
+    "query": "첫 화면에 여기를 누르라는 말풍선을 계속 띄워도 돼?",
+    "page": "rule/design-p17-visible-result"
+  }
+]

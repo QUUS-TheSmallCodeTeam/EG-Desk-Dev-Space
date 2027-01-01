@@ -43,7 +43,7 @@ const gitFile = (commit, rel) => {
 const LABEL = browserSecurityLabel('insecure');
 
 // The words element as the rule sees it: children, attributes, title, and a log of every write.
-function statusEl(text = LABEL, title = 'http://127.0.0.1:8080/') {
+function statusEl(text = LABEL, title = 'http://a.test:8080/') {
   const s = { children: [text], attrs: new Map(), writes: [], _title: title };
   s.setAttribute = (k, v) => { s.writes.push(`set ${k}`); s.attrs.set(k, String(v)); };
   s.removeAttribute = k => { s.writes.push(`remove ${k}`); s.attrs.delete(k); };
@@ -90,14 +90,14 @@ test('the mark is wanted only with the look on, on a loaded page that is not sec
   assert.equal(I.insecureHeadWanted({ ...on, startPage: true }), false);
   for (const security of ['secure', 'local', 'internal', 'site', undefined]) assert.equal(I.insecureHeadWanted({ ...on, security }), false, String(security));
   assert.equal(I.insecureHeadWanted(), false);
-  assert.equal(I.INSECURE_HEAD_KIND, browserSecurityKind('http://127.0.0.1:8080/'));
+  assert.equal(I.INSECURE_HEAD_KIND, browserSecurityKind('http://a.test:8080/'));
   assert.equal(LABEL, '보안되지 않음');
   assert.equal(browserSecurityIconName(I.INSECURE_HEAD_KIND), 'alert', 'the address row icon, reused');
 });
 
 test('look on, http page: picture + whole words as children, title and aria-label say the words', () => {
   const el = statusEl();
-  assert.equal(sync(el, { url: 'http://127.0.0.1:8080/', designOn: true }), true);
+  assert.equal(sync(el, { url: 'http://a.test:8080/', designOn: true }), true);
   assert.equal(el.children.length, 2);
   assert.deepEqual(el.children[0], { cls: I.INSECURE_HEAD_ICON_CLASS, style: 'display: none', icon: 'alert' });
   assert.deepEqual(el.children[1], { cls: I.INSECURE_HEAD_TEXT_CLASS, text: '보안되지 않음' });
@@ -105,7 +105,7 @@ test('look on, http page: picture + whole words as children, title and aria-labe
   assert.equal(el.title, '보안되지 않음');
   assert.equal(el.getAttribute('aria-label'), '보안되지 않음');
   // The next sync writes the same thing again (the surface resets the text first).
-  assert.equal(sync(el, { url: 'http://127.0.0.1:8080/x', designOn: true }), true);
+  assert.equal(sync(el, { url: 'http://a.test:8080/x', designOn: true }), true);
   assert.equal(el.children.length, 2);
   assert.equal(el.title, '보안되지 않음');
 });
@@ -114,7 +114,7 @@ test('narrow head: the picture stays and names the fact; the words leave the scr
   // (a) compact tile head (V9-TILES, at or under 50%): the surface reads the card's attribute and the mark says "icon".
   assert.equal(tileHeadCompact({ designOn: true, zoom: 0.27 }), true);
   const tile = statusEl();
-  sync(tile, { url: 'http://127.0.0.1:8080/', designOn: true, compact: true });
+  sync(tile, { url: 'http://a.test:8080/', designOn: true, compact: true });
   assert.equal(tile.getAttribute(I.INSECURE_HEAD_ATTR), I.INSECURE_HEAD_ICON);
   assert.equal(tile.children.length, 2);
   assert.equal(tile.title, LABEL);
@@ -156,7 +156,7 @@ test('narrow head: the picture stays and names the fact; the words leave the scr
   // Clipped, not removed: nothing in the block takes an element out of the accessibility tree or shortens text.
   assert.doesNotMatch(bare, /(?<![\w-])(?:visibility|content|opacity)\s*:|display\s*:\s*none|ellipsis/);
   const el = statusEl();
-  sync(el, { url: 'http://127.0.0.1:8080/', designOn: true });
+  sync(el, { url: 'http://a.test:8080/', designOn: true });
   assert.equal(el.title, LABEL);
   assert.equal(el.getAttribute('aria-label'), LABEL);
   assert.equal(el.children[1].text, LABEL, 'the words stay in the tree');
@@ -169,7 +169,7 @@ test('wide head: the whole words on one line beside the picture', () => {
   // A hidden words element (the start page) is never laid out by the block.
   for (const rule of rules) for (const selector of rule.selectors) assert.match(selector, /\[data-egd-insecure-head(?:="icon")?\]:not\(\[hidden\]\)/, selector);
   const wide = statusEl();
-  sync(wide, { url: 'http://127.0.0.1:8080/', designOn: true, compact: false });
+  sync(wide, { url: 'http://a.test:8080/', designOn: true, compact: false });
   assert.equal(wide.getAttribute(I.INSECURE_HEAD_ATTR), I.INSECURE_HEAD_WORDS, 'the clip rule for "icon" does not match');
   assert.equal(wide.children[1].text, '보안되지 않음');
 });
@@ -180,7 +180,7 @@ test('no clash with V9-SECURE: a card matches the https rule or carries the mark
   const lockTitle = secureSelector.match(/:has\(\.egd-card-security\[title="([^"]*)"\]\)/)[1];
   assert.equal(lockTitle, browserSecurityLabel('secure'));
   assert.notEqual(lockTitle, LABEL);
-  for (const url of ['https://duckduckgo.com/', 'http://127.0.0.1:8080/', 'file:///tmp/a.html', 'about:blank', 'view-source:https://example.com/']) {
+  for (const url of ['https://duckduckgo.com/', 'http://a.test:8080/', 'file:///tmp/a.html', 'about:blank', 'view-source:https://example.com/']) {
     for (const loading of [false, true]) {
       const security = browserSecurityKind(url);
       const secureMatch = !loading && browserSecurityLabel(security) === lockTitle;
@@ -205,7 +205,7 @@ test('no clash with V9-SECURE: a card matches the https rule or carries the mark
 });
 
 test('look off: the rule writes nothing, whatever the page', () => {
-  for (const url of ['http://127.0.0.1:8080/', 'https://example.com/', 'file:///tmp/a.html', 'about:blank']) {
+  for (const url of ['http://a.test:8080/', 'https://example.com/', 'file:///tmp/a.html', 'about:blank']) {
     for (const loading of [false, true]) for (const designOn of [false, undefined, null]) {
       const el = statusEl();
       assert.equal(sync(el, { url, loading, designOn }), false);
@@ -216,10 +216,10 @@ test('look off: the rule writes nothing, whatever the page', () => {
   }
   // The look goes off while a mark is on: the next sync takes the mark away and the words are plain text again.
   const el = statusEl();
-  sync(el, { url: 'http://127.0.0.1:8080/', designOn: true });
-  assert.equal(sync(el, { url: 'http://127.0.0.1:8080/', designOn: false }), false);
+  sync(el, { url: 'http://a.test:8080/', designOn: true });
+  assert.equal(sync(el, { url: 'http://a.test:8080/', designOn: false }), false);
   assert.deepEqual(el.children, ['보안되지 않음']);
-  assert.equal(el.title, 'http://127.0.0.1:8080/');
+  assert.equal(el.title, 'http://a.test:8080/');
   assert.equal(el.attrs.size, 0);
   // Broken inputs never throw.
   assert.equal(I.applyInsecureHead(null, true, parts), false);

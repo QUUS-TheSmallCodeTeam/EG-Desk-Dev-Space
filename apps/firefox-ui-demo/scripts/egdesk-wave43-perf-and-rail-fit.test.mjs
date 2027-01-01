@@ -673,7 +673,7 @@ test('D2.1: rail dblclick ignores non-primary buttons & interactive/popover desc
   const excluded = [
     'button', 'input', 'textarea', 'a', 'select',
     '#egd-window-controls', '.egd-rail-search', '#egd-resource-detail',
-    '.egd-resource-gadget', '.egd-vpc-host-pill', '.egd-rail-record-status',
+    '.egd-resource-gadget', '.egd-vpc-host-pill',
     '.egd-rail-presentation', '[role="dialog"]', '[role="menu"]',
   ];
   for (const sel of excluded) {

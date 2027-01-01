@@ -363,7 +363,12 @@ test('W7-06: Ontology V2 normalizes Korean NFD to NFC before grapheme-safe trunc
   assert.ok(factNfd && factNfc, 'fact satellite node must render');
   assert.doesNotMatch(factNfd.shortLabel, /[\u1100-\u11FF]/, 'NFD shortLabel must contain ZERO decomposed Hangul Jamo');
   assert.equal(factNfd.shortLabel, factNfc.shortLabel, 'NFD and NFC inputs must produce identical NFC shortLabel');
-  assert.equal(factNfd.shortLabel, '결제승인_한글NFD조합…', 'shortLabel cleanly truncates without dangling Jamo');
+  // A name is cut by the place it has: written out where there is room, and cut at a whole letter where there is not.
+  assert.equal(factNfd.shortLabel, nfcText, 'with room beside it the whole name is written, composed');
+  for (const width of [300, 340, 380]) {
+    const tight = mapV2.buildOntologyVisualGraphModel(makeGraph(nfdText), { focusedSubjectId: 'subj.t1', width, height: 300 }).nodes.find((n) => n.kind === 'fact').shortLabel;
+    assert.ok(tight.endsWith('…') && nfcText.startsWith(tight.slice(0, -1)) && tight.startsWith('결제승인_한글NFD조합'), `${width}: ${tight} cleanly truncates without dangling Jamo`);
+  }
 
   // Verify grapheme safety with ZWJ emoji (no split surrogate pair!)
   const modelEmoji = mapV2.buildOntologyVisualGraphModel(makeGraph(emojiText), { focusedSubjectId: 'subj.t1', width: 960, height: 540 });

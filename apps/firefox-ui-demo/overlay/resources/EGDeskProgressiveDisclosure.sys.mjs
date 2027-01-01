@@ -425,9 +425,9 @@ export const PROGRESSIVE_P7_FACT_ATTR = 'data-egd-p7-fact';
 
 export const PROGRESSIVE_GROUP_TARGETS = Object.freeze({
   workspaceTools: Object.freeze([
-    '#egd-dock .egd-dock-btn[data-id="terminal"]',
     '#egd-desk-rail .egd-rail-icon[data-egd-pd-tool="minimap"]',
     '#egd-dock .egd-dock-btn[data-id="create"]',
+    '#egd-dock-menu .egd-dock-menu-item[data-id="terminal"]',
   ]),
   engineControl: Object.freeze([
     '.egd-codex-engine-chip',

@@ -128,7 +128,7 @@ test('[현재 작업 화면] is drawn only for a busy run with an open Card and 
   assert.equal(button.className, 'egd-codex-work-screen');
   assert.equal(button.attributes.title, 'Browser · example.com 카드로 화면 이동');
   assert.equal(button.attributes['aria-label'], '현재 작업 화면 · Browser · example.com 카드로 화면 이동');
-  assert.deepEqual({ ...button.dataset }, { testid: 'chat-run-work-screen', runId: 'run-1', cardId: 'egd-browser-card-3', focusKey: 'work-screen:chat-run-work-screen:["binding-a","run-1"]' });
+  assert.deepEqual({ ...button.dataset }, { testid: 'chat-run-work-screen', runId: 'run-1', cardId: 'egd-browser-card-3', egdLeads: 'card:egd-browser-card-3', focusKey: 'work-screen:chat-run-work-screen:["binding-a","run-1"]' });
   assert.deepEqual(calls, [], 'drawing it moves nothing');
   button.dispatch('click');
   assert.deepEqual(calls, [['focus', 'egd-browser-card-3'], ['reveal', 'egd-browser-card-3', 'browser', 'egd-chat-card-1']],
@@ -191,7 +191,7 @@ test('a read in the activity record offers 당시 읽은 내용 and, while the m
   assert.equal(button.textContent, '현재 작업 화면');
   assert.equal(button.attributes.title, '견적서 초안 위치로 화면 이동');
   assert.equal(button.attributes['aria-label'], '현재 작업 화면 · 견적서 초안 위치로 화면 이동');
-  assert.deepEqual({ ...button.dataset }, { testid: 'chat-source-work-screen', cardId: 'egd-file-card-2' });
+  assert.deepEqual({ ...button.dataset }, { testid: 'chat-source-work-screen', cardId: 'egd-file-card-2', egdLeads: 'card:egd-file-card-2' });
   assert.deepEqual(calls, []);
   button.dispatch('click');
   assert.deepEqual(calls, [['focus', 'egd-file-card-2'], ['reveal', 'egd-file-card-2', 'view', 'egd-chat-card-1']]);
@@ -207,6 +207,9 @@ test('a read in the activity record offers 당시 읽은 내용 and, while the m
   const panel = declaration('renderCodexActivityPanel') || '';
   assert.match(panel, /rows\.push\(el\('button', \{ 'aria-label': `당시 읽은 내용 확인: \$\{reference\.localSource\?\.label \|\| '입력'\}`, title: '이 읽기에서 Agent에게 전달된 내용을 여기서 확인합니다',\n\s*data: \{ testid: 'chat-delivered-input-open' \},\n\s*onclick: \(\) => state\.codexBridge\.inspectInput\(thread\.id, reference, \{ packetId: packet\.packetId, historyReceipt: receipt \}\),\n\s*\}, `\$\{reference\.localSource\?\.label \|\| '입력'\} · 당시 읽은 내용`\)\);\n\s*const sourceScreen = typeof codexSourceWorkScreenButton === 'function' \? codexSourceWorkScreenButton\(reference\) : null;\n\s*if \(sourceScreen\) rows\.push\(sourceScreen\);/,
     'the record button stays inside the panel; only the second one goes to the Canvas');
+  const tied = compileFunction(`${panel.match(/    const tied = .+;\n/)[0]} return tied;`, [])(), line = () => ({ dataset: {} });
+  assert.deepEqual([tied(line(), button).dataset, tied(line(), { dataset: {}, firstElementChild: button }).dataset], Array(2).fill({ egdLeads: 'card:egd-file-card-2' }), 'pointed at, the words of the record show the same card as the button beside them');
+  assert.deepEqual([tied(line(), null).dataset, tied(line(), { dataset: {} }).dataset], [{}, {}], 'words about a thing that is not on the Desk lead nowhere');
   assert.doesNotMatch(panel, /전달 기록 확인/);
   assert.match(surfaceCss, /^#egd-codex-activity-panel button \+ button\.egd-codex-work-screen \{ margin-left: 6px; \}/m);
 });

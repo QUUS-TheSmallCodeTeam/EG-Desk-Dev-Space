@@ -94,7 +94,7 @@ const DESK_HELP_WITHOUT_EXTERNAL = DESK_HELP.slice(0, DESK_HELP.indexOf(' 외부
 const BOARD_HELP = '캔버스의 점선은 미리보기입니다. 적용해도 다른 사람의 화면은 바뀌지 않습니다.';
 
 // Synthetic element tree and status stub only: no layout engine, photo capture or HTTP.
-async function deskCopyHost({mixed = false, mode = 'on', model = 'gpt-6-luna', others = null} = {}) {
+async function deskCopyHost({mixed = false, mode = 'on', model = 'gpt-6-luna', others = null, picture = undefined} = {}) {
   const {createWorkbenchArrange} = await import('../overlay/resources/EGDeskWorkbenchArrange.sys.mjs');
   const notices = [], requests = [];
   let doc;
@@ -120,10 +120,10 @@ async function deskCopyHost({mixed = false, mode = 'on', model = 'gpt-6-luna', o
     setInterval:()=>1,clearInterval(){},getComputedStyle:()=>({visibility:'visible'})}, canvas:()=>canvas, moving:()=>false, context:()=>null,
     safe:()=>({left:0,top:0,right:1000,bottom:700,width:1000,height:700}),camera:()=>({x:0,y:0,zoom:1,minZoom:.1,maxZoom:4}),
     projections:()=>mixed?[p]:[], meta:()=>({board:{epoch:'epoch',cards:[{id:'item',access:'lease',version:1,own:!others,...(others||{}),title:'합성 보드 자료'}]}}),
-    geometry:n=>({...n.rect,zIndex:1}),notice:text=>notices.push(text),
+    geometry:n=>({...n.rect,zIndex:1}),notice:text=>notices.push(text),picture:v=>picture?.(v,node),
     http:async (method,path)=>{requests.push([method,path]);return {status:200,body:{configured:true,model,mode,boardRevision:'a'.repeat(64)}};}});
-  const texts = n => n.kids.filter(child=>child.isConnected).flatMap(child=>[child.textContent,...texts(child)]).filter(Boolean);
-  return {workbench,notices,requests,root,canvas,texts:()=>texts(root)};
+  const texts = n => n.kids.filter(child=>typeof child==='string'||child.isConnected).flatMap(child=>typeof child==='string'?[child]:[child.textContent,...texts(child)]).filter(Boolean);
+  return {workbench,notices,requests,root,canvas,tools,texts:()=>texts(root)};
 }
 
 test('L-01 empty Desk tells the operator its scope and opens no review', async () => {
@@ -160,6 +160,34 @@ test('L-01 Desk help says nothing about sending while there is no way to send', 
   assert.ok(texts().includes(DESK_HELP_WITHOUT_EXTERNAL));
   assert.match(DESK_HELP_WITHOUT_EXTERNAL, /배치에만 반영됩니다\.$/);
   assert.deepEqual(texts().filter(text=>/외부|사진/.test(text)),[]);
+});
+
+test('with the two pictures the words they say leave the screen only; a failed picture leaves the panel as it was', async t => {
+  const seen = [], opened = async picture => {
+    const host = await deskCopyHost({mixed:true, picture});
+    t.after(()=>host.workbench.close());
+    await host.workbench.open('@desk');
+    return host;
+  };
+  const plain = await opened(), broken = await opened(()=>{throw Error('no picture');}), drawn = await opened((v,node)=>{seen.push(v);return node('div','pair');});
+  assert.deepEqual(broken.texts(), plain.texts());
+  assert.equal(drawn.texts().join(''), plain.texts().join(''), 'a screen reader hears the same sentences in the same order');
+  assert.deepEqual([seen[0].plan.targets.map(target=>target.id), Object.keys(seen[0].world)], [['board-view','memo-view'], ['x','y','width','height']], 'the picture is asked for with the plan on offer and the part of the Desk in the window');
+  const panel = drawn.root.kids[0], help = panel.kids[2];
+  assert.deepEqual([panel.kids[0].tag, panel.kids[1].id], ['header','pair'], 'the pictures stand first, under the name of the panel');
+  const [said, fact] = help.kids;
+  assert.equal(said.getAttribute('class'), 'egd-ask-said');
+  assert.match(fact, /^적용은 내 화면 위치와 배치에만 반영됩니다\./, 'what a picture cannot say stays on the screen');
+});
+
+test('a thing that settles by a hundredth of a pixel does not close the preview; one that moves does', async t => {
+  const {workbench,tools,root} = await deskCopyHost({mixed:true}), open = () => root.kids[0].isConnected, nudge = by => { tools[0].rect.x += by; tools[0].rect.left += by; workbench.sync(); };
+  t.after(()=>workbench.close());
+  await workbench.open('@desk');
+  nudge(.02);
+  assert.equal(open(), true);
+  nudge(30);
+  assert.equal(open(), false);
 });
 
 test('another person\'s card joins the recommendation only when its owner allowed the company that is asked now', async t => {

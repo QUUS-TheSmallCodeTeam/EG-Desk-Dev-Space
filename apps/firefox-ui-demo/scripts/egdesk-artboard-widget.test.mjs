@@ -6,6 +6,7 @@ import { fileURLToPath } from 'node:url';
 
 import {
   ARTBOARD_LOOK_CLASS,
+  computeWidgetRecommendedSize,
   isArtboardLookOn,
   renderVisualWidget,
   sanitizeArtboardSvg,
@@ -788,6 +789,23 @@ const FORBIDDEN_APPEARANCE_PROPS = new Set([
   'border-style', 'border-radius', 'box-shadow', 'font', 'font-family', 'font-size',
   'font-weight', 'letter-spacing', 'outline',
 ]);
+
+test('a low, wide drawing gets a card as low as it needs, and is never squeezed until its words are too small', () => {
+  const words = (x, y, text) => ({ tag: 'text', attrs: { x, y, 'font-size': 13, fill: 'var(--egd-on-surface)' }, text });
+  const drawing = viewBox => ({ widgetType: 'diagram', variant: 'artboard', title: '이번 주 할 일', svg: { viewBox, children: [words(28, 30, '월'), words(28, 80, '견적 받기')] } });
+  const width = 780, height = 130, low = computeWidgetRecommendedSize(drawing(`0 0 ${width} ${height}`));
+  assert.ok(low.height < 240 && low.height >= 200, `no empty band above and below it: ${low.height}`);
+  assert.ok(low.minHeight <= 200, `fits under a page where 200 px are left: ${low.minHeight}`);
+  // Around the drawing: the head and the padding of the card (62 x 30), the padding and the edge of the sheet (22).
+  const scale = Math.min((low.minWidth - 30 - 22) / width, (low.minHeight - 62 - 22) / height);
+  assert.ok(13 * scale >= 10.5, `its words at the smallest size: ${(13 * scale).toFixed(1)} px`);
+  const find = node => (node.className === 'egd-artboard-canvas-stage' ? node : node.children.map(find).find(Boolean));
+  const stage = find(renderVisualWidget(makeMockDocument(), drawing(`0 0 ${width} ${height}`)).element);
+  assert.equal(stage.style['box-sizing'], 'border-box');
+  assert.ok(Number.parseInt(stage.style['min-height'], 10) + 62 <= low.minHeight, 'the sheet stays inside the smallest card');
+  const usual = computeWidgetRecommendedSize(drawing('0 0 360 240'));
+  assert.deepEqual([usual.width, usual.height, usual.minWidth, usual.minHeight], [540, 367, 420, 287], 'an ordinary drawing keeps its size');
+});
 
 test('ABLOFF: look-off applies structure-only inline styles; look-on strips them and preserves --egd-artboard-cols', () => {
   const docOff = makeLookObservableDocument({ lookOn: false });

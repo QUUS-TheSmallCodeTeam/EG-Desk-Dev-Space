@@ -15,9 +15,9 @@ export const VIEWPORTS = Object.freeze([
   { width: 960, height: 700 },
   { width: 1280, height: 776 },
 ]);
-// The approved eight-button Dock. 파일·개발 (IDE)·온톨로지·설정 and the drawing
-// tools open from the 새 카드 menu (#egd-dock-menu).
-const DOCK_IDS = Object.freeze(['chat', 'memo', 'browser', 'terminal', 'select', 'hand', 'create', 'trash']);
+// The seven buttons on the Dock. 파일·터미널·개발 (IDE)·온톨로지·설정 and the drawing
+// tools open from the 다른 카드와 도구 menu (#egd-dock-menu).
+const DOCK_IDS = Object.freeze(['chat', 'memo', 'browser', 'select', 'hand', 'create', 'trash']);
 // The return control is disabled (title '돌아갈 자리가 없습니다 — …') until a view is remembered, so its
 // stable identity is data-testid, not its state-dependent label.
 export const ZOOM_RETURN_ID = 'canvas-view-return';

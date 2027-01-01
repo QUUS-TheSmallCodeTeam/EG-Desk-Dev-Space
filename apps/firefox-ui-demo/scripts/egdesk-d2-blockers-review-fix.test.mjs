@@ -606,7 +606,7 @@ test('Medium #4 [S11]: bridgeProgressiveDisclosureField evaluates mounted engine
   // Static check: update() also resyncs mounted engine chips after Object.assign(state.codex, patch)
   assert.match(
     surfaceJsSrc,
-    /Object\.assign\(state\.codex, patch\);[\s\S]{0,600}progressiveDisclosureSyncMountedEngineChips\(true\); \/\/ EGDESK_PROGRESSIVE_DISCLOSURE \(default off\)/,
+    /Object\.assign\(state\.codex, patch\);[\s\S]{0,1200}progressiveDisclosureSyncMountedEngineChips\(true\); \/\/ EGDESK_PROGRESSIVE_DISCLOSURE \(default off\)/,
   );
 });
 

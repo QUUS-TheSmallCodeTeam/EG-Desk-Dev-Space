@@ -209,9 +209,11 @@ test('loaded words stand there at once, then what the bridge finds joins them; t
       await page('talk.open()');
       assert.deepEqual(await page('[document.activeElement === talk.field, talk.find("chat-talk-search-toggle")[0].getAttribute("aria-expanded"), talk.find("chat-talk-search-results").length, talk.sized > 0]'), [true, 'true', 0, true], at);
       assert.equal(await page('talk.at("m-29")'), place, 'the end of the talk stays the end');
-      // The field is the whole bar: its picture and the way out lie on it, in one line, and the keys are shown round all of it.
+      // On the first line the icon, attachment filter and way out still lie on the field. The date fits below it.
       assert.deepEqual(await page(`(() => { const box = node => node.getBoundingClientRect(), bar = talk.find("chat-talk-search")[0], field = box(talk.field), ring = getComputedStyle(talk.field);
-        return [bar.children.length, [...bar.children].every(node => { const at = box(node); return Math.abs((at.top + at.bottom) / 2 - (field.top + field.bottom) / 2) < 1 && at.left >= field.left && at.right <= field.right; }), Math.round(box(bar).width - field.width), ring.outlineStyle, parseFloat(ring.outlineWidth) >= 1]; })()`), [3, true, 0, 'solid', true], at);
+        const date = box(talk.find("chat-talk-search-date")[0]), line = [...bar.children].filter(node => box(node).top < field.bottom);
+        return [line.length, line.every(node => { const at = box(node); return Math.abs((at.top + at.bottom) / 2 - (field.top + field.bottom) / 2) < 1 && at.left >= field.left && at.right <= field.right; }),
+          Math.round(box(bar).width - field.width), ring.outlineStyle, parseFloat(ring.outlineWidth) >= 1, date.top >= field.bottom && date.left >= field.left && date.right <= field.right]; })()`), [4, true, 0, 'solid', true, true], at);
       await page('talk.type("도장 견적")');
       assert.deepEqual(await page('[talk.rows(), talk.words("chat-talk-search-state"), answers.asks.length]'), [[{ words: '제어반 도장 견적은 언제 와?', project: sea.title, mark: '도장 견적', act: '이번 말에 붙이기' }], ['찾는 중…'], 0], at);
       assert.deepEqual(await page('talk.asked()'), { agentId: 'p-jian', q: '도장 견적', limit: '30' });
@@ -230,6 +232,81 @@ test('loaded words stand there at once, then what the bridge finds joins them; t
       const middle = await page('talk.at("m-14")');
       await page('(document.activeElement === talk.field, talk.key("Escape"), talk.rest())');
       assert.deepEqual(await page('[talk.at("m-14"), document.querySelectorAll(args[0]).length, document.activeElement.dataset.testid, document.activeElement.getAttribute("aria-expanded")]', PANEL), [middle, 0, 'chat-talk-search-toggle', 'false'], at);
+    }
+  });
+});
+
+test('speaker controls fit below the date at 320px, keep keyboard focus and narrow the same saved search', async t => {
+  await onTheDesk(t, async page => {
+    const room = open(), speaker = role => `talk.find("chat-talk-search-speaker-${role}")[0]`;
+    const ids = 'talk.find("chat-talk-search-row").map(node => node.dataset.messageId)';
+    for (const dark of [false, true]) {
+      await page('talk.show(args[0])', { threads: [room], active: room.id, width: 320, dark });
+      await page('talk.open()');
+      await page(`(${speaker('assistant')}.focus(), ${speaker('assistant')}.click(), talk.rest())`);
+      assert.deepEqual(await page(`[document.activeElement === ${speaker('assistant')}, ${speaker('assistant')}.getAttribute("aria-pressed"),
+        ${speaker('all')}.getAttribute("aria-pressed"), ${ids}.length, answers.asks.length, talk.wrong(args[0])]`, PANEL), [true, 'true', 'false', 15, 0, []]);
+      assert.equal(await page(`(() => {
+        const date = talk.find("chat-talk-search-date")[0].getBoundingClientRect(), field = talk.field.getBoundingClientRect();
+        const boxes = [...document.querySelectorAll(".egd-codex-talk-search-speaker")].map(node => node.getBoundingClientRect());
+        return boxes.length === 3 && boxes.every((box, i) => box.top >= date.bottom && box.left >= (i ? boxes[i-1].right : field.left) && box.right <= field.right);
+      })()`), true);
+      await page('talk.found("과거기록", args[0])', [stored('unloaded', 'mine', '과거기록', '과거기록'), stored('unloaded', 'reply', '과거기록', '과거기록', { role: 'assistant' })]);
+      assert.deepEqual(await page(ids), ['reply']);
+      await page(`(${speaker('user')}.focus(), ${speaker('user')}.click(), talk.rest())`);
+      assert.deepEqual(await page(`[${ids}, talk.field.value, answers.asks.length, talk.wrong(args[0])]`, PANEL), [['mine'], '과거기록', 1, []]);
+      await page('(talk.key("Escape"), talk.rest())');
+      assert.deepEqual(await page('[talk.field == null, document.activeElement.dataset.testid]'), [true, 'chat-talk-search-toggle']);
+    }
+  });
+});
+
+test('a date alone, a picture on that date, and clearing the date while keeping the name on a narrow card', async t => {
+  await onTheDesk(t, async page => {
+    const room = open(), date = 'talk.find("chat-talk-search-date")[0]', rows = 'talk.find("chat-talk-search-row").map(node => node.dataset.messageId)';
+    room.messages[0].createdAt = NOW - 3 * DAY;
+    for (const i of [0, 8]) room.messages[i].pictures = [{ pictureId: `p${i}`, name: '조립 사진.png' }];
+    await page('talk.show(args[0])', { threads: [room], active: room.id, width: 320 });
+    await page('talk.open()');
+    const day = await page('window.inside("ChatHistoryView").dayKey(args[0])', room.messages[0].createdAt);
+    await page(`(${date}.value = args[0], ${date}.dispatchEvent(new Event("change", { bubbles: true })), talk.rest())`, day);
+    assert.deepEqual(await page(`[talk.field.value, ${rows}, answers.asks.length]`), ['', ['m-0'], 0]);
+    assert.deepEqual(await page(`(() => { const clear = talk.find("chat-talk-search-date-clear")[0].getBoundingClientRect();
+      return [${date}.getBoundingClientRect().right <= clear.left, clear.width >= 24, clear.right <= talk.field.getBoundingClientRect().right]; })()`), [true, true, true]);
+    await page('(talk.find("chat-talk-search-attachments")[0].click(), talk.type("조립사진"))');
+    assert.deepEqual(await page(`[${date}.value, ${rows}, talk.wrong(args[0])]`, PANEL), [day, ['m-0'], []]);
+    await page('(talk.find("chat-talk-search-speaker-assistant")[0].click(), talk.rest())');
+    assert.deepEqual(await page(`[${date}.value, talk.field.value, ${rows}, answers.asks.length, talk.wrong(args[0])]`, PANEL), [day, '조립사진', [], 0, []]);
+    await page('(talk.find("chat-talk-search-speaker-user")[0].click(), talk.rest())');
+    await page('(talk.find("chat-talk-search-open")[0].click(), talk.rest(220))');
+    assert.deepEqual(await page(`[talk.inSight("m-0"), ${date}.value, talk.field.value]`), [true, day, '조립사진']);
+    await page('(talk.find("chat-talk-search-date-clear")[0].click(), talk.rest())');
+    assert.deepEqual(await page(`[${date}.value, document.activeElement === talk.field, talk.field.value, ${rows}, answers.asks.length]`), ['', true, '조립사진', ['m-8', 'm-0'], 0]);
+  });
+});
+
+test('attachment search lists loaded messages, narrows by name and reveals the original without quoting or asking the bridge', async t => {
+  await onTheDesk(t, async page => {
+    const room = open();
+    room.messages[2].inputReferences = [{ localSource: { label: '제어반 도면.pdf' } }];
+    room.messages[8].pictures = [{ pictureId: 'p', name: '조립 사진.png' }];
+    for (const dark of [false, true]) {
+      await page('talk.show(args[0])', { threads: [room], active: room.id, width: 320, dark });
+      await page('talk.open()');
+      const filter = 'talk.find("chat-talk-search-attachments")[0]';
+      await page(`(${filter}.click(), talk.rest())`);
+      assert.deepEqual(await page(`[document.activeElement === talk.field, ${filter}.getAttribute("aria-pressed"), talk.find("chat-talk-search-row").map(node => node.dataset.messageId)]`), [true, 'true', ['m-8', 'm-2']]);
+      assert.deepEqual(await page(`(() => { const at = node => node.getBoundingClientRect(), box = at(${filter}), field = at(talk.field);
+        return [field.right - parseFloat(getComputedStyle(talk.field).paddingRight) <= box.left, box.right <= at(talk.find("chat-talk-search-close")[0]).left, talk.contrast(${filter}) >= 4.5]; })()`), [true, true, true]);
+      await page('talk.type("제어반도면")');
+      assert.deepEqual(await page('[talk.find("chat-talk-search-row").length, talk.find("chat-talk-search-open")[0].querySelector("mark").textContent, talk.find("chat-talk-search-quote").length]'), [1, '제어반 도면', 0]);
+      assert.deepEqual(await page('talk.wrong(args[0])', PANEL), []);
+      await page('(talk.find("chat-talk-search-open")[0].click(), talk.rest(220))');
+      assert.deepEqual(await page(`[talk.inSight("m-2"), ${filter}.getAttribute("aria-pressed"), talk.field.value, answers.asks.length, talk.find("chat-quoted-talk-chip").length]`), [true, 'true', '제어반도면', 0, 0]);
+      await page(`(${filter}.click(), talk.rest())`);
+      assert.deepEqual(await page(`[${filter}.getAttribute("aria-pressed"), talk.field.value, talk.field.placeholder, talk.find("chat-talk-search-row").length]`), ['false', '제어반도면', '나눈 말에서 찾기', 0]);
+      await page('(talk.key("Escape"), talk.rest())');
+      assert.equal(await page('talk.find("chat-talk-search").length'), 0);
     }
   });
 });

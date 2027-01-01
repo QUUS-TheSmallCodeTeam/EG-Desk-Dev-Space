@@ -122,7 +122,7 @@ async function activitySurface() {
   const badge = () => ({ dataset: {}, setAttribute() {}, getAttribute() {} })
   const timers = new Map()
   const { disposeAgentControl, hasBrowserWrite } = compile('    // ---- BRW-13: Agent activity on this Card', '    const toolDialogs = createBrowserToolDialogObserver(xulBrowser);', {
-    card, state, document, SurfaceState, agentBadge: badge(), agentHandButton: badge(), browserToolRunBindings: bindings,
+    card, state, document, SurfaceState, runtime: null, agentBadge: badge(), agentHandButton: badge(), browserToolRunBindings: bindings,
     browserToolCancelledRuns: new Set(), browserToolCardPermission: () => bindings.get('grant')?.permission,
     window: { setTimeout(fn, ms) { timers.set(fn, ms); return fn }, clearTimeout(fn) { timers.delete(fn) } },
   }, '({ disposeAgentControl, hasBrowserWrite })')

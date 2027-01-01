@@ -1,0 +1,115 @@
+{
+  "version": 4,
+  "about": "개념 프레임의 실제 치수, 저장과 양방향 이동",
+  "pages": [
+    {
+      "id": "protocol/entity-frame-drop-geometry",
+      "kind": "protocol",
+      "area": "canvas",
+      "rankTier": 4,
+      "docStatus": "Locked",
+      "title": "두 프레임이 겹치는 곳에 놓은 카드가 들어가는 프레임",
+      "readWhen": "두 프레임이 겹치는 곳에 파일 카드를 놓을 때, 카드가 엉뚱한 묶음에 들어가거나, 머리를 끌 때 배율만큼 카드가 어긋나거나, 빈 프레임의 크기를 고칠 때",
+      "aliases": [
+        "hitTestEntityFrameForCard",
+        "computeEntityFrameBounds",
+        "가장 안쪽 프레임",
+        "moveFrameWithCards"
+      ],
+      "summary": "카드 가운데가 들어간 가장 작은 프레임에 편입하고, 크기와 이동은 책상 좌표로 계산한다.",
+      "body": [
+        "- 카드 가운데점을 활성 표시 사각형과 비교한다. 들어가는 후보가 여럿이면 면적이 가장 작은 안쪽 프레임, 같으면 `updatedAt`이 가장 최근인 프레임을 고른다. 새 프레임으로 들어가면 전 프레임에서 떼고 양쪽 경계를 다시 잡는다. 묶음에서 빼도 카드 자체는 유지한다.",
+        "- 카드 외곽의 합에 가로 양쪽 각 24, 위 44, 아래 24를 더한다. 빈 프레임은 `fallbackRect` 또는 320×180, 접힌 타일은 기존 좌상단에 240×84다. 접힐 때 펼친 경계를 덮어쓰지 않고 브라우저 탭·스크롤·PTY를 살린다.",
+        "- 머리 끌기에서 포인터 이동량을 줌으로 나눠 책상 좌표로 바꾸고, 카드와 프레임에 정확히 같은 이동량을 적용한다. 편입과 겹침으로 보드 소속이나 공유 권한을 부여하지 않는다."
+      ],
+      "sources": [
+        {
+          "path": "apps/firefox-ui-demo/docs/design/EGDESK_SPATIAL_ONTOLOGY_FRAMES.md",
+          "headings": [
+            "2.1 Padded Bounding Box (`computeEntityFrameBounds`)",
+            "2.2 Single-Owner Card Binding & Center Hit-Testing",
+            "2.3 Group Movement (`moveFrameWithCards`)",
+            "2.4 Semantic Tile Collapse (`toggleFrameCollapsed`)"
+          ],
+          "sha256": "d61e8115a0544e5354da0499746f4161f730a779ce7bb1acef3c2df518107c57"
+        }
+      ],
+      "links": [
+        "protocol/semantic-zoom",
+        "rule/desk-experience"
+      ]
+    },
+    {
+      "id": "protocol/entity-frame-ontology-sync",
+      "kind": "protocol",
+      "area": "ontology",
+      "rankTier": 4,
+      "docStatus": "Locked",
+      "title": "온톨로지 주제와 책상 프레임의 두 방향 연결",
+      "readWhen": "캔버스에 묶기를 누르거나 프레임의 사실 건수에서 기억으로 돌아갈 때, 의미가 바뀐 뒤 카드 좌표가 움직일 때",
+      "aliases": [
+        "entity_frame_sync",
+        "ENTITY_FRAME_EVENT_PROMOTE",
+        "캔버스에 묶기",
+        "사실 건수 이동"
+      ],
+      "summary": "온톨로지에서 프레임을 만들고 프레임에서 같은 주제로 돌아가되 의미와 배치의 저장 권한은 분리한다.",
+      "body": [
+        "- `관련 카드 묶기`는 `subjectId`, `label`, `factCount`, `summary`를 넘긴다. 선택 카드가 있으면 처음 묶고, 없으면 가운데에 빈 프레임을 연다. 온톨로지 갱신은 이름·사실 수·요약만 바꾸고 `bounds`와 `cardIds`는 책상에 남긴다.",
+        "- 보드 스냅샷의 `serialize`·`hydrate`가 경계와 접힘을 복원하고 중복 카드 ID를 정리한다. 프레임에서 묶거나 떼거나 접을 때 보내는 `entity_frame_sync`는 공간의 관측으로 저장한다. DREAM의 확정 사실을 만들어내지 않는다.",
+        "- 프레임의 사실 건수를 누르면 같은 `subjectId`를 연다. 그래프에서는 그 노드를 선택·강조·가운데에 두고, 목록에서는 읽기 줄에 초점을 둔다. 책상 카메라를 뜻밖에 옮기지 않는다."
+      ],
+      "sources": [
+        {
+          "path": "apps/firefox-ui-demo/docs/design/EGDESK_SPATIAL_ONTOLOGY_FRAMES.md",
+          "headings": [
+            "3.2 Ontology Human Map Promotion Trigger",
+            "4.1 Board / Desk Local Persistence (`serialize` / `hydrate`)",
+            "4.2 Two-Way Sync with SQLite / DREAM Ontology Store",
+            "6. Shipped Flagship Visual Ontology Graph Integration (`2026-12-11`, `b8c3bec7`)"
+          ],
+          "sha256": "85c26b522972a6921221e2180fc88270966a64ec9ebf9b2b35795268f23fb928"
+        }
+      ],
+      "links": [
+        "protocol/semantic-zoom",
+        "concept/ontology"
+      ]
+    },
+    {
+      "id": "rule/entity-frame-dom-layer",
+      "kind": "rule",
+      "area": "canvas",
+      "rankTier": 4,
+      "docStatus": "Locked",
+      "title": "프레임 안쪽은 통과하고 머리만 끌 수 있다",
+      "readWhen": "투명한 프레임이 카드 클릭을 먹거나 드롭 대상 강조와 접기 단추의 키보드 상태를 고칠 때",
+      "aliases": [
+        "egd-entity-frames-layer",
+        "entity-frame-collapse-toggle",
+        "setDropTarget",
+        "프레임 포인터 투과"
+      ],
+      "summary": "프레임을 실물 카드 뒤에 그리고 포인터 입력은 안쪽을 통과시킨다.",
+      "body": [
+        "- `#egd-entity-frames-layer`는 `#egd-canvas-layer`의 카드 앞에 마운트해 카드보다 뒤로 그린다. 프레임 내부는 `pointer-events: none`, `.egd-entity-frame-header`만 `auto`로 둔다. 영역의 접근성 이름은 주제 이름이다.",
+        "- 한 카드를 끄는 동안 `setDropTarget`으로 `data-drop-active`를 표시한다. 놓을 때 최종 사각형으로 편입을 계산하고 표시를 비운다. 카드 크기나 위치가 바뀌면 프레임 경계를 다시 계산해 맞춘다.",
+        "- `entity-frame-collapse-toggle`은 접힘에서 `aria-expanded=\"false\"`와 `펼치기`, 펼침에서 `true`와 `접기`를 표시한다. 새 스타일은 Virtual 구역에만 두고 레이아웃 안쪽 유리와 원시 색을 쓰지 않는다."
+      ],
+      "sources": [
+        {
+          "path": "apps/firefox-ui-demo/docs/design/EGDESK_SPATIAL_ONTOLOGY_FRAMES.md",
+          "headings": [
+            "3.1 Live Canvas Frame DOM (`createEntityFrameController`)",
+            "5. Surface Integrator Wiring Checklist (Wave 4-C)"
+          ],
+          "sha256": "d29ca7bca43f86c93d40f435f9de857fd3946f3859d279010fcbcce6731f4819"
+        }
+      ],
+      "links": [
+        "rule/surface-css",
+        "protocol/semantic-zoom"
+      ]
+    }
+  ]
+}

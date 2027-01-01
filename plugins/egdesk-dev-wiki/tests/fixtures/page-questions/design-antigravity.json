@@ -1,0 +1,14 @@
+[
+  {
+    "query": "브리지 재시작 뒤 Antigravity가 전 대화를 못 이어 가는데 예전 메시지를 전부 다시 보내?",
+    "page": "protocol/antigravity-resume-fallback"
+  },
+  {
+    "query": "Antigravity 승인 카드에 앞으로 이 명령은 항상 허용 버튼을 달면 돼?",
+    "page": "protocol/antigravity-once-approval"
+  },
+  {
+    "query": "Antigravity한테 열린 카드 읽어 달랬는데 제목만 왔어. 본문은 언제 읽어?",
+    "page": "protocol/antigravity-live-card-reading"
+  }
+]

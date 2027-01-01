@@ -1,0 +1,41 @@
+{
+  "version": 1,
+  "about": "사용자가 입력한 테스트의 결과와 실패 위치",
+  "pages": [
+    {
+      "id": "protocol/terminal-run-result-panel",
+      "kind": "protocol",
+      "area": "runtime",
+      "rankTier": 4,
+      "docStatus": "Locked",
+      "title": "Terminal 테스트 결과에서 실패 줄 열기",
+      "readWhen": "직접 입력한 테스트 명령의 결과 칩, 요약 없음, 실패 파일 이동을 고칠 때",
+      "aliases": [
+        "terminal-run-result",
+        "egdesk-terminal-run-watch",
+        "명령 결과 패널",
+        "runSummaryEnd"
+      ],
+      "summary": "이미 실행한 명령의 PTY 출력에서 결과를 읽고 Board 프로젝트 안의 실패 위치를 연다.",
+      "body": [
+        "- Terminal에서 사람이 입력한 `node --test`, jest, vitest, `cargo test`의 출력을 읽는다. 헤더 칩을 누르면 통과·실패·건너뜀, 시간, 실패 이름과 첫 메시지 줄, 출력 끝부분을 접거나 펼친다. 요약을 읽을 수 없으면 원문 끝부분을 열어 둔다.",
+        "- 실패의 `파일:줄`은 선택된 Board 프로젝트의 File 창을 재사용하거나 열고 해당 줄로 간다. 상대 경로는 Board 프로젝트 폴더 기준이다. PTY에서 `cd`한 위치는 알 수 없으며 프로젝트 밖은 안내만 한다.",
+        "- Enter로 확정한 명령 라벨과 최대 64 KiB 출력 창을 사용한다. Node 실패 상세가 요약 뒤에 오므로 다음 read 또는 Enter에서 결과를 보낸다. 세션 64개, 대기 결과 4건까지이며 terminal.exit 때 버린다. 문서 기준 실제 Firefox·셸 왕복은 미검증이다."
+      ],
+      "sources": [
+        {
+          "path": "apps/firefox-ui-demo/docs/RUN_RESULT_SURFACE.md",
+          "headings": [
+            "사용자가 보는 것",
+            "흐름",
+            "한계 (검증 범위)"
+          ],
+          "sha256": "388a6e5417eb8b32b36a0253cb0eda623553a131a533c7d6da26dcb3afb2262e"
+        }
+      ],
+      "links": [
+        "concept/desk-board-card"
+      ]
+    }
+  ]
+}

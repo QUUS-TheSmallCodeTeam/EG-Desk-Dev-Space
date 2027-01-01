@@ -22,8 +22,9 @@ function setup() {
     return out ? JSON.parse(out).hookSpecificOutput.additionalContext : ''
   }
   const server = createServer({ env: repo.env, cwd: repo.root })
-  const search = async query => JSON.parse((await server.handle({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'wiki_search', arguments: { query } } })).result.content[0].text).results.map(page => page.id)
-  return { ...repo, hook, search }
+  const found = async query => JSON.parse((await server.handle({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'wiki_search', arguments: { query } } })).result.content[0].text).results
+  const search = async query => (await found(query)).map(page => page.id)
+  return { ...repo, hook, found, search }
 }
 
 test('질문 20개: 훅과 wiki_search가 봐야 할 문서를 빠짐없이 짚는다', async () => {
@@ -35,6 +36,18 @@ test('질문 20개: 훅과 wiki_search가 봐야 할 문서를 빠짐없이 짚�
   }
 })
 
+test('찾은 쪽의 요약에 없는 답도 물음과 맞는 본문 대목으로 함께 온다', async () => {
+  const { found } = setup()
+  const [first, ...rest] = await found('답 점검은 왜 있고 무엇을 버렸나')
+  assert.equal(first.id, 'decision/dev-wiki-feature-rationale')
+  assert.doesNotMatch(first.summary, /답 점검/)
+  assert.match(first.passage, /^- 답 점검\(.*9건 가운데 2건/)
+  assert.ok(rest.every(page => (page.passage ?? '').length <= 420) && rest.slice(2).every(page => !page.passage), '뒤의 쪽은 요약으로 고른다')
+  const [guard] = await found('사람이 고친 카드를 AI가 덮어쓰지 않게 하는 자리는 어디인가')
+  assert.match(guard.passage, /사람이 고친\(또는 고쳤을 수 있는\) 표.*한 번 거절/)
+  assert.match(guard.passage, /egdesk_read_card.*지금 글을 읽고 사람이 고친 것을 담아/)
+})
+
 test('파일 10개: 손대기 직전에 짝 시험이 모두 붙는다', async () => {
   const { hook, root } = setup()
   assert.equal(corpus.files.length, 10)
@@ -44,16 +57,21 @@ test('파일 10개: 손대기 직전에 짝 시험이 모두 붙는다', async (
   }
 })
 
-test('붙이면 안 되는 말: 기준 10개와 따로 쓴 잡담에 아무것도 붙지 않고, 키 모양은 디스크에도 남지 않는다', async () => {
+test('붙이면 안 되는 말: 기준 문항과 따로 쓴 잡담에 아무것도 붙지 않고, 키 모양은 붙는 글에도 디스크에도 남지 않는다', async () => {
   const { hook, search, dir } = setup()
   const secrets = fakeSecrets()
   assert.equal(corpus.noise.length, 10)
-  for (const { id, query } of corpus.noise) {
+  // 사용량을 물으면 구독 잔량 한 줄만 온다. 이 폴더에는 적힌 값이 없어 없다고 답한다.
+  const besidesUsage = text => text.replace(/^구독 잔량 \(이 맥에 적혀 있는 값\): .*$/, '')
+  for (const { id, query, picked } of corpus.noise) {
     const prompt = query.replace(/\{\{(\w+)\}\}/g, (_, name) => secrets[name])
-    assert.equal(await hook('UserPromptSubmit', { prompt }), '', id)
+    const text = await hook('UserPromptSubmit', { prompt })
+    // 키 모양이 섞인 질문에는 그 값을 뺀 말로 이 컴퓨터에서 고른 글이 붙는다.
+    if (picked) assert.deepEqual([idsIn(text), Object.values(secrets).some(value => text.includes(value))], [picked, false], id)
+    else assert.equal(besidesUsage(text), '', id)
     if (prompt !== query) assert.deepEqual(await search(prompt), [], id)
   }
-  for (const prompt of corpus.chatter) assert.equal(await hook('UserPromptSubmit', { prompt }), '', prompt)
+  for (const prompt of corpus.chatter) assert.equal(besidesUsage(await hook('UserPromptSubmit', { prompt })), '', prompt)
   for (const name of ['openai', 'google']) assert.equal(bytesContain(dir, secrets[name]), false, name)
 })
 
@@ -185,7 +203,7 @@ function replayConversation() {
     assert.equal(reply.systemMessage, warning, prompt)
     return reply.hookSpecificOutput?.additionalContext ?? ''
   }
-  const before = task => invoke('PreToolUse', { tool_name: 'mcp__t3_code_direct__delegate_task', tool_input: { task } })
+  const before = task => invoke('PreToolUse', { tool_name: 'mcp__t3_code_direct__delegate_task', tool_input: { task, clientRequestId: 'fixture-1' } })
   const edit = () => invoke('PreToolUse', { tool_name: 'Edit', tool_input: { file_path: css } })
   return { ask, before, edit }
 }
@@ -264,7 +282,7 @@ test('상한을 하한으로 바꾼 대화에서 같은 위임문의 실행 전 
   }
 })
 
-const paused = '사용자가 작업을 중단했습니다. 직접 재개를 요청할 때까지 도구 실행과 위임을 멈추세요.'
+const paused = '사용자가 작업을 중단했습니다. 직접 재개를 요청할 때까지 하던 일과 위임을 멈추세요. 그 뒤에 묻거나 시킨 것만 하세요.'
 const resumed = '작업 중단이 해제됐습니다. 재개로 기존 권한이 넓어지지는 않습니다.'
 const readOnly = '이번 요청은 읽기 전용입니다. 파일이나 설정을 변경하지 마세요. 위임할 때도 읽기 전용 범위를 지키세요.'
 

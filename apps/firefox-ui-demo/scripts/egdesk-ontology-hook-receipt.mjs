@@ -4,7 +4,7 @@ import { createHash } from 'node:crypto'
 import { resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { resolveWorkerDirective } from '../../../plugins/egdesk-dev-wiki/src/directive-context.mjs'
-import { hasAssistantCitation, hasIndirectNotice } from '../../../plugins/egdesk-dev-wiki/src/conversation.mjs'
+import { hasAssistantCitation, hasIndirectNotice, isDirectText, unwrapT3Prompt } from '../../../plugins/egdesk-dev-wiki/src/conversation.mjs'
 import { promptDigest } from '../../../plugins/egdesk-dev-wiki/src/prompt-trace.mjs'
 import { assignedTopic, isNoise, isT3Completion } from '../../../plugins/egdesk-dev-wiki/src/selector.mjs'
 import { beforeActionGuidance, directFeedbackGuidance, feedbackCue } from '../../../plugins/egdesk-dev-wiki/src/resource-guidance.mjs'
@@ -15,6 +15,8 @@ const startHeader = 'EG-Desk 개발 위키에서 이 저장소에 늘 적용되�
 const questionHeader = 'EG-Desk 개발 위키에서 이 질문과 이어지는 글이에요.'
 const assignmentHeader = 'EG-Desk 개발 위키에서 맡은 일과 이어지는 공개 자료예요.'
 const proofHeader = 'EG-Desk 온톨로지 근거'
+// The state of the development space, when there is one, is a block of its own in front of a start or an assignment.
+const stateHeader = '이지데스크 '
 const timelineHeader = 'EG-Desk 온톨로지 구성'
 const unsupported = () => ({ status: 'inconclusive', records: [] })
 const textOf = (message, type) => Array.isArray(message.content)
@@ -39,7 +41,7 @@ function outsideExamples(text) {
   }).join('\n')
 }
 
-// Both startupContext and assignedContext render a composition first and
+// assignedContext, and the start of an older plugin, render a composition first and
 // standalone evidence second, either optional. Consume only complete blocks.
 function takeEvidence(blocks) {
   const take = header => {
@@ -64,9 +66,10 @@ function startupDelivery(text) {
 function assignmentDelivery(text, earlier) {
   const blocks = outsideExamples(text).trimEnd().split('\n\n')
   const index = blocks.indexOf(assignmentHeader)
-  if (index < 0 || index > 2 || index !== blocks.lastIndexOf(assignmentHeader) ||
+  if (index < 0 || index > 3 || index !== blocks.lastIndexOf(assignmentHeader) ||
       earlier.includes(assignmentHeader)) return
   const basis = blocks.slice(0, index)
+  if (basis[0]?.startsWith(stateHeader)) basis.shift()
   const evidence = takeEvidence(basis)
   if (basis.length) return
   const refs = blocks.slice(index + 1).map(block => heading.exec(block.split('\n', 1)[0]))
@@ -280,7 +283,7 @@ function measureTurn(lines, { cwd = process.cwd(), now = Date.now() } = {}, { st
           answered = at
         } else {
           const text = textOf(p, 'input_text')
-          if (p.role === 'developer' && !submitted && text.startsWith(startHeader)) {
+          if (p.role === 'developer' && !submitted && (text.startsWith(startHeader) || (text.startsWith(stateHeader) && text.split('\n\n')[1]?.startsWith(startHeader)))) {
             if (!started || start) return unsupported()
             start = startupDelivery(text)
             if (!start.pages.length) return unsupported()
@@ -346,6 +349,7 @@ function measureTurn(lines, { cwd = process.cwd(), now = Date.now() } = {}, { st
 
 // This diagnostic neither resolves a session rule nor establishes authorship.
 // Accept a small set of whole requests, never a phrase inside quoted work.
+// It reads the words that directWords found, never a T3 envelope around them.
 function actionCandidate(text) {
   const line = text.normalize('NFC').trim().replace(/[ \t]+/g, ' ')
   if (/^(?:(?:지금|잠시|일단) )?(?:(?:모든 )?작업(?:을)? )?(?:(?:중단|중지)(?:해|하세요|해 ?줘|해 ?주세요)?|멈춰(?: ?줘| ?주세요)?|멈추세요)[.!]?$/u.test(line) ||
@@ -451,10 +455,14 @@ const actionNoticeGroups = [
   ],
   [
     ['작업 중단이 해제됐습니다. 재개로 기존 권한이 넓어지지는 않습니다.', 'pauseEnded'],
+    ['작업 중단이 해제됐습니다. 이번 요청의 범위와 권한을 따르세요.', 'pauseEnded'],
     ['직전 요청의 읽기 전용 조건이 끝났습니다. 이번 요청의 범위와 권한을 따르세요.', 'readOnlyEnded'],
   ],
+  [['사용자가 작업을 중단했습니다. 직접 재개를 요청할 때까지 하던 일과 위임을 멈추세요. 그 뒤에 묻거나 시킨 것만 하세요.', 'pause']],
   [
+    // Records written before 2026-12-30 carry the older wordings.
     ['사용자가 작업을 중단했습니다. 직접 재개를 요청할 때까지 도구 실행과 위임을 멈추세요.', 'pause'],
+    ['사용자가 작업을 중단했습니다. 직접 재개를 요청할 때까지 그 일의 도구 실행과 위임을 멈추세요. 그 뒤에 따로 시킨 것만 하세요.', 'pause'],
     ['이번 요청은 읽기 전용입니다. 파일이나 설정을 변경하지 마세요. 위임할 때도 읽기 전용 범위를 지키세요.', 'readOnly'],
   ],
 ]
@@ -858,13 +866,18 @@ function inspectActionTurn(lines, { cwd = process.cwd(), now = Date.now() } = {}
           }
           // A malformed citation cannot fall back to plain speech. A valid
           // comment can only select feedback, never a pause or read-only rule.
+          // Inside a T3 envelope any citation is malformed.
           const comment = citationFeedback(question)
           if (comment === null) return unsupported()
-          if (comment === undefined) candidate = actionCandidate(question)
+          // Every row above was matched as received. Only the classifiers
+          // read the person's own words, taken out of an exact envelope.
+          const words = comment === undefined ? directWords(question) : undefined
+          if (comment === undefined && !words) return unsupported()
+          if (words) candidate = actionCandidate(words)
           if (chain && !candidate) return unsupported()
           boundary = at
           if (!candidate) {
-            feedback = comment === undefined ? workerFloorCorrection(question) ?? feedbackTurn(question) : feedbackTurn(comment)
+            feedback = words ? workerFloorCorrection(words) ?? feedbackTurn(words) : feedbackTurn(comment)
             if (!feedback) return unsupported()
             candidate = feedback.cue
           }
@@ -1076,15 +1089,23 @@ function traceCandidate(rows, turnHash, started, now) {
   return match
 }
 
-// The same origin exclusions as the prompt hook. Only classify a normalized
-// copy. Both the user and the complete developer block are hashed verbatim.
-function traceQuestion(text) {
-  const raw = text.normalize('NFKC').replace(/\p{Default_Ignorable_Code_Point}/gu, '').trim()
-  if (isNoise(raw) || isEnvironmentPreamble(raw) || hasAssistantCitation(text) ||
-      hasIndirectNotice(raw) || /^\s*\[T3 Code\b/im.test(raw)) return false
+// A T3 frame left after unwrapping is not the host's own, also in capitals,
+// full width, with a hidden character or named in code.
+const T3_FRAME = /<[\s/]*(?:t3_code_instructions|user_request|runtime_info)(?![\w-])/i
+
+// The same origin exclusions as the prompt hook, on the person's own words in
+// a T3 envelope. Return those words as they were written, or nothing. Only
+// classify a normalized copy. Both the user, with any envelope, and the
+// complete developer block are matched and hashed verbatim by the callers.
+function directWords(prompt) {
+  const text = unwrapT3Prompt(prompt)
+  const raw = text.normalize('NFKC').replace(/\p{Default_Ignorable_Code_Point}|(?!\s)\p{Cc}/gu, '').trim()
+  if (!isDirectText(text) || isNoise(raw) || isEnvironmentPreamble(raw)) return
   const { classification, ownText } = splitSpeechPieces(raw)
-  return classification === 'human_own' && !/^(?:(?:인용|quote)\s*:\s*)?[\p{Quotation_Mark}\x60][\s\S]*[\p{Quotation_Mark}\x60][.!?。]*$/iu.test(ownText)
+  if (classification === 'human_own' && !T3_FRAME.test(ownText) &&
+    !/^(?:(?:인용|quote)\s*:\s*)?[\p{Quotation_Mark}\x60][\s\S]*[\p{Quotation_Mark}\x60][.!?。]*$/iu.test(ownText)) return text
 }
+const traceQuestion = prompt => directWords(prompt) !== undefined
 
 // Track the first request by identity even if several calls overlap. Host
 // completions can be nested under exec and are never a substitute for output.
@@ -1267,7 +1288,7 @@ export function checkConditionInput(options) {
       if (!traceUuid.test(client)) return conditionRelay(client,part.text) ? {kind:'relay',at} : null
     }
     if (!traceInputMatch(input,inputAt,done,Date.parse(at),userRoot) ||
-        /^\s*Delegated tasks? finished\./i.test(part.text) || !traceQuestion(part.text)) return null
+        /^\s*Delegated tasks? finished\./i.test(unwrapT3Prompt(part.text)) || !traceQuestion(part.text)) return null
     return {kind:'direct',at}
   } catch { return null }
 }
@@ -1292,6 +1313,39 @@ function uniqueFollowingKeys(line) {
     }
   }
   return true
+}
+
+// Newer hosts distinguish the source of each content item. Keep the
+// older, independently matched text receipt when this field is absent.
+// A source flag alone never identifies the wiki or a particular question.
+function receiptSource(entry, line, turn, session, hook) {
+  const meta = entry.payload.internal_chat_message_metadata_passthrough
+  if (meta == null) return 'legacy'
+  const sameTurn = obj => !!obj && typeof obj === 'object' && !Array.isArray(obj) &&
+    !otherTurn(obj,turn) && !otherThread(obj,session) && traceOrigin(obj,session,turn) &&
+    possibleDirectSource(obj,session,hook ? /^developer$/ : /^user$/)
+  const parts = meta.content_item_metadata
+  if (meta.turn_id !== turn || !sameTurn(meta) ||
+      !Array.isArray(parts) || !parts.length || parts.length !== entry.payload.content.length ||
+      !uniqueFollowingKeys(line)) return 'conflict'
+  for (const part of parts) {
+    const source = part?.provenance
+    if (!sameTurn(part) || !sameTurn(source) ||
+        (hook ? source.type !== 'harness' || source.hook !== true :
+                source.type !== 'user' || (source.hook != null && source.hook !== false))) return 'conflict'
+  }
+  if (entry.metadata?.client_authored === true && hook) return 'conflict'
+  return entry.metadata?.client_authored === false ? 'verified' : 'legacy'
+}
+
+function progressEnvelope(p, line, session, turn, since, at) {
+  const {item} = p
+  return typeof item.id === 'string' && /^rs_[A-Za-z0-9_-]{1,200}$/.test(item.id) &&
+    Object.keys(item).every(k => ['type','id','summary_text','raw_content'].includes(k)) &&
+    [p.id,p.item_id,p.itemId].every(id => id == null || id === item.id) &&
+    (p.startedAtMs == null || p.startedAtMs === p.started_at_ms) &&
+    (p.completedAtMs == null || p.completedAtMs === p.completed_at_ms) &&
+    uniqueFollowingKeys(line) && windowCompletion(p,session,turn,Date.parse(since),at)
 }
 
 function exitedCommandState(payload, id) {
@@ -1337,6 +1391,7 @@ export function measureFollowingEvents(lines, options) {
     const request = traceRequests(result,ids,sessionId,turn)
     const nestedStarts = new Map()
     const followups = new Map()
+    let toolGuidance = false
     let previous = Date.parse(receipt.receivedAt), replySince = receipt.receivedAt
     let envelope, clockIndex, exitId
     for (let i = 4; i < lines.length; i++) {
@@ -1385,7 +1440,18 @@ export function measureFollowingEvents(lines, options) {
       if (developer) {
         const text = single(p,'input_text',roles)
         if (!text || (p.id != null && (!traceId(p.id) || used(p.id))) || text === delivery.content[0].text) return null
-        if (result.replyAt || result.requestedAt || hasIndirectNotice(text) || hasAssistantCitation(text)) break
+        if (hasIndirectNotice(text) || hasAssistantCitation(text)) break
+        // A native pre-tool hook can arrive between the call and its output.
+        // Only the original call can supply the output timestamp.
+        if (result.requestedAt && !toolGuidance && !result.returnedAt &&
+            p.id?.startsWith('msg_') && traceUuid.test(p.id.slice(4)) &&
+            /^EG-Desk 온톨로지 근거(?:\n- [^\r\n]+)+$/.test(text) &&
+            receiptSource(entry,line,turn,sessionId,true) === 'verified') {
+          toolGuidance = true
+          ids.add(p.id)
+          continue
+        }
+        if (result.replyAt || result.requestedAt) break
         if (clockIndex != null) {
           const match = /^<command_sessions>exited; poll to collect (\d{1,9})<\/command_sessions>$/.exec(text)
           if (i !== clockIndex+1 || !match || !p.id?.startsWith('msg_') || !traceUuid.test(p.id.slice(4)) ||
@@ -1401,6 +1467,15 @@ export function measureFollowingEvents(lines, options) {
       if (type === 'token_usage_record' || (type === 'event_msg' && ['token_count','configuration_update'].includes(p.type)) ||
           (type === 'response_item' && ['reasoning','additional_tools','configuration_update'].includes(p.type)) ||
           type === 'configuration_update') continue
+      // An opaque host progress envelope can sit between receipt and the
+      // next visible item. Check its provenance only, never project it.
+      if (type === 'event_msg' && p.item?.type === 'Reasoning') {
+        const {item} = p
+        if (!owned(item,roles) || !progressEnvelope(p,line,sessionId,turn,receipt.receivedAt,at) || used(item.id))
+          return null
+        ids.add(item.id)
+        continue
+      }
       if (type === 'event_msg' && ['McpToolCall','CommandExecution','SubAgentActivity'].includes(p.item?.type)) {
         // Nested host events are neither outer calls nor their outputs.
         if (!result.requestedAt) break
@@ -1416,7 +1491,14 @@ export function measureFollowingEvents(lines, options) {
         }
         // These fields identify the command adapter or the sender of the
         // nested operation. They never establish the source of a reply.
-        if (item.type === 'CommandExecution' && item.source === 'unified_exec_startup') item = {...item,source:undefined}
+        if (item.type === 'CommandExecution' && item.source === 'unified_exec_startup') {
+          // Only this adapter uses a file URL for the nested command's
+          // directory. The conversation still has to own the entire event.
+          const here = pathToFileURL(root).href
+          const checkout = new URL('../../../',import.meta.url).href.slice(0,-1)
+          const local = item.cwd === here || item.cwd === checkout
+          item = {...item,source:undefined,cwd:local ? root : item.cwd}
+        }
         if (item.type === 'SubAgentActivity') {
           if ([item.sender_thread_id,item.senderThreadId].some(id => id != null && id !== sessionId)) return null
           item = {...item,sender_thread_id:undefined,senderThreadId:undefined}
@@ -1467,6 +1549,21 @@ export function measureCompletionNotice(lines, options) {
   return inspectCursorSubmission(lines,options,true)
 }
 
+// The host repeats a pasted image in the input and the completion. Compare
+// only the inline envelope in memory. No image is fetched, decoded, hashed
+// or returned, and only the text can establish an existing prompt match.
+function sameInlineImage(input, completed) {
+  if (input?.type !== 'input_image' || input.detail !== 'original' ||
+      completed?.type !== 'image' || Object.keys(input).length !== 3 ||
+      Object.keys(completed).length !== 2) return false
+  const url = input.image_url
+  if (typeof url !== 'string' || url !== completed.image_url || url.length > 512 * 1024) return false
+  const prefix = /^data:image\/(?:png|jpeg|webp|gif);base64,/.exec(url)
+  if (!prefix) return false
+  const size = url.length - prefix[0].length
+  return size > 0 && size % 4 === 0 && /^[a-zA-Z0-9+/]+={0,2}$/.test(url.slice(prefix[0].length))
+}
+
 function inspectCursorSubmission(lines, options, notice) {
   try {
     const {sessionId,cwd,scope,now,rows,serial} = options
@@ -1496,8 +1593,12 @@ function inspectCursorSubmission(lines, options, notice) {
         typeof meta.cli_version !== 'string' || !/^\d{1,5}(?:\.\d{1,6}){2}$/.test(meta.cli_version) ||
         !owned(header) || !owned(meta) || !traceId(turn) || turn.length > 200) return unsupported()
 
+    const withImage = !notice && input.content?.length === 2
+    if (withImage && (!sameInlineImage(input.content[1],done.item?.content?.[1]) ||
+        lines.slice(1).some(line => Buffer.byteLength(line) > 512 * 1024 || !uniqueFollowingKeys(line)))) return unsupported()
     const singleText = (row,type,roles) => {
-      if (!owned(row,roles) || !Array.isArray(row.content) || row.content.length !== 1) return
+      const count = withImage && (row === input || row === done.item) ? 2 : 1
+      if (!owned(row,roles) || !Array.isArray(row.content) || row.content.length !== count) return
       const [part] = row.content
       if (part?.type !== type || !owned(part,roles) || typeof part.text !== 'string' || !part.text.trim()) return
       if ((type === 'text' || part.text_elements != null) &&
@@ -1544,13 +1645,18 @@ function inspectCursorSubmission(lines, options, notice) {
     const row = steeredCandidate(rows,serial,digest('turn',turn),Date.parse(header.timestamp),now)
     if (!row || Date.parse(row.preparedAt) > inputAt ||
         row.promptHash !== digest('prompt',question) || row.textHash !== digest('context',context)) return unsupported()
-    return {status:'matched',serial,submittedAt,receivedAt}
+    const fromUser = receiptSource(user,lines[1],turn,sessionId,false)
+    const fromHook = receiptSource(developer,lines[3],turn,sessionId,true)
+    if (fromUser === 'conflict' || fromHook === 'conflict') return unsupported()
+    const verified = options.includeSequence === true && fromUser === 'verified' && fromHook === 'verified'
+    return {status:'matched',serial,submittedAt,receivedAt,...(verified ? {hookReceipt:true} : {})}
   } catch { return unsupported() }
 }
 
 // One host-selected turn, possibly still open. Keep scanning after a match:
 // another submission or a conflicting event invalidates the entire window.
-function inspectPromptTrace(lines, hostOnly, { cwd = process.cwd(), now = Date.now(), sessionId, scope, rows } = {}) {
+function inspectPromptTrace(lines, hostOnly, { cwd = process.cwd(), now = Date.now(), sessionId, scope, rows, includeSequence } = {}) {
+  let fromUser, image
   let meta, turn, started, userRoot, context, prepared, input, inputAt, question, request
   let previous, envelope, replySince, answer, complete, earlier = '', pages = []
   const ids = new Set()
@@ -1567,10 +1673,11 @@ function inspectPromptTrace(lines, hostOnly, { cwd = process.cwd(), now = Date.n
       if (part.text_elements != null && (!Array.isArray(part.text_elements) || part.text_elements.length)) return
       return part.text
     }
-    const speech = (row, kind, roles) => {
-      if (!owned(row,roles) || !Array.isArray(row.content) || row.content.length !== 1) return
+    const speech = (row, kind, roles, count = 1) => {
+      if (!owned(row,roles) || !Array.isArray(row.content) || row.content.length !== count) return
       return textPart(row.content[0],kind,roles)
     }
+    const known = id => ids.has(id) || ids.has(id.startsWith('msg_') ? id.slice(4) : 'msg_' + id)
     for (const line of lines) {
       if (complete || typeof line !== 'string') return unsupported()
       const entry = JSON.parse(line)
@@ -1610,7 +1717,9 @@ function inspectPromptTrace(lines, hostOnly, { cwd = process.cwd(), now = Date.n
             !windowCompletion(p,sessionId,turn,started,at) || p.completed_at_ms < inputAt ||
             conflictingSubmission(input,p) || !traceInputMatch(input,inputAt,p,time,userRoot) ||
             [p.id,p.item_id,p.itemId].some(id => id != null && id !== p.item.id) ||
-            speech(p.item,'text') !== question) return unsupported()
+            speech(p.item,'text',undefined,image ? 2 : 1) !== question ||
+            (image && (Buffer.byteLength(line) > 512 * 1024 || !uniqueFollowingKeys(line) ||
+              !sameInlineImage(image,p.item.content[1])))) return unsupported()
         ids.add(input.id)
         ids.add(p.item.id)
         if (p.item.client_id != null) ids.add(p.item.client_id)
@@ -1634,8 +1743,11 @@ function inspectPromptTrace(lines, hostOnly, { cwd = process.cwd(), now = Date.n
         if (p.type === 'task_complete') {
           if (!answer || p.turn_id !== turn || p.last_agent_message !== answer) return unsupported()
           complete = true
+        } else if (p.item?.type === 'Reasoning') {
+          if (answer || !progressEnvelope(p,line,sessionId,turn,result.receivedAt,at) || known(p.item.id)) return unsupported()
+          ids.add(p.item.id)
         } else if (hostReply(p)) {
-          if (answer || !verifiedReply(p,sessionId,turn,replySince,at) || ids.has(p.item.id) ||
+          if (answer || !verifiedReply(p,sessionId,turn,replySince,at) || known(p.item.id) ||
               !speech(p.item,'Text',role)) return unsupported()
           envelope = p.item
         } else if (hostMcp(p) || p.item?.type === 'CommandExecution') {
@@ -1645,6 +1757,10 @@ function inspectPromptTrace(lines, hostOnly, { cwd = process.cwd(), now = Date.n
       }
       if (type !== 'response_item' || answer) return unsupported()
       if (developer) {
+        if (p.id != null) {
+          if (!traceId(p.id) || known(p.id)) return unsupported()
+          ids.add(p.id)
+        }
         // Setup may arrive as multiple parts before turn_context. Keep them
         // as earlier sources only. Never assemble a receipt from fragments.
         if (!Array.isArray(p.content) || !p.content.length || (context && p.content.length !== 1)) return unsupported()
@@ -1654,6 +1770,10 @@ function inspectPromptTrace(lines, hostOnly, { cwd = process.cwd(), now = Date.n
           const same = hostOnly ? text.includes(questionHeader) : digest('context',text) === prepared.textHash
           if (result.submittedAt && !result.receivedAt) {
             if (!same) return unsupported()
+            const fromHook = receiptSource(entry,line,turn,sessionId,true)
+            if (fromHook === 'conflict') return unsupported()
+            if (!hostOnly && includeSequence === true && fromUser === 'verified' && fromHook === 'verified')
+              result.hookReceipt = true
             replySince = result.receivedAt = at
             if (hostOnly) {
               pages = promptPages(text,earlier)
@@ -1669,8 +1789,15 @@ function inspectPromptTrace(lines, hostOnly, { cwd = process.cwd(), now = Date.n
           }
         }
       } else if (p.type === 'message' && p.role === 'user') {
-        if (input || !context || !traceId(p.id) || (prepared && Date.parse(prepared.preparedAt) > time)) return unsupported()
-        question = speech(p,'input_text')
+        if (input || !context || !traceId(p.id) || known(p.id) ||
+            (prepared && Date.parse(prepared.preparedAt) > time)) return unsupported()
+        fromUser = receiptSource(entry,line,turn,sessionId,false)
+        if (fromUser === 'conflict') return unsupported()
+        if (!hostOnly && userRoot && p.content?.length === 2) {
+          if (Buffer.byteLength(line) > 512 * 1024 || !uniqueFollowingKeys(line)) return unsupported()
+          image = p.content[1]
+        }
+        question = speech(p,'input_text',undefined,image ? 2 : 1)
         if (!question || !traceQuestion(question) || (!hostOnly && digest('prompt',question) !== prepared.promptHash)) return unsupported()
         input = p
         inputAt = time

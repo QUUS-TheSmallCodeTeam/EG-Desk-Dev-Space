@@ -36,10 +36,13 @@ export function fileCardRecord(root, view = {}, project = null) {
   const projectRef = projectId && boardId ? { projectId, boardId } : null;
   const rootId = safeId(root?.rootId), directoryId = safeId(root?.directoryId);
   const copies = cleanCopies(safeView.copies);
+  const fileId = safeId(safeView.fileId), name = fileId ? cleanName(safeView.fileName) : '';
   return {
     version: 1,
     root: rootId && directoryId ? { rootId, directoryId, name: cleanName(root.name) || '연결된 폴더' } : null,
-    fileId: safeId(safeView.fileId), draftId: safeId(safeView.draftId),
+    fileId, draftId: safeId(safeView.draftId),
+    // What the card is called: the file on it, also where only the saved Desk is read or the file cannot be opened.
+    ...(name ? { name } : {}),
     sourceRevision: copy(safeView.sourceRevision || null),
     bufferRevision: Number.isSafeInteger(safeView.bufferRevision) && safeView.bufferRevision >= 0 ? safeView.bufferRevision : null,
     savedRevision: Number.isSafeInteger(safeView.savedRevision) && safeView.savedRevision >= 0 ? safeView.savedRevision : null,
@@ -82,6 +85,8 @@ export async function restoreFileCard(view, record = {}) {
   return result;
 }
 
+export const FILE_CARD_STAYS = '파일 카드를 닫지 못했습니다. 입력·저장 상태를 확인한 뒤 다시 닫아 주세요.';
+
 export function createFileCloseGate(options = {}) {
   const { dispose, onState = () => {} } = options && typeof options === 'object' ? options : {};
   if (typeof dispose !== 'function') throw new TypeError('File close gate requires a dispose callback');
@@ -95,7 +100,7 @@ export function createFileCloseGate(options = {}) {
       pending = Promise.resolve().then(async () => {
         try {
           if (await dispose() !== true) {
-            notify({ status: 'blocked', message: '파일 카드를 닫지 못했습니다. 입력·저장 상태를 확인한 뒤 다시 닫아 주세요.' });
+            notify({ status: 'blocked', message: FILE_CARD_STAYS });
             return false;
           }
           closed = true;

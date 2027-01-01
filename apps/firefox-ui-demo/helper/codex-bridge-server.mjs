@@ -1,3 +1,4 @@
+import { managedBridgeWorker } from './egdesk-managed-bridge.mjs'
 import { engineWaitOptionsFromEnv } from './egdesk-engine-wait-status.mjs'
 import { stallConfigFromEnv } from './egdesk-engine-stall.mjs'
 import { registerConversationForgetters } from './egdesk-conversation-forgetters.mjs'
@@ -96,6 +97,7 @@ import { createVisualBriefStore } from './egdesk-brief-store.mjs'
 import { createVisualBriefHttpHandler } from './egdesk-brief-http.mjs'
 import { sanitizeCanvasContext } from '../overlay/resources/EGDeskTextSanitizer.sys.mjs'
 import { createDeskToolsHttpHandler } from './egdesk-desk-tools-http.mjs'
+import { createEarlierDesk } from './egdesk-desk-earlier.mjs'
 import { OWNER_HOST_ID, openVpcSessionRegistry, VPC_FORBIDDEN_SCOPES } from './egdesk-vpc-session.mjs'
 import { resolveVpcOntologySource } from './egdesk-vpc-ontology-bridge.mjs'
 import { isAuthOpaqueUrl } from './egdesk-auth-opaque.mjs'
@@ -182,6 +184,8 @@ import { createHostControl, createHostControlHttpHandler } from './egdesk-host-c
 import { createComputerObserveWiring } from './egdesk-computer-observe-wiring.mjs'
 import { BROWSER_STEP_FRAME_TYPE, browserStepsUiMode, createBrowserStepsChannel } from './egdesk-browser-steps-channel.mjs'
 import { windowLogRoomName, windowLogRunRoomName } from './egdesk-ontology-window-log.mjs'
+import { createCodeMapBridge, createCodeMapToolProvider, isCodeMapRustEnabled, trackCodeMapRoots } from './egdesk-codemap-bridge.mjs'
+import { codeMapConceptText, reconcileCodeLinksForFiles } from './egdesk-ontology-codemap-sync.mjs'
 // Lane GAP (EGDESK_DESIGN_ARRANGE_GAP, default off): 'on' is 24 screen pixels, a whole number 16~48 is itself, anything else is off. Same rule as overlay/resources/EGDeskArrangeGap.sys.mjs parseArrangeGapFlag.
 const parseArrangeGapFlag = value => value === 'on' ? 24 : typeof value === 'string' && /^[1-9][0-9]$/.test(value) && Number(value) >= 16 && Number(value) <= 48 ? Number(value) : null
 // 임시 이름 (Lane GRIP50, EGDESK_N3OPT_LOWZOOM_GRIP_HYBRID_THRESHOLD, 미설정 시 생략 -> 기본 0.405 불변): 0.05~0.99 범위의 소수만 허용. Same rule as overlay/resources/EGDeskCardChromeLayer.sys.mjs parseLowZoomHybridThresholdFlag.
@@ -198,6 +202,9 @@ for (const name of Object.keys(process.env)) {
 // This runs before anything below reads a flag. It sets developer flags only: the Decision model stays the person's setting (mode 끔/기록만/사용 and a saved key).
 // 2026-11-26 (owner: "항상 킴으로 마치 내 개인 설정 하듯"): the person's saved feature flags (<data>/settings/egdesk-personal-flags.json) fill the flags the launch
 // did not set, before the bundle reads them. An explicit environment value wins; no file, no effect (helper/egdesk-personal-flags.mjs).
+const managedWorker = managedBridgeWorker()
+if (managedWorker?.ready === false) process.exit(0)
+
 const personalFlags = applyPersonalFlags(process.env, path.join(appDataDirectory(), 'settings', PERSONAL_FLAGS_FILE))
 if (personalFlags.applied.length || personalFlags.kept.length) console.log(`[egdesk-codex-bridge] ${describePersonalFlags(personalFlags)}`)
 const upperBundle = applyUpperBundle(process.env)
@@ -1383,7 +1390,10 @@ const handleOntologyHttp = createOntologyHttpHandler({ binding: () => ontologyBi
   // Opt-in GET /ontology/graph?includeResources=1: ephemeral projection of live local machine + quota reset timelines (never persisted to SQLite).
   readResourceNodes: readLiveOntologyResourceNodes,
   // Wave 46: live VPC provenance resolution (`active | archived | purged` + P15 notice) for VPC-originated membrainLog entries.
-  resolveVpcSource: resolveLiveOntologyVpcSource })
+  resolveVpcSource: resolveLiveOntologyVpcSource,
+  resolveProjectWorkspace: request => localFiles.resolveProjectWorkspace(request),
+  codeMapBridge: () => codeMapBridge,
+  codeMapRepoRoot: () => codeMapRoots?.roots?.()[0] ?? null })
 const handleMemoryEvidenceHttp = createMemoryEvidenceHttpHandler({ port: BRIDGE_PORT,
   ensureAuth: hints => ensureChatAuth(hints, { allowIsolated: true, requireClientPair: true }),
   resolveDm: hints => chat.memoryDmAuthority(hints), captures: contextStore, getEvidence: getMemoryEvidence,
@@ -1444,6 +1454,8 @@ workflow = await openWorkflowRuntime({
 // Flag EGDESK_MEMORY_UPKEEP (default off): the memory's upkeep, made further down, and the connected folders it may hold a file against.
 let memoryUpkeep = null
 const memoryFolder = memoryUpkeepOn() ? followConnectedFolders(workflow) : null
+let codeMapBridge = null
+const codeMapRoots = isCodeMapRustEnabled(process.env) ? trackCodeMapRoots(workflow) : null
 // What a person asked an Agent to say again at a time they named (/chat/reminders). Deleting a conversation, archiving or deleting its Agent, or taking back its project calls off what waits there.
 if (agentRemindersOn()) {
   agentReminders = createAgentReminderService({
@@ -1516,6 +1528,60 @@ if (memoryUpkeepOn()) {
   const closeWorkflow = workflow.close
   workflow.close = async () => { try { await memoryUpkeep.close() } catch {} return closeWorkflow.call(workflow) }
   memoryUpkeep.sweepPending({ reason: 'startup' })
+}
+// Flag EGDESK_CODEMAP_RUST (default off: zero process, zero subscription): lazy Rust `code-map serve --stdio` client for internal context, links and file.changed refresh (R2).
+if (isCodeMapRustEnabled(process.env)) {
+  codeMapBridge = createCodeMapBridge({
+    env: process.env,
+    resolveRoot: codeMapRoots.resolveRoot,
+    allowedRoots: () => {
+      const mounted = codeMapRoots.roots()
+      const configured = Array.isArray(contextStore.allowedRoots) ? contextStore.allowedRoots : []
+      return configured.length > 0 ? [...new Set([...configured, ...mounted])] : null
+    },
+    log: line => console.error(`[egdesk-codex-bridge] ${line}`),
+  })
+  chat.codeMap = {
+    provider: createCodeMapToolProvider(codeMapBridge),
+    enabled: () => codeMapBridge.isEnabled(),
+    context: (params, options) => codeMapBridge.context(params, options),
+    concepts: (params, result) => codeMapConceptText({ store: ontologyStore, codeMap: codeMapBridge, params, result }),
+    refresh: (params, options) => codeMapBridge.refresh(params, options),
+    links: (params, options) => codeMapBridge.links(params, options),
+  }
+  chat.registerToolProvider(chat.codeMap.provider)
+  workflow.bus.subscribe({ owner: 'egdesk-local', topics: ['file.changed'], batch: 64 }, events => {
+    const payloads = events.map(event => event.payload)
+    void codeMapBridge.onFilesChanged(payloads).then(async () => {
+      const grouped = new Map()
+      for (const item of payloads) {
+        if (!item || typeof item !== 'object') continue
+        const rootDir = typeof item.cwd === 'string' && path.isAbsolute(item.cwd) ? item.cwd
+          : typeof item.rootId === 'string' ? codeMapRoots.resolveRoot(item.rootId) : null
+        const rel = typeof item.relativePath === 'string' ? item.relativePath : typeof item.path === 'string' ? item.path : null
+        if (!rootDir || !rel || rel.includes('#')) continue
+        let list = grouped.get(rootDir)
+        if (!list) { list = new Set(); grouped.set(rootDir, list) }
+        list.add(rel)
+      }
+      if (grouped.size === 0) return
+      let store = null
+      try { store = ensureOntologyStore() } catch { store = null }
+      if (!store) return
+      for (const [repoRoot, files] of grouped) {
+        try {
+          await reconcileCodeLinksForFiles({ store, codeMap: codeMapBridge, repoRoot, filePaths: [...files] })
+        } catch (error) {
+          console.error(`[egdesk-codex-bridge] code-map ontology reconcile failed: ${String(error?.code ?? error?.message ?? 'error').slice(0, 120)}`)
+        }
+      }
+    }).catch(error => {
+      console.error(`[egdesk-codex-bridge] code-map file.changed reconcile failed: ${String(error?.code ?? error?.message ?? 'error').slice(0, 120)}`)
+    })
+  })
+  const closeForCodeMap = workflow.close
+  workflow.close = async () => { try { await codeMapBridge.close() } catch {} return closeForCodeMap.call(workflow) }
+  process.once('exit', () => { try { codeMapBridge?.disposeSync?.() } catch {} })
 }
 // ChatGPT plan usage of the signed-in identity, refreshed after sign-in and
 // after each turn; a failed read leaves rateLimits as it was (null at first).
@@ -2266,6 +2332,7 @@ try {
 const deskSurfaceClients = new Map()
 const handleDeskToolsHttp = createDeskToolsHttpHandler({
   enabled: () => isDefaultOnFlag(process.env.EGDESK_DESK_TOOLS),
+  lookProfile: ontologyBinding?.profileId === process.env.EGDESK_PROJECT_LOOK_PROFILE ? ontologyBinding?.profileId : null,
   port: BRIDGE_PORT,
   guard: guardBridgeRequest,
   send: sendJson,
@@ -2330,6 +2397,7 @@ const handleDeskToolsHttp = createDeskToolsHttpHandler({
   isDecisionModeOff: () => isVisualAuditDecisionOff(),
   vpcBroker,
   vpcRegistry,
+  earlierDesk: createEarlierDesk({ store: () => deskStore }),
 })
 const ownerChatDbPath = path.join(dataDir, 'chat', `chat-${createHash('sha256').update('local-desktop-v1').digest('hex')}.sqlite`)
 const handleVpcHttp = createVpcHttpHandler({
@@ -2404,7 +2472,7 @@ const bridgeServer = createServer(async (req, res) => {
   // Private management has its own POST-only contract, including preflight.
   if (route.startsWith('/memory-evidence/') && await handleMemoryEvidenceHttp(req, res, url)) return
 
-  if (req.method === 'OPTIONS' && route.startsWith('/v1/resource-utilization/quotas/')) {
+  if (req.method === 'OPTIONS' && (route.startsWith('/v1/resource-utilization/quotas/') || route.startsWith('/ontology/code-links/'))) {
     res.writeHead(204, {
       'Access-Control-Allow-Headers': 'Content-Type, X-EGDesk-Overlay-Build, X-EGDesk-Ontology-Profile, X-EGDesk-Ontology-Token, X-EGDesk-Terminal-Owner, X-EGDesk-Terminal-View',
       'Access-Control-Allow-Methods': 'GET,POST,DELETE,OPTIONS',
@@ -2472,7 +2540,7 @@ async function dispatchBridgeRoute(req, res, url) {
       chatProtocol: url.searchParams.get('chatProtocol') === '2' ? 2 : 1,
       onClose: () => { clients.delete(client); windowWatch.left(clients.size); if (browserTransportId) browserTransport.closeClient(browserTransportId); releaseDeskSurface() },
     })
-    clients.add(client); windowWatch.arrived()
+    clients.add(client); windowWatch.arrived(); startEngines()
     if (client.chatProtocol === 2) {
       browserTransportId = browserTransport.registerClient(client)
       if (browserTransportId) {
@@ -2537,7 +2605,7 @@ async function dispatchBridgeRoute(req, res, url) {
     const deskToolsEnabled = isDefaultOnFlag(process.env.EGDESK_DESK_TOOLS)
     const agentWikiEnabled = Boolean(agentWikiRuntime)
     const vpcEnabled = isDefaultOnFlag(process.env.EGDESK_VPC)
-    sendJson(res, 200, { ok: true, port: BRIDGE_PORT, appServerReady, chatStorageReady: Boolean(chatStore && chat.storeHealthy), chatStorageError: chatStoreError, profileStorageReady: Boolean(profileStore), profileStorageError: profileStoreError, deskStorageReady: Boolean(deskStore), deskStorageError: deskStoreError, native: nativeCapabilities, engineConfiguration: nativePreflight, memoryIsolation, node: nodeRuntime, bridge: { buildHash: bridgeBuild.buildHash }, process: { pid: process.pid, folderId: bridgeFolder, work: countRunningWork(), screens: clients.size }, ontology, visualBrief: visualBriefEnabled, briefApi: visualBriefEnabled ? '/v1/brief' : null, deskTools: deskToolsEnabled, deskApi: deskToolsEnabled ? '/v1/desk' : null, agentWiki: { ready: agentWikiEnabled, api: agentWikiEnabled ? '/v1/agent-wiki' : null }, vpc: { ready: Boolean(vpcRegistry) && vpcEnabled, api: vpcEnabled ? '/v1/vpc' : null } })
+    sendJson(res, 200, { ok: true, port: BRIDGE_PORT, appServerReady, chatStorageReady: Boolean(chatStore && chat.storeHealthy), chatStorageError: chatStoreError, profileStorageReady: Boolean(profileStore), profileStorageError: profileStoreError, deskStorageReady: Boolean(deskStore), deskStorageError: deskStoreError, native: nativeCapabilities, engineConfiguration: nativePreflight, memoryIsolation, node: nodeRuntime, bridge: { buildHash: bridgeBuild.buildHash }, process: { pid: process.pid, folderId: bridgeFolder, work: countRunningWork(), screens: clients.size }, ontology, visualBrief: visualBriefEnabled, briefApi: visualBriefEnabled ? '/v1/brief' : null, deskTools: deskToolsEnabled, deskApi: deskToolsEnabled ? '/v1/desk' : null, agentWiki: { ready: agentWikiEnabled, api: agentWikiEnabled ? '/v1/agent-wiki' : null }, vpc: { ready: Boolean(vpcRegistry) && vpcEnabled, api: vpcEnabled ? '/v1/vpc' : null }, ...(codeMapBridge ? { codeMapRust: true } : {}) })
     return
   }
 
@@ -2841,6 +2909,7 @@ async function dispatchBridgeRoute(req, res, url) {
         ...(isDefaultOnFlag(process.env.EGDESK_CAMERA_FOCUS_ZOOM) ? { cameraFocusZoom: true } : {}),
         // A closed Browser card a sign-in, an Agent or a download still needs can keep its page running out of sight and come back as it was only while this is listed (EGDESK_BROWSER_BACKGROUND_LIVE=on, default off).
         ...(process.env.EGDESK_BROWSER_BACKGROUND_LIVE === 'on' ? { browserBackgroundLive: true } : {}),
+        ...(codeMapBridge ? { codeMapRust: true } : {}),
         desk: deskStore ? ['local-store', 'generations', 'restore', 'board-revisions', 'board-revert', 'prefs-import'] : ['local-store-unavailable'],
         portable: [
           ...(deskStore ? ['export', 'inspect', 'import-as-new', 'passphrase', 'exports-list', 'attachments', 'file-drafts'] : ['local-store-unavailable']),
@@ -3059,6 +3128,8 @@ bridgeServer.on('error', (error) => {
 })
 
 bridgeServer.listen(BRIDGE_PORT, '127.0.0.1', () => {
+  managedWorker?.watch(bridgeServer, shutdown, { windows: () => clients.size, work: countRunningWork,
+    closeWindows: () => { for (const client of [...clients]) client.close('shutdown', true) } })
   console.log(`[egdesk-codex-bridge] listening on http://127.0.0.1:${BRIDGE_PORT}`)
   console.log(`[egdesk-codex-bridge] Node.js ${nodeRuntime.version}; requires ${nodeRuntime.minimumVersion}+, integration baseline ${nodeRuntime.integrationBaseline}; node:sqlite available`)
   broadcast({
@@ -3068,11 +3139,18 @@ bridgeServer.listen(BRIDGE_PORT, '127.0.0.1', () => {
     ts: Date.now(),
   })
   if (process.env.EGDESK_PERF_FAST_BRIDGE_BOOT === 'on') void startDeferredBridgeBuild(bridgeBuild) // EGDESK_PERF_FAST_BRIDGE_BOOT (default off)
+  if (!managedWorker) startEngines()
+})
+// The bridge T3 starts opens the engines only once an EG-Desk window is on it.
+let enginesStarted = false
+function startEngines() {
+  if (enginesStarted) return
+  enginesStarted = true
   void connectToAppServer()
   void claudeEngineStatus.refresh()
   void antigravityBridge?.refresh()
   void agentReminders?.start()
-})
+}
 
 let shuttingDown = false
 // Round 20261215 EXITFIX (임시 이름: EGDESK_GRACEFUL_EXIT, gracefulExitOn, shutdownWithExitCode, closeOwnedHandlesForExit,

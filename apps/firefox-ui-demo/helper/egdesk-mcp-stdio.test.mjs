@@ -308,6 +308,7 @@ test('P5 stdio round-trip (fake bridge, dynamic port): initialize -> 1 tool -> p
     assert.equal(init.result.serverInfo.name, 'egdesk')
     assert.equal(typeof init.result.instructions, 'string')
     assert.match(init.result.instructions, /action\s*없이/)
+    assert.match(init.result.instructions, /^사용자가 평소 쓰는 EG-Desk 앱의 책상/)
 
     // 2. tools/list returns exact 1 tool named "egdesk" with { action?, args? }
     const list = await mcp.rpc({ jsonrpc: '2.0', id: 2, method: 'tools/list' })
@@ -377,8 +378,14 @@ test('P5 stdio round-trip (fake bridge, dynamic port): initialize -> 1 tool -> p
     assert.ok(actionNames.includes('egdesk_list_cards'))
     assert.ok(actionNames.includes('egdesk_read_card'))
     for (const entry of guideBody.actions) {
-      assert.equal(entry.argsSchema.type, 'object')
+      if (!entry.legacy) assert.equal(entry.argsSchema.type, 'object')
+      else assert.ok(!Object.hasOwn(entry, 'argsSchema') && Array.isArray(entry.required) && Array.isArray(entry.optional), entry.action)
     }
+    // 걷어 내는 중인 옛 브리프는 이름만 싣고, 첫 답은 파일로 밀려나지 않을 만큼 짧으면서 줄 단위로 읽힌다.
+    assert.equal(guideBody.actions.filter(a => a.legacy).length, 8)
+    assert.match(guideBody.actionsNote, /legacy.*INVALID_ARGS/)
+    assert.ok(guide.result.content[0].text.length < 22_000, `${guide.result.content[0].text.length}자`)
+    assert.ok(guide.result.content[0].text.split('\n').length > 40)
 
     const token = guideBody.sessionToken
 
@@ -590,6 +597,157 @@ test('P5 stdio round-trip (fake bridge, dynamic port): initialize -> 1 tool -> p
   }
 })
 
+test('Antigravity CLI receives the first desk response inline, including the token, scope and actions', async t => {
+  const bridge = await startFakeBridge()
+  t.after(() => bridge.close())
+  const mcp = await openUnifiedStdioTransport(bridge.port)
+  t.after(() => mcp.close())
+  let id = 0
+  const call = async args => (await mcp.rpc({ jsonrpc: '2.0', id: ++id, method: 'tools/call',
+    params: { name: 'egdesk', arguments: args } })).result.content[0].text
+  await mcp.rpc({ jsonrpc: '2.0', id: ++id, method: 'initialize',
+    params: { protocolVersion: '2025-06-18', clientInfo: { name: 'antigravity-client', version: 'v1.0.0' } } })
+  assert.equal(JSON.parse(await call({ action: 'desk_inspect', args: {} })).error.code, 'GUIDANCE_REQUIRED')
+  const text = await call({})
+  assert.ok(Buffer.byteLength(text) < 10 * 1024, 'the CLI saves longer results to a file')
+  const guide = JSON.parse(text)
+  assert.equal(guide.context.board.id, 'board-p5')
+  assert.match(guide.sessionToken, /^egd-sess-/)
+  assert.equal(guide.usage.example.sessionToken, guide.sessionToken)
+  assert.ok(guide.rules.sections.length >= 5)
+  assert.ok(guide.actions.some(action => action.action === 'desk_arrange'))
+  assert.match(guide.actionsNote, /INVALID_ARGS/)
+  assert.equal(JSON.parse(await call({ action: 'desk_inspect', args: {} })).error.code, 'SESSION_TOKEN_REQUIRED')
+  const inspect = JSON.parse(await call({ action: 'desk_inspect', args: {}, sessionToken: guide.sessionToken }))
+  assert.equal(inspect.live, true)
+  assert.equal(inspect.cards[0].id, 'card-memo-1')
+})
+
+test('전용 책상의 판이 바뀌면 기존 토큰도 작업을 보내지 않고 다시 확인한 상태를 알린다', async () => {
+  let stale = false
+  const log = []
+  const server = createEgdeskMcpServer({
+    port: FAKE_BRIDGE_PORT,
+    projectProbe: async () => {
+      if (stale) throw Object.assign(new Error('private details'), { code: 'BRIDGE_BUILD_MISMATCH' })
+      return 'compatible'
+    },
+    fetchImpl: async url => {
+      log.push(new URL(url).pathname)
+      return Response.json({ ok: true, live: true, capabilities: { ontologyMap: 1 }, cards: [] })
+    },
+  })
+  const run = async args => JSON.parse((await server.callTool('egdesk', args)).content[0].text)
+  const { sessionToken, context } = await run({})
+  assert.equal(context.projectDesk, 'compatible')
+  assert.equal(context.ontologyMapReady, true)
+  const { instructions } = (await server.handleMessage({ jsonrpc: '2.0', id: 1, method: 'initialize', params: {} })).result
+  assert.match(instructions, /^T3 같은 바깥 AI가 직접 써 보는 전용 책상.*desk_look/, '평소 책상과 같은 안내문이면 어느 쪽인지 모른다')
+  assert.ok(log.includes('/v1/desk/inspect'))
+  log.length = 0
+  stale = true
+  const reply = await run({ action: 'desk_inspect', sessionToken })
+  assert.equal(reply.error.code, 'PROJECT_DESK_UNAVAILABLE')
+  assert.doesNotMatch(JSON.stringify(reply), /private details/)
+  assert.equal((await run({})).context.projectDesk, 'stale')
+  assert.deepEqual(log, [])
+})
+
+test('잘못 지정한 포트로 서버 목록은 확인해도 기본 책상을 열거나 읽거나 고치지 않는다', async t => {
+  const requests = []
+  const open = (env, options = {}) => {
+    const { server, bridge } = startEgdeskStdioMcp({
+      input: new PassThrough(), output: new PassThrough(), env, ...options,
+      fetchImpl: async url => { requests.push(new URL(url).port); return Response.json({ ok: true, live: true, cards: [] }) },
+    })
+    t.after(() => { bridge.close(); server.dispose() })
+    return server
+  }
+  for (const env of [
+    { EGDESK_BRIDGE_PORT: '1' }, { EGDESK_BRIDGE_PORT: '65536' },
+    { EGDESK_BRIDGE_PORT: 'private-text' }, { EGDESK_BRIEF_PORT: 'private-text', EGDESK_BRIDGE_PORT: '41980' },
+    { EGDESK_BRIDGE_PORT: '0', EGDESK_PROJECT_DESK: 'test-profile' },
+  ]) {
+    const server = open(env)
+    const rpc = method => server.handleMessage({ jsonrpc: '2.0', id: 1, method, params: {} })
+    assert.ok((await rpc('initialize')).result)
+    assert.deepEqual((await rpc('tools/list')).result.tools.map(x => x.name), ['egdesk'])
+    const read = async args => JSON.parse((await server.callTool('egdesk', args)).content[0].text)
+    const { context, sessionToken } = await read({})
+    assert.equal(context.status, 'unreachable')
+    assert.deepEqual(context.screenEvidence, { source: 'unavailable', image: false })
+    assert.match(context.note, /1024.*65535/)
+    assert.doesNotMatch(JSON.stringify(context), /private-text|39218/)
+    for (const [action, args] of [['desk_inspect', {}], ['desk_arrange', { takeBack: ['all'] }]]) {
+      const reply = await read({ sessionToken, action, args })
+      assert.equal(reply.error.code, 'INVALID_BRIDGE_PORT')
+    }
+  }
+  assert.deepEqual(requests, [])
+  await open({ EGDESK_BRIDGE_URL: 'http://127.0.0.1:41981', EGDESK_BRIDGE_PORT: '1' }).callTool('egdesk', {})
+  assert.deepEqual([...new Set(requests.splice(0))], ['41981'])
+  await open({ EGDESK_BRIDGE_PORT: '41982' }).callTool('egdesk', {})
+  assert.deepEqual([...new Set(requests.splice(0))], ['41982'])
+  await open({}).callTool('egdesk', {})
+  assert.deepEqual([...new Set(requests)], ['39218'])
+})
+
+test('설치판이 바뀌어도 하던 카드 작업은 한 번만 실행하고 다시 연결할 판을 알린다', async t => {
+  const old = { status: 'unchanged', loaded: 'a'.repeat(40) }
+  const changed = { status: 'changed', loaded: old.loaded, commit: 'b'.repeat(40), reconnectRequired: true, note: '다시 연결하세요.' }
+  let current = old, writes = 0
+  const { server, bridge } = startEgdeskStdioMcp({
+    input: new PassThrough(), output: new PassThrough(), port: FAKE_BRIDGE_PORT, env: {},
+    getServerCode: () => current,
+    fetchImpl: async url => {
+      if (new URL(url).pathname === '/v1/desk/annotate') {
+        writes++
+        current = changed
+        return Response.json({ ok: true, createdId: 'once' })
+      }
+      return Response.json({ ok: true, live: true, cards: [] })
+    },
+  })
+  t.after(() => { bridge.close(); server.dispose() })
+  const run = async args => JSON.parse((await server.callTool('egdesk', args)).content[0].text)
+  const { sessionToken, serverCode } = await run({})
+  assert.deepEqual(serverCode, old)
+  const placed = await run({ action: 'desk_annotate', args: { kind: 'memo', spec: { text: '한 번만' } }, sessionToken })
+  assert.equal(placed.createdId, 'once', JSON.stringify(placed.error))
+  assert.equal(writes, 1)
+  assert.deepEqual(placed.serverCode, changed)
+  const denied = await run({ action: 'desk_look', sessionToken })
+  assert.equal(denied.error.code, 'PROJECT_DESK_ONLY')
+  assert.deepEqual(denied.serverCode, changed)
+  current = old
+  assert.equal((await run({ action: 'desk_inspect', sessionToken })).serverCode, undefined)
+})
+
+test('서버만 있는 전용 책상은 저장본 읽기와 창이 필요한 변경을 구별한다', async () => {
+  const server = createEgdeskMcpServer({
+    port: FAKE_BRIDGE_PORT,
+    projectProbe: async () => 'compatible',
+    fetchImpl: async url => {
+      const route = new URL(url).pathname
+      if (route === '/health') return Response.json({ ok: true, process: { screens: 0 } })
+      if (route === '/v1/desk/arrange') return Response.json({
+        ok: false, code: 'DESK_SURFACE_OFFLINE', error: 'Closed', dryPlan: { placements: [] },
+      }, { status: 503 })
+      return Response.json({ ok: true, live: false, cards: [] })
+    },
+  })
+  const run = async args => JSON.parse((await server.callTool('egdesk', args)).content[0].text)
+  const { context, sessionToken } = await run({})
+  assert.equal(context.screenOpen, false)
+  assert.match(context.note, /desk_inspect로 마지막 저장 상태.*run-egdesk-project/)
+  assert.equal((await run({ action: 'desk_inspect', sessionToken })).live, false)
+  const result = await run({ action: 'desk_arrange', args: { openCards: [{ kind: 'memo', text: '회의록' }] }, sessionToken })
+  assert.equal(result.code, 'DESK_SURFACE_OFFLINE')
+  assert.equal(result.projectDesk, 'closed')
+  assert.match(result.error, /약관.*사용자가 창에서 선택/)
+  assert.deepEqual(result.dryPlan, { placements: [] })
+})
+
 test('P5 guidance explicitly reports unreachable bridge instead of fabricating context, and enforces order without initialize', async () => {
   const server = createEgdeskMcpServer({
     port: FAKE_BRIDGE_PORT,
@@ -611,6 +769,7 @@ test('P5 guidance explicitly reports unreachable bridge instead of fabricating c
   assert.equal(guideBody.ok, true)
   assert.equal(guideBody.context.reachable, false)
   assert.equal(guideBody.context.status, 'unreachable')
+  assert.deepEqual(guideBody.context.screenEvidence, { source: 'unavailable', image: false })
   assert.equal(guideBody.context.board, null)
   assert.equal(guideBody.context.boardRead, false)
   assert.equal(guideBody.context.visibleCardsRead, false)
@@ -1095,7 +1254,7 @@ test('P5S-6: bridge calls match existing local helper headers (no forged Origin/
     const mcpServer = createEgdeskMcpServer({ port: boundPort })
     const guide = await mcpServer.callTool('egdesk', {})
     assert.equal(guide.isError, undefined)
-    assert.equal(observedHeaders.length, 6)
+    assert.equal(observedHeaders.length, 7)
     for (const h of observedHeaders) {
       assert.equal(h.origin, undefined, `${h.pathname} must not forge Origin header`)
       assert.equal(h.secFetchSite, undefined, `${h.pathname} must not forge Sec-Fetch-Site header`)

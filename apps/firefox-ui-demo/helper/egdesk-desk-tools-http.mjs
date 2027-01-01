@@ -20,9 +20,12 @@ import crypto from 'node:crypto'
 import { publicText } from './codex-chat-values.mjs'
 import { extractErrorText } from './egdesk-error-text.mjs'
 import { FOREGROUND_DECISION_TIMEOUT_MS } from './egdesk-decision-client.mjs'
-import { runTwoLayerVisualAudit } from './egdesk-visual-decision-audit.mjs'
+import { runTwoLayerVisualAudit, unjudgedHints } from './egdesk-visual-decision-audit.mjs'
 import { VPC_FORBIDDEN_SCOPES, VPC_ID_PATTERN, VPC_MAX_LEASE_BYTES } from './egdesk-vpc-session.mjs'
 import { redactLocalPathsInSnippet, redactSensitiveText } from '../overlay/resources/EGDeskTextSanitizer.sys.mjs'
+import { readArtboardViewBox } from '../overlay/resources/EGDeskVisualWidgets.sys.mjs'
+import { widgetSpecAsMeant } from './egdesk-desk-widget-shapes.mjs'
+import { DESK_LOOK_CARD_ID, DESK_LOOK_REPLY_LIMIT, DESK_LOOK_UNAVAILABLE, readDeskLookImage, withInspectObstruction } from './egdesk-project-look.mjs'
 
 let cachedCanvasLayoutModPromise = null
 function loadCanvasLayoutModule() {
@@ -48,6 +51,7 @@ const MAX_PENDING_RPCS = 32
 const DEFAULT_RPC_TIMEOUT_MS = 4000
 const DESK_TOOL_ROUTES = new Set([
   '/v1/desk/inspect',
+  '/v1/desk/look',
   '/v1/desk/arrange',
   '/v1/desk/connect',
   '/v1/desk/annotate',
@@ -58,6 +62,9 @@ const DESK_TOOL_ROUTES = new Set([
 const ALLOWED_WIDGET_TYPES = new Set(['compare', 'chart', 'diagram', 'approval'])
 const ALLOWED_ANNOTATE_KINDS = new Set(['widget', 'memo', 'highlight', 'arrow'])
 const ALLOWED_CONNECTOR_STATES = new Set(['idle', 'active', 'done', 'blocked'])
+const ALLOWED_CONNECTOR_KINDS = new Set(['causal', 'deliverable', 'reference', 'flow'])
+// A generated connector can include two 96-character frame IDs plus both prefixes.
+const CONNECTOR_ID_LIMIT = 'conn-frame--frame-'.length + 2 * 96
 const ALLOWED_CONNECTOR_SIDES = new Set(['left', 'right', 'top', 'bottom'])
 const ALLOWED_FRAME_ACTIONS = new Set(['create', 'bind', 'unbind', 'collapse', 'expand', 'remove'])
 const ALLOWED_ZOOM_MODES = new Set(['macro', 'meso', 'micro'])
@@ -427,27 +434,75 @@ function isSafeBrowserCardUrl(rawUrl) {
   return true
 }
 
+const UNSAFE_CARD_URL = {
+  ok: false,
+  reason: 'unsafe-browser-url',
+  error: '안전하지 않은 브라우저 카드 URL은 열 수 없습니다. http나 https로 시작하는 바깥 주소만 열고, 이 컴퓨터나 사설망 안의 주소와 아이디가 든 주소는 열지 않습니다.',
+}
+
+const EARLIER_CARD_UNKNOWN = {
+  ok: false,
+  reason: 'earlier-card-unknown',
+  error: '지난 책상에 있던 카드는 desk_inspect의 lastDay.closedSince에 있는 id로 엽니다.',
+}
+
+// What a card an Agent opens is about, and on which side of that it goes.
+function readOpenCardPlace(raw) {
+  const near = (Array.isArray(raw.near) ? raw.near : [raw.near]).slice(0, 8).filter(id => id && cleanSafeId(id, 96) === id)
+  const topic = cleanText(raw.topic, 80)
+  const geometry = normalizeGeometry(raw.geometry)
+  return {
+    ...(near.length ? { near } : {}),
+    ...(topic ? { topic } : {}),
+    ...(raw.side !== 'auto' && ALLOWED_PREFERRED_SIDES.has(raw.side) ? { side: raw.side } : {}),
+    ...(geometry ? { geometry } : {}),
+  }
+}
+
 export function validateDeskArrangePayload(body) {
+  if (isPlainObject(body) && Object.hasOwn(body, 'takeBack')) {
+    const wanted = Array.isArray(body.takeBack) ? body.takeBack : [body.takeBack]
+    if (Object.keys(body).some(key => key !== 'takeBack' && key !== 'undoGroupId') || !wanted.length || wanted.length > 64 ||
+        wanted.some(id => !id || cleanSafeId(id, 96) !== id)) {
+      return { ok: false, error: '거둘 때는 takeBack만 보내세요. 이 대화에서 놓은 전부면 ["all"], 몇 장만이면 그 카드 id 목록입니다.' }
+    }
+    return { ok: true, payload: { takeBack: wanted } }
+  }
+  if (isPlainObject(body) && Object.hasOwn(body, 'undoReceipt')) {
+    const { undoReceipt } = body
+    if (Object.keys(body).length !== 1 || typeof undoReceipt !== 'string' ||
+        !/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(undoReceipt)) {
+      return { ok: false, error: '되돌릴 때는 마지막 변경에 받은 undoReceipt 하나만 보내세요.' }
+    }
+    return { ok: true, payload: { undoReceipt } }
+  }
   if (!isPlainObject(body)) {
     return { ok: false, error: 'arrange 요청 본문 객체가 필요합니다.' }
   }
 
+  // What is left out here never reaches the window, and its reply would still say that all went well.
   const placements = []
   if (Array.isArray(body.placements)) {
-    for (const raw of body.placements.slice(0, 32)) {
-      if (!isPlainObject(raw)) continue
-      const cardId = cleanSafeId(raw.cardId || '', 96)
-      if (!cardId) continue
+    if (body.placements.length > 32) {
+      return { ok: false, reason: 'too-many-placements', error: '한 번에 카드를 최대 32장까지 옮길 수 있습니다. 같은 undoGroupId로 나눠 보내세요.' }
+    }
+    for (const raw of body.placements) {
       if (hasInvalidDeskAxis(raw)) return { ok: false, error: '숫자 좌표(x, y)가 필요합니다.' }
+      const cardId = cleanSafeId(raw?.cardId, 96)
       const geom = normalizeGeometry(raw)
-      if (!geom) continue
+      if (!cardId || !geom) {
+        return { ok: false, reason: 'invalid-placement', error: 'placements의 각 항목에는 cardId와 옮길 자리(x, y)나 크기(width, height)가 필요합니다.' }
+      }
       placements.push({ cardId, ...geom })
     }
   }
 
   const frames = []
   if (Array.isArray(body.frames)) {
-    for (const raw of body.frames.slice(0, 16)) {
+    if (body.frames.length > 16) {
+      return { ok: false, reason: 'too-many-frames', error: '한 번에 묶음을 최대 16개까지 다룰 수 있습니다. 같은 undoGroupId로 나눠 보내세요.' }
+    }
+    for (const raw of body.frames) {
       if (!isPlainObject(raw)) continue
       if (raw.action !== undefined && !ALLOWED_FRAME_ACTIONS.has(raw.action)) {
         return { ok: false, error: `허용되지 않은 frame action입니다: "${safeDescribeValue(raw.action, 40)}"` }
@@ -457,6 +512,9 @@ export function validateDeskArrangePayload(body) {
       const subjectId = cleanSafeId(raw.subjectId || '', 96)
       const frameId = cleanSafeId(raw.frameId || '', 96)
       const cardId = cleanSafeId(raw.cardId || '', 96)
+      if ((action !== 'create' && action !== 'unbind' && !frameId) || ((action === 'bind' || action === 'unbind') && !cardId)) {
+        return { ok: false, reason: 'frame-target-required', error: 'bind, collapse, expand, remove에는 frameId가, bind와 unbind에는 cardId가 필요합니다.' }
+      }
       if (subjectId) item.subjectId = subjectId
       if (frameId) item.frameId = frameId
       if (cardId) item.cardId = cardId
@@ -469,8 +527,10 @@ export function validateDeskArrangePayload(body) {
         if (cleanedDesc) item.layerDescription = cleanedDesc
       }
       if (Array.isArray(raw.cardIds)) {
+        if (raw.cardIds.length > 32) {
+          return { ok: false, reason: 'too-many-frame-cards', error: '묶음 하나에 한 번에 카드를 최대 32장까지 넣을 수 있습니다. 나머지는 action: "bind"로 넣으세요.' }
+        }
         item.cardIds = raw.cardIds
-          .slice(0, 32)
           .map(cid => cleanSafeId(cid, 96))
           .filter(Boolean)
       }
@@ -483,7 +543,7 @@ export function validateDeskArrangePayload(body) {
       if (isPlainObject(raw) && raw.kind === 'browser') {
         const rawUrl = typeof raw.url === 'string' ? raw.url.trim() : ''
         if (!isSafeBrowserCardUrl(rawUrl)) {
-          return { ok: false, reason: 'unsafe-browser-url', error: '안전하지 않은 브라우저 카드 URL은 열 수 없습니다.' }
+          return UNSAFE_CARD_URL
         }
       }
     }
@@ -491,7 +551,10 @@ export function validateDeskArrangePayload(body) {
 
   const openCards = []
   if (Array.isArray(body.openCards)) {
-    for (const raw of body.openCards.slice(0, 8)) {
+    if (body.openCards.length > 8) {
+      return { ok: false, reason: 'too-many-open-cards', error: '한 번에 카드를 최대 8개까지 열 수 있습니다.' }
+    }
+    for (const raw of body.openCards) {
       if (!isPlainObject(raw)) continue
       if (raw.kind === 'memo') {
         if (isAntiTextDump(raw.text)) {
@@ -501,22 +564,34 @@ export function validateDeskArrangePayload(body) {
             error: '긴 문단 텍스트 보고서는 캔버스 메모로 올릴 수 없습니다. 채팅에 3줄 이내로 답하거나 실물 카드·시각 위젯을 사용하세요.',
           }
         }
-        const entry = {
-          kind: 'memo',
-          text: cleanText(raw.text || '', 420),
+        openCards.push({ kind: 'memo', text: cleanText(raw.text || '', 420), ...readOpenCardPlace(raw) })
+      } else if (raw.kind === 'ontology') {
+        const validId = id => typeof id === 'string' && /^[\p{L}\p{N}][\p{L}\p{N}_.:-]{0,159}$/u.test(id) &&
+          !['constructor', 'prototype', '__proto__'].includes(id)
+        const { subjectId, relatedId } = raw
+        if (!validId(subjectId) || (relatedId !== undefined && (!validId(relatedId) || relatedId === subjectId)) ||
+            openCards.some(c => c.kind === 'ontology')) {
+          return { ok: false, reason: 'invalid-ontology-focus', error: '기억 지도 하나에 개념 ID와 필요하면 다른 이웃 ID를 지정하세요.' }
         }
-        const g = normalizeGeometry(raw.geometry)
-        if (g) entry.geometry = g
-        openCards.push(entry)
+        openCards.push({ kind: 'ontology', subjectId, ...(relatedId ? { relatedId } : {}), ...readOpenCardPlace(raw) })
       } else if (raw.kind === 'browser') {
         const rawUrl = typeof raw.url === 'string' ? raw.url.trim() : ''
-        if (!isSafeBrowserCardUrl(rawUrl)) {
-          return { ok: false, reason: 'unsafe-browser-url', error: '안전하지 않은 브라우저 카드 URL은 열 수 없습니다.' }
+        if (!isSafeBrowserCardUrl(rawUrl)) return UNSAFE_CARD_URL
+        openCards.push({ kind: 'browser', url: rawUrl, ...readOpenCardPlace(raw) })
+      } else if (raw.kind === 'file') {
+        // A file is named as its folder card shows it. No path and no handle comes in from outside.
+        const folder = cleanSafeId(raw.folder, 96)
+        const name = typeof raw.name === 'string' ? raw.name.trim() : ''
+        if (!folder || !name || name.length > 255 || /[\u0000-\u001f\u007f/\\]/.test(name)) {
+          return { ok: false, reason: 'invalid-file-card', error: '파일은 책상에 펼쳐진 폴더 카드의 id(folder)와 그 카드에 보이는 파일 이름(name)으로 엽니다. 둘 다 desk_inspect에 있습니다.' }
         }
-        const entry = { kind: 'browser', url: rawUrl }
-        const g = normalizeGeometry(raw.geometry)
-        if (g) entry.geometry = g
-        openCards.push(entry)
+        openCards.push({ kind: 'file', folder, name, ...readOpenCardPlace(raw) })
+      } else if (raw.kind === 'earlier') {
+        const id = cleanSafeId(raw.id, 96)
+        if (!id || id !== raw.id) return EARLIER_CARD_UNKNOWN
+        openCards.push({ kind: 'earlier', id, ...readOpenCardPlace(raw) })
+      } else {
+        return { ok: false, reason: 'invalid-open-card', error: 'openCards의 kind는 browser(url), memo(text), file(folder, name), earlier(id), ontology(subjectId) 가운데 하나입니다.' }
       }
     }
   }
@@ -531,6 +606,9 @@ export function validateDeskArrangePayload(body) {
     }
   }
   const mode = body.mode === 'storyline' ? 'storyline' : 'manual'
+  if (body.dryRun !== undefined && typeof body.dryRun !== 'boolean') {
+    return { ok: false, error: 'dryRun은 boolean이어야 합니다.' }
+  }
   const hasStorylineFields = body.template !== undefined
     || body.cardIds !== undefined
     || body.anchor !== undefined
@@ -724,6 +802,7 @@ export function validateDeskArrangePayload(body) {
     payload: {
       undoGroupId,
       ...(storylineExtras || {}),
+      ...(body.dryRun === true ? { dryRun: true } : {}),
       placements,
       frames,
       openCards,
@@ -855,13 +934,18 @@ export function validateDeskConnectPayload(body) {
   }
   const action = body.action === 'remove' || body.action === 'update' ? body.action : 'add'
   const undoGroupId = cleanSafeId(body.undoGroupId || '', 64) || `ugrp-${crypto.randomBytes(4).toString('hex')}`
+  const id = cleanSafeId(body.id, CONNECTOR_ID_LIMIT)
+  if (body.id !== undefined && (!id || id !== body.id.trim())) {
+    return { ok: false, error: '커넥터 id를 그대로 확인할 수 없습니다.' }
+  }
   if (action === 'remove') {
-    const id = cleanSafeId(body.id || '', 64)
     if (!id) return { ok: false, error: '삭제할 커넥터 id가 필요합니다.' }
     return { ok: true, payload: { action, id, undoGroupId } }
   }
+  if (body.kind !== undefined && !ALLOWED_CONNECTOR_KINDS.has(body.kind)) {
+    return { ok: false, error: 'kind는 causal, deliverable, reference, flow 중 하나여야 합니다.' }
+  }
   if (action === 'update') {
-    const id = cleanSafeId(body.id || '', 64)
     if (!id) return { ok: false, error: '수정할 커넥터 id가 필요합니다.' }
     const patch = {}
     if (body.label !== undefined) {
@@ -888,8 +972,9 @@ export function validateDeskConnectPayload(body) {
     if (body.direction === 'forward' || body.direction === 'bidirectional') {
       patch.direction = body.direction
     }
+    if (body.kind !== undefined) patch.kind = body.kind
     if (!Object.keys(patch).length) {
-      return { ok: false, error: '수정할 필드(label, state, direction)가 최소 하나 이상 필요합니다.' }
+      return { ok: false, error: '수정할 필드(label, state, direction, kind)가 최소 하나 이상 필요합니다.' }
     }
     return { ok: true, payload: { action, id, patch, undoGroupId } }
   }
@@ -921,12 +1006,12 @@ export function validateDeskConnectPayload(body) {
   const label = cleanText(rawLabel, 32)
   const state = ALLOWED_CONNECTOR_STATES.has(body.state) ? body.state : 'idle'
   const direction = body.direction === 'bidirectional' ? 'bidirectional' : 'forward'
-  const kind = ['causal', 'deliverable', 'reference', 'flow'].includes(body.kind) ? body.kind : 'causal'
+  const kind = body.kind ?? 'causal'
   return {
     ok: true,
     payload: {
       action: 'add',
-      id: cleanSafeId(body.id || '', 64) || undefined,
+      id: id || undefined,
       from,
       to,
       label,
@@ -1015,6 +1100,16 @@ function validatePlacementIntent(raw) {
   return { ok: true, value: intent }
 }
 
+// 아트보드 그림의 틀을 제자리(svg.viewBox)로 옮긴다. 켜져 있는 화면이 앞선 판이면 제자리만 읽어, 다른 자리에 적은 틀은 버려지고 그림이 잘린다.
+function placeArtboardFrames(spec) {
+  const placed = svg => {
+    const viewBox = isPlainObject(svg) ? readArtboardViewBox(svg) : ''
+    return viewBox ? { ...svg, viewBox } : svg
+  }
+  if (isPlainObject(spec.svg)) spec.svg = placed(spec.svg)
+  if (Array.isArray(spec.panels)) spec.panels = spec.panels.map(panel => (isPlainObject(panel) && panel.svg ? { ...panel, svg: placed(panel.svg) } : panel))
+}
+
 export function validateDeskAnnotatePayload(body) {
   if (!isPlainObject(body)) {
     return { ok: false, error: 'annotate 요청 본문 객체가 필요합니다.' }
@@ -1045,6 +1140,14 @@ export function validateDeskAnnotatePayload(body) {
 
   // Optional contextual placement controls (only emitted on payload when provided to preserve backward compatibility).
   const placementExtras = {}
+  if (Object.hasOwn(body, 'targetCardId')) {
+    const id = cleanSafeId(body.targetCardId, 96)
+    if (!['widget', 'memo'].includes(kind) || !id || id !== body.targetCardId ||
+        ['id', 'geometry', 'placementIntent', 'autoAvoidOverlap'].some(key => Object.hasOwn(body, key))) {
+      return { ok: false, error: '카드 내용만 고칠 때는 kind=widget, targetCardId와 spec을 쓰세요. 메모는 kind=memo, targetCardId와 text입니다. 카드 배치는 desk_arrange로 바꿀 수 있습니다.' }
+    }
+    placementExtras.targetCardId = id
+  }
   if (body.placementIntent !== undefined) {
     const checkedIntent = validatePlacementIntent(body.placementIntent)
     if (!checkedIntent.ok) return checkedIntent
@@ -1076,6 +1179,7 @@ export function validateDeskAnnotatePayload(body) {
     const rawSpec = hasExplicitSpec ? body.spec : body
     const spec = stripDangerousKeysDeep(rawSpec, 0, 28) || {}
     if (!hasExplicitSpec) {
+      delete spec.targetCardId
       delete spec.placementIntent
       delete spec.autoAvoidOverlap
       delete spec.skipAutoAudit
@@ -1092,13 +1196,14 @@ export function validateDeskAnnotatePayload(body) {
         error: `공용 시각 위젯 4종(compare, chart, diagram, approval)만 생성할 수 있습니다 (요청: "${safeType}").`,
       }
     }
+    placeArtboardFrames(spec)
     const geometry = normalizeGeometry(body.geometry)
     return {
       ok: true,
       payload: {
         kind: 'widget',
         id: cleanSafeId(body.id || '', 64) || undefined,
-        spec: { ...spec, widgetType },
+        spec: widgetSpecAsMeant({ ...spec, widgetType }),
         geometry,
         undoGroupId,
         ...placementExtras,
@@ -1388,6 +1493,12 @@ function resolveEffectiveVpcMaxBytes(session) {
   return Math.min(VPC_MAX_LEASE_BYTES, leaseMaxBytes)
 }
 
+// Which Agent asks, and in which conversation: '<program>/<run>' from the MCP server that speaks for it. Kept with the cards it lays.
+function readAgent(req) {
+  const [, name, run] = /^([A-Za-z0-9 ._-]{1,40})\/([0-9a-z]{4,16})$/.exec(String(req?.headers?.['x-egdesk-agent'] || '')) || []
+  return run ? { name, run } : null
+}
+
 function parseVpcRequestContext(req) {
   const headers = req?.headers && typeof req.headers === 'object' ? req.headers : {}
   const rawVpcId = headers['x-egdesk-vpc-id']
@@ -1583,6 +1694,7 @@ function parseQueryBoardIds(url) {
 
 export function createDeskToolsHttpHandler({
   enabled = () => true,
+  lookProfile = null,
   port = null,
   guard = null,
   send,
@@ -1600,6 +1712,7 @@ export function createDeskToolsHttpHandler({
   vpcBroker = null,
   vpcRegistry = null,
   storylineDryPlanBuilder = null,
+  earlierDesk = null, // createEarlierDesk(): what was on the Desk when it was last used before today
 } = {}) {
   const runStorylineDryPlan = typeof storylineDryPlanBuilder === 'function' ? storylineDryPlanBuilder : buildStorylineDryPlan
   const pending = new Map()
@@ -1899,6 +2012,38 @@ export function createDeskToolsHttpHandler({
 
     const vpcCtx = parseVpcRequestContext(req)
 
+    if (route === '/v1/desk/look') {
+      if (req.method !== 'GET') {
+        send(res, 405, { ok: false, error: 'Method Not Allowed' })
+        return true
+      }
+      if (!lookProfile || req.headers?.['x-egdesk-project-profile'] !== lookProfile || vpcCtx.present) {
+        send(res, 403, { ok: false, code: 'PROJECT_DESK_ONLY', error: DESK_LOOK_UNAVAILABLE })
+        return true
+      }
+      const args = [...url.searchParams]
+      if (args.length > 1 || (args.length === 1 && (args[0][0] !== 'cardId' || !DESK_LOOK_CARD_ID.test(args[0][1])))) {
+        send(res, 400, { ok: false, code: 'INVALID_CARD_ID', error: 'desk_inspect에서 읽은 카드 ID를 사용하세요.' })
+        return true
+      }
+      if (clientCount() <= 0) {
+        send(res, 503, { ok: false, code: 'DESK_SURFACE_OFFLINE', error: '전용 책상 창을 열어 주세요.' })
+        return true
+      }
+      const reply = await dispatchSurfaceRpc('look', args.length ? { cardId: args[0][1] } : {})
+      const image = reply.ok && readDeskLookImage(reply.result)
+      if (!image) {
+        send(res, reply.ok ? 502 : clampErrorStatus(reply.status), {
+          ok: false, code: reply.code || 'DESK_LOOK_UNAVAILABLE', error: '전용 책상 그림을 받지 못했습니다.',
+        })
+        return true
+      }
+      const { width, height, obstruction, maskedPixels, data } = image
+      res.setHeader('Cache-Control', 'no-store')
+      send(res, 200, { ok: true, width, height, obstruction, maskedPixels, data })
+      return true
+    }
+
     if (route === '/v1/desk/respond') {
       if (req.method !== 'POST') {
         send(res, 405, { ok: false, error: 'Method Not Allowed' })
@@ -1915,7 +2060,7 @@ export function createDeskToolsHttpHandler({
         return true
       }
       try {
-        const body = await readBody(req, { maxBytes: MAX_BODY_BYTES })
+        const body = await readBody(req, { maxBytes: lookProfile ? DESK_LOOK_REPLY_LIMIT : MAX_BODY_BYTES })
         const requestId = typeof body?.requestId === 'string' ? body.requestId.trim() : ''
         if (!requestId) {
           send(res, 400, { ok: false, accepted: false, error: 'requestId required' })
@@ -2037,8 +2182,20 @@ export function createDeskToolsHttpHandler({
         send(res, 200, { ...offline, ok: true, live: false, fallbackReason: reply.code || (reply.error ? redactLocalPathsAndSecrets(reply.error) : undefined) })
         return true
       }
-      const safeResult = isPlainObject(reply.result) ? redactLiveInspectDeep(reply.result) : {}
-      send(res, 200, { ...safeResult, ok: true, live: true })
+      // A large card list can exhaust the redaction budget before these fields.
+      // Read only the exact version and the allowlisted obstruction outside it.
+      const surface = isPlainObject(reply.result) ? reply.result : {}
+      const mapReady = surface.ontologyMapVersion === 1
+      const safeResult = redactLiveInspectDeep(surface)
+      delete safeResult.ontologyMapVersion
+      delete safeResult.ontologyMapObstruction
+      delete safeResult.visibleCardsRead
+      delete safeResult.screenEvidence
+      if (isPlainObject(safeResult.capabilities)) delete safeResult.capabilities.ontologyMap
+      if (mapReady) safeResult.capabilities = { ...safeResult.capabilities, ontologyMap: 1 }
+      const lastDay = earlierDesk?.since(safeResult.cards)
+      const result = { ...safeResult, ...(lastDay ? { lastDay: redactLiveInspectDeep(lastDay) } : {}), ok: true, live: true }
+      send(res, 200, mapReady ? withInspectObstruction(result, surface.ontologyMapObstruction) : result)
       return true
     }
 
@@ -2312,7 +2469,7 @@ export function createDeskToolsHttpHandler({
               decisionAudit: null,
               failedElements: [],
               boardIssues: [],
-              revisionHints: ['The person does not have the decision model set to use (decision_mode_off), so nothing was sent out and the content was not judged. The overlap and clipping check on this computer did run; pass runDecisionAudit: false for that check only.'],
+              revisionHints: unjudgedHints({ code: 'decision_mode_off' }),
               decisionError: {
                 code: 'decision_mode_off',
                 message: 'Decision model mode is not enabled for use in bridge settings',
@@ -2399,6 +2556,8 @@ export function createDeskToolsHttpHandler({
       const responsePayload = {
         ok: true,
         auditedCardIds: Array.isArray(safeAuditedCardIds) ? safeAuditedCardIds : [],
+        // A card that passes every measure is still no good to a person who cannot see it.
+        ...(!vpcAuth && Array.isArray(reply.result?.outOfSight) ? { outOfSight: redactLiveInspectDeep(reply.result.outOfSight) } : {}),
         audit: safeAudit,
       }
       if (vpcAuth) {
@@ -2791,10 +2950,27 @@ export function createDeskToolsHttpHandler({
       }
     }
 
+    if (op === 'arrange' && !vpcAuth && forwardPayload.openCards?.some(card => card.kind === 'earlier')) {
+      const openCards = forwardPayload.openCards.map(card => (card.kind === 'earlier' ? { ...card, ...earlierDesk?.find(card.id) } : card))
+      if (openCards.some(card => card.kind === 'earlier' && !card.generation)) {
+        send(res, 404, EARLIER_CARD_UNKNOWN)
+        return true
+      }
+      forwardPayload = { ...forwardPayload, openCards }
+    }
+    const agent = vpcAuth ? null : readAgent(req)
     const rpcPayload = vpcAuth
       ? { ...forwardPayload, vpcMode: true, vpcAllowedBoardIds: [...vpcAuth.allowBoardIdSet] }
-      : forwardPayload
-    const reply = await dispatchSurfaceRpc(op, rpcPayload)
+      : { ...forwardPayload, ...(agent ? { agent } : {}) }
+    // A different window can become active between inspect and arrange. Older
+    // surfaces must reject the whole command instead of silently skipping the map.
+    const opens = kind => op === 'arrange' && rpcPayload.openCards?.some(card => card.kind === kind)
+    const surfaceOp = op === 'arrange' && rpcPayload.undoReceipt ? 'undo_arrangement'
+      : op === 'arrange' && rpcPayload.takeBack ? 'take_back'
+        : opens('file') || opens('earlier') ? 'arrange_lookup'
+          : opens('ontology') ? 'arrange_ontology'
+            : op === 'annotate' && rpcPayload.targetCardId ? 'annotate_target' : op
+    const reply = await dispatchSurfaceRpc(surfaceOp, rpcPayload)
     if (!reply.ok) {
       const replyStatus = (reply.code === 'BOARD_NOT_PERMITTED' || reply.code === 'FORBIDDEN_BOARD_SCOPE')
         ? 403

@@ -1,0 +1,10 @@
+[
+  {
+    "query": "다른 창에서 의견을 먼저 고쳤는데 내가 이어서 지우면 어떻게 돼?",
+    "page": "protocol/briefing-comment-revision"
+  },
+  {
+    "query": "브리핑에 의견 저장하고 바로 채팅이 또 가면 안 되지?",
+    "page": "protocol/briefing-comment-revision"
+  }
+]

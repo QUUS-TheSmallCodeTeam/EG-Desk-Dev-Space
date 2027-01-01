@@ -5,7 +5,8 @@
       "args": [
         "mcp"
       ],
-      "cwd": "."
+      "cwd": ".",
+      "env_vars": ["T3CODE_THREAD_ID"]
     }
   }
 }

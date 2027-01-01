@@ -1,0 +1,10 @@
+[
+  {
+    "query": "쉬프트 드래그가 끝나고도 키 표시가 남는데 몇 초 뒤에 없애야 돼?",
+    "page": "protocol/keycast-chip-lifetime"
+  },
+  {
+    "query": "오른쪽 패널을 열면 단축키 그림이 패널 뒤에 깔려. 이걸 어디로 밀어?",
+    "page": "rule/keycast-hud-placement"
+  }
+]

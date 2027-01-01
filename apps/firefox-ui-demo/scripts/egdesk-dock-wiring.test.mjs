@@ -81,6 +81,14 @@ function dockHarness({ activeTool = 'select', hidden = false, selected = [], ann
   return { ...api, state, root, calls, select, hand, create, close, chip: () => chip, setSelection: next => { selection = next; } };
 }
 
+test('the select and pan buttons stay visible in the same bar before the first memo', () => {
+  assert.match(css, /#egd-dock :is\(\.egd-dock-btn\[data-id="select"\], \.egd-dock-btn\[data-id="hand"\]\)[^{]*\{[^}]*visibility: visible/);
+  assert.equal(DockLayout.DOCK_TOOL_ITEMS.find(item => item.id === 'hand').label, '책상 이동');
+  const build = topLevel('buildDock');
+  assert.match(build, /title: [^\n]*item\.label/);
+  assert.match(build, /'aria-label': item\.label/);
+});
+
 test('with nothing selected the close button reads inactive, and says what it will close once something is', () => {
   const dock = dockHarness();
   dock.syncDockState();
@@ -155,19 +163,19 @@ test('the highlighter shows as pressed in the design bar, so the Dock adds no bu
   assert.match(source, /\(dock\.querySelector\('\.egd-dock-current-tool'\) \|\| createButton\)\.focus\(\)/, 'a keyboard pick lands on a button that is there');
 });
 
-test('hiding marks sets one root attribute, drops a hidden selection, and marks the 새 카드 button', () => {
+test('hiding marks sets one root attribute, drops a hidden selection, and marks the 다른 카드와 도구 button', () => {
   const dock = dockHarness({ selected: [{ window: false }], annotations: 3 });
   dock.setDockAnnotationsHidden(true);
   assert.equal(dock.root.dataset.egdAnnotationsHidden, 'true');
   assert.deepEqual(dock.calls, [['active-entity', null]], 'a hidden mark is no longer the selection');
   assert.equal(dock.dockAnnotationsHidden(), true);
-  assert.equal(dock.create.title, '새 카드 · 표식·메모 숨김 3개');
+  assert.equal(dock.create.title, '다른 카드와 도구 · 표식·메모 숨김 3개');
   assert.ok(dock.create.classes.has('egd-dock-btn-marks-hidden'));
   assert.equal(dock.close.getAttribute('aria-disabled'), 'true');
 
   dock.setDockAnnotationsHidden(false);
   assert.equal('egdAnnotationsHidden' in dock.root.dataset, false);
-  assert.equal(dock.create.title, '새 카드');
+  assert.equal(dock.create.title, '다른 카드와 도구');
   assert.ok(!dock.create.classes.has('egd-dock-btn-marks-hidden'));
 });
 
@@ -198,22 +206,22 @@ test('hiding marks leaves a selected window alone, and drawing brings the marks 
 test('Dock buttons route by kind: tools, the 새 카드 menu, windows, close', () => {
   const start = source.indexOf('  function buildDock() {');
   const dockSource = source.slice(start, source.indexOf('    const divider =', start));
-  const body = dockSource.match(/onclick: \(\) => \{([\s\S]*?)\n\s*\},\n\s*\}, el\('span', \{ class: 'egd-dock-icon' \}/)?.[1];
+  const body = dockSource.match(/onclick: \(ev\) => \{([\s\S]*?)\n\s*\},\n\s*\}, el\('span', \{ class: 'egd-dock-icon' \}/)?.[1];
   assert.ok(body, 'one click body serves the Dock and its menu');
   const run = (kind, id, { menuOpen = false } = {}) => {
     const calls = [];
     const log = name => (...args) => { calls.push([name, ...args]); };
-    compileFunction(`return () => {${body}};`, ['kind', 'item', 'document', 'setDockTool', 'openDockMenu', 'closeDockMenu',
+    compileFunction(`return ev => {${body}};`, ['kind', 'item', 'document', 'setDockTool', 'openDockMenu', 'closeDockMenu',
       'spawnBrowserCard', 'spawnTerminalCard', 'spawnSettingsCard', 'openFileFromUserAction', 'openIdeFromUserAction',
       'spawnMemoFromDock', 'spawnOntologyMapCard', 'deleteSelectedEntities', 'toggleHUD'])(
       kind, { id, label: id }, { getElementById: () => (menuOpen ? {} : null) }, log('tool'), log('open-menu'), log('close-menu'),
-      log('browser'), log('terminal'), log('settings'), log('file'), log('ide'), log('memo'), log('ontology'), log('close'), log('hud'))();
+      log('browser'), log('terminal'), log('settings'), log('file'), log('ide'), log('memo'), log('ontology'), log('close'), log('hud'))({ currentTarget: 'button' });
     return calls;
   };
   assert.deepEqual(run('center', 'pencil'), [['tool', 'pencil']]);
   assert.deepEqual(run('menu', 'create'), [['open-menu']]);
   assert.deepEqual(run('menu', 'create', { menuOpen: true }), [['close-menu']], 'the same button closes its menu');
-  assert.deepEqual(run('left', 'memo'), [['memo']]);
+  assert.deepEqual(run('left', 'memo'), [['memo', 'button']], 'the memo opens near the pressed button');
   assert.deepEqual(run('left', 'browser'), [['browser']]);
   assert.deepEqual(run('left', 'terminal'), [['terminal', { idle: true }]], 'the Dock opens a Terminal window without starting a session');
   for (const [id, name] of [['shelf', 'file'], ['ide', 'ide'], ['ontology', 'ontology'], ['settings', 'settings']]) {

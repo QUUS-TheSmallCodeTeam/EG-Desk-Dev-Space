@@ -478,7 +478,7 @@ test('DOM controller renders entity-frame contract, semantic tile collapse, drop
   assert.equal(layer.children.length, 0);
 });
 
-test('EGDeskSurfaceOntology Human Map renders [캔버스에 묶기] next to [브리프로 요약] and dispatches promote event', async () => {
+test('EGDeskSurfaceOntology Human Map renders [관련 카드 묶기] next to [브리프로 요약] and dispatches promote event', async () => {
   const doc = createFakeDocument();
   const el = makeElHelper(doc);
   const cardBody = doc.createElement('div');
@@ -584,11 +584,11 @@ test('EGDeskSurfaceOntology Human Map renders [캔버스에 묶기] next to [브
     assert.ok(promoteBtn, 'promote-frame button renders on topic header');
     assert.equal(promoteBtn.classList.contains('egd-ontology-human-promote-frame'), true);
     assert.equal(promoteBtn.classList.contains('egd-ontology-human-ghost-btn'), true);
-    assert.equal(promoteBtn.textContent, '캔버스에 묶기');
+    assert.equal(promoteBtn.textContent, '관련 카드 묶기');
     assert.equal(promoteBtn.dataset.subjectId, 'subj-server');
     assert.equal(briefBtn.parentNode, promoteBtn.parentNode, 'promote button sits next to brief button in topic actions');
 
-    // Click [캔버스에 묶기] -> dispatches promote event & invokes callback with exact shape
+    // Click [관련 카드 묶기] -> dispatches promote event & invokes callback with exact shape
     promoteBtn.dispatchEvent({ type: 'click' });
     assert.equal(dispatchedEvents.length, 1);
     assert.equal(callbackPayloads.length, 1);
@@ -654,6 +654,26 @@ function assertFlowClear(d, frames, margin = 8) {
     start = points.at(-1);
   }
 }
+
+test('a folded group lies in the pile as high as the cards inside it, and is the ground under them again once it opens', () => {
+  const doc = createFakeDocument(), layer = doc.createElement('div');
+  doc.body.appendChild(layer);
+  const cards = Object.fromEntries([['memo-a', '40003'], ['memo-b', '40006']].map(([id, zIndex]) => [id, { id, style: { zIndex, top: '100px' } }]));
+  doc.getElementById = id => cards[id] || null;
+  const store = EntityFrames.createEntityFrameStore({ getCardRect: id => (cards[id] ? { x: 100, y: 100, width: 200, height: 120 } : null) });
+  const controller = EntityFrames.createEntityFrameController(doc, { store, container: layer });
+  const { frame } = store.promoteSubjectToFrame({ subjectId: 'memos', label: '메모', cardIds: ['memo-a', 'memo-b'] });
+  controller.syncAll();
+  const strip = controller.getElement(frame.frameId);
+  assert.equal(strip.style.zIndex, '');
+  controller.toggleCollapse(frame.frameId, true);
+  assert.equal(strip.style.zIndex, '40006');
+  cards['memo-a'].style.zIndex = '40011'; // the pile has moved while it was folded
+  controller.syncAll();
+  assert.equal(strip.style.zIndex, '40011');
+  controller.toggleCollapse(frame.frameId, false);
+  assert.equal(strip.style.zIndex, '');
+});
 
 test('Concept flow: 148px 회의실 예약 drag clears both 안건 전달 path and pill, then restores the aisle', () => {
   // 1440x920 app capture at displayed 85%: 330 world px = 279.4 screen px.

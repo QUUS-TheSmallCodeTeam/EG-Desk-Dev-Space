@@ -1,0 +1,98 @@
+{
+  "version": 6,
+  "about": "실제 자료에 붙는 브리핑과 시각 감사의 동작",
+  "pages": [
+    {
+      "id": "protocol/briefing-artboard-native-placement",
+      "kind": "protocol",
+      "area": "canvas",
+      "rankTier": 4,
+      "docStatus": "Locked",
+      "title": "실제 자료 옆에 브리핑 도식을 붙여 업데이트하기",
+      "readWhen": "desk_annotate로 도식 위젯을 만들거나 같은 주제에 카드가 중복되거나 원래 배치를 가릴 때",
+      "aliases": [
+        "placementIntent",
+        "Chromeless Vector Artboard",
+        "desk_annotate",
+        "undoGroupId"
+      ],
+      "summary": "도식은 좌표 대신 무엇에 대한 것인지를 말하면 그 카드 곁의 보이는 곳에 놓이고, 이미 놓은 도식은 같은 카드에서 고친다.",
+      "body": [
+        "- 사람이 책상에 그려 달라고 했으면 바로 그린다. 스스로 펼칠 때는 실제 창 관계, 여러 단계의 시각 진행, 비교 또는 화면에서 바로 직접 할 동작이 있을 때만이다. 짧은 답은 Chat에 남긴다.",
+        "- 벡터 도식은 desk_annotate의 diagram/artboard로 그린다. 자리는 placementIntent의 anchorIds(무엇에 대한 것인지)와 topic(왜 놓는지)으로 말하고, geometry는 사람이 자리나 크기를 말했을 때만 보낸다. x와 y를 스스로 셈하거나 사람의 카드를 옮기지 않는다.",
+        "- 이미 놓은 카드는 targetCardId로 내용을 고치고 같은 설명의 카드를 하나 더 놓지 않는다. 하나의 비교는 한 도식에 넣고 독립적으로 조작할 실물만 카드로 둔다. 잠긴 창과 전체화면은 자동으로 옮기지 않는다.",
+        "- 색은 지정 토큰과 허용한 값만 쓰고 참조 ID는 같은 SVG의 정의만 연결한다. 도식 전체는 SVG 노드 240개, 깊이 8에 맞춘다. 실제 원인이 있는 연결만 짧은 이름으로 표시한다."
+      ],
+      "sources": [
+        {
+          "path": "apps/firefox-ui-demo/docs/skills/egdesk-desk-briefing/SKILL.md",
+          "headings": [
+            "3-Question Self-Gate (Check Before Calling Any Mutating Tool)",
+            "Figma-Style Spatial Design Principles (Good vs Bad)",
+            "Part II Widget, Board Audit & Placement Notes",
+            "Chromeless Vector Artboard Example (`desk_annotate`)"
+          ],
+          "sha256": "51019b24085bdfcc419461dcbb7d6799d962c8b7a95ffc41a96dd5079a1eb1cd"
+        }
+      ],
+      "links": [
+        "protocol/desk-mcp",
+        "protocol/visual-audit",
+        "protocol/desk-asks-open-and-take-back"
+      ]
+    },
+    {
+      "id": "protocol/desk-asks-open-and-take-back",
+      "kind": "protocol",
+      "area": "canvas",
+      "rankTier": 4,
+      "docStatus": "Locked",
+      "title": "T3에서 부탁한 것을 책상에 펼치고, 고치고, 치우기",
+      "readWhen": "T3 같은 바깥 AI가 책상에 폴더의 파일, 웹 페이지, 메모, 어제 하던 것을 펼치거나 놓은 것을 고치고 치우는 길을 쓰거나 고칠 때",
+      "aliases": [
+        "openCards",
+        "takeBack",
+        "lastDay",
+        "closedSince",
+        "emptyPlaces",
+        "책상에 파일 열기"
+      ],
+      "summary": "카드는 책상에 보이는 이름과 id로 펼치고, 자리는 무엇에 대한 것인지로 말하며, 치울 때는 이 대화에서 놓은 것만 거둔다.",
+      "fileGlobs": [
+        "apps/firefox-ui-demo/helper/egdesk-desk-mcp-core.mjs",
+        "apps/firefox-ui-demo/helper/egdesk-desk-tools-http.mjs",
+        "apps/firefox-ui-demo/helper/egdesk-desk-earlier.mjs",
+        "apps/firefox-ui-demo/overlay/resources/EGDeskAgentDesk.sys.mjs"
+      ],
+      "pairedTests": [
+        "apps/firefox-ui-demo/helper/egdesk-desk-asks.test.mjs",
+        "apps/firefox-ui-demo/helper/egdesk-desk-tools-mcp.test.mjs",
+        "apps/firefox-ui-demo/scripts/egdesk-agent-desk.test.mjs"
+      ],
+      "body": [
+        "- 먼저 `desk_inspect`로 카드의 이름과 자리, 화면에 보이는지(`inView`), 누가 언제 왜 놓았는지, 폴더 카드에 보이는 파일 이름, 고른 카드, 보이는 빈 자리를 읽는다.",
+        "- 펼치기는 `desk_arrange`의 `openCards`다. `file`은 폴더 카드의 id(`folder`)와 거기 보이는 파일 이름(`name`)으로 연다. 경로는 받지 않고, 사람이 연결해 책상에 펼친 폴더의 파일만 열린다.",
+        "- 어제 하던 것은 `lastDay.closedSince`의 id를 `earlier`로 연다. 저장된 그대로, 있던 자리가 보이고 비어 있으면 거기에, 아니면 보이는 빈 자리에 선다. 터미널, 대화, 저장한 보드의 카드는 이 목록에 없다.",
+        "- 자리는 `near`와 `topic`으로 말하고 `geometry`는 사람이 자리나 크기를 말했을 때만 보낸다. 답의 `inView`가 false이면 화면 밖에 있다고 알린다.",
+        "- AI가 새로 놓은 카드에만 제목 옆에 ‘AI가 놓음’이 붙는다. 지난 카드를 다시 열거나 사람이 놓은 카드를 옮길 때는 붙지 않는다. 카드가 좁거나 축소되어 띠만 남으면 화면 고정 제목 줄에서 표시가 숨으므로 누가 놓았는지는 `desk_inspect`로 확인한다.",
+        "- 놓은 카드의 내용은 `desk_annotate`의 `targetCardId`로 고친다. 사람이 고친(또는 고쳤을 수 있는) 표에 다시 쓰면 한 번 거절되므로 `egdesk_read_card`로 지금 글을 읽고 사람이 고친 것을 담아 전체를 다시 보낸다. `targetCardId` 없이 놓을 때는 AI가 놓은 다른 맞는 표가 있으면 거기에 다시 쓰고, 없으면 새 표가 옆에 선다. 사람이 승인, 반려, 취소로 답한 허락 카드에 `targetCardId`로 다시 쓰면 거절되고 답이 남는다. 다시 물으려면 `targetCardId` 없이 새 카드로 놓는다. `egdesk_read_card`로 허락 카드를 읽으면 사람의 답이나 승인 대기인지가 먼저 온다.",
+        "- 이미 이어진 두 카드를 또 이으면 선이 겹치지 않는다. 사람이 지었을 수 있는 선 이름은 그대로 두고 `kept`에 까닭이 오며, 이름을 바꿔 달라면 `update`로 그 선 id를 고친다. 이름 없이 묶음에 카드를 더 넣으면 기존 묶음 이름이 남는다. 치우거나 처음으로 되돌릴 때는 `takeBack: [\"all\"]`을 한 번 보낸다. 사람이 옮기거나 고치거나 쓴 것은 남고 까닭이 `kept`에 온다."
+      ],
+      "links": [
+        "protocol/desk-mcp",
+        "protocol/briefing-artboard-native-placement"
+      ],
+      "sources": [
+        {
+          "path": "apps/firefox-ui-demo/docs/skills/egdesk-desk-briefing/SKILL.md",
+          "headings": [
+            "Figma-Style Spatial Design Principles (Good vs Bad)",
+            "Native `desk_*` Tool Reference (7 Tools)",
+            "Part II Widget, Board Audit & Placement Notes"
+          ],
+          "sha256": "da464dada68de97b626797615b65c01e7f8e9c70f05a9fe475274adcd9639cb6"
+        }
+      ]
+    }
+  ]
+}

@@ -312,7 +312,8 @@ export function createEdgeContextBar(opts = {}) {
       titleElRef.title = model.title;
     }
     for (const { button, source } of stateBtns.memo || []) {
-      setButton(button, source.textContent, source.textContent);
+      const words = source.dataset?.barWords || source.textContent;
+      setButton(button, words, words);
       button.disabled = source.disabled;
       if (button.hidden !== (source.hidden === true)) button.hidden = source.hidden === true; // an empty note has nothing to be done with
       for (const key of ['aria-pressed', 'aria-haspopup', 'aria-expanded']) {

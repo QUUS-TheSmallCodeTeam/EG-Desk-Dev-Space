@@ -1,0 +1,108 @@
+{
+  "version": 1,
+  "about": "Desk 녹화의 사용자 확인과 단계 기록, 화면 오류 안내",
+  "pages": [
+    {
+      "id": "protocol/desk-recording-user-media",
+      "kind": "protocol",
+      "area": "canvas",
+      "rankTier": 4,
+      "docStatus": "Proposed",
+      "title": "사람이 녹화를 시작했을 때만 카메라와 마이크 열기",
+      "readWhen": "녹화 버튼, API 시작, 처음 화면의 가림과 마이크 권한을 구별할 때",
+      "aliases": [
+        "EGDESK_SCREEN_RECORDING",
+        "confirmUserStart",
+        "initialMask",
+        "egdesk.recording.camera"
+      ],
+      "summary": "사람 버튼과 같은 창의 확인을 대조한 후에만 음성·카메라를 쓴다.",
+      "body": [
+        "- 2026-12-15 녹화 경로는 기본 꺼짐이고 켜면 상단 HUD에 시작·중지와 시간을 표시한다. 사람 버튼 요청의 한 번 쓰는 값과 같은 창의 보고가 일치할 때만 userInitiated다. Agent나 HTTP 시작은 영상만 사용한다. 장치 권한이 불가하면 영상만 저장하며 권한 창을 새로 띄우지 않는다.",
+        "- Browser의 가림 근거나 크기가 확인되지 않으면 해당 카드를 가린다. 초기 mask를 넘긴 경우 기본 3초 동안 첫 가림 전 프레임을 검게 덮는다. 기본 꺼짐 연장 옵션도 60초 상한이 있다.",
+        "- 창 원천은 마스크를 씌운 주 창 캡처다. 연결이 끊기거나 녹화가 끝나면 카메라 트랙과 HUD를 종료한다. saved:false는 완료 안내로 쓰지 않는다. 플래그와 명칭 기본 전환은 승인 대기다."
+      ],
+      "sources": [
+        {
+          "path": "apps/firefox-ui-demo/docs/VIEWPORT_LAYOUT_INTERACTION_MODEL.md",
+          "headings": [
+            "데스크 HUD 화면·카메라 녹화 및 단계 타임라인 동작 (2026-12-15)"
+          ],
+          "sha256": "cfa9135088c9d9c61827185176d5f74652160b028885c94d4837cec072828cb3"
+        }
+      ],
+      "links": [
+        "protocol/host-activity-observation",
+        "protocol/browser-masked-screenshot"
+      ]
+    },
+    {
+      "id": "protocol/desk-recording-timeline-limits",
+      "kind": "protocol",
+      "area": "canvas",
+      "rankTier": 4,
+      "docStatus": "Proposed",
+      "title": "Desk 녹화 단계 기록에 남기는 글과 종료 상태",
+      "readWhen": "녹화 타임라인의 브라우저 콘솔, 터미널 출력, 끊긴 녹화의 끝 기록을 확인할 때",
+      "aliases": [
+        "EGDESK_RECORDING_TIMELINE",
+        "buildTimelineEntry",
+        "closeLeftoverTimelines",
+        "timeline.jsonl"
+      ],
+      "summary": "허용한 사건의 살균된 메타데이터만 기본 저장하고 종료 불명은 실패로 표시한다.",
+      "body": [
+        "- 화면 녹화와 타임라인 스위치가 모두 켜져야 브라우저·터미널·Agent·파일·Desk 사건을 브리지가 한 JSONL로 쓴다. 경로와 민감 입력·헤더는 가리고 Terminal 출력은 bytes와 lines 수치만 남긴다.",
+        "- 콘솔·JS 오류는 본문과 args를 기본으로 제외하고 깊이 6의 중첩도 검사한다. 브리지와 크롬 둘 다 콘솔 본문 디버그 스위치를 켜야 살균한 본문을 남긴다. 네트워크 오류 대기는 메모리에 400건/10초이며 파일 대체 저장은 없다.",
+        "- 종료 시 최대 8초의 창 보고를 기다린다. 강제 종료 뒤에는 소유한 일반 사이드카와 열려 있던 타임라인만 실패·정지로 마감한다. 미디어 파일을 열거나 성공·정확한 끝 시각을 짐작하지 않는다. 현재 코드는 플래그 안에서 동작한다."
+      ],
+      "sources": [
+        {
+          "path": "apps/firefox-ui-demo/docs/VIEWPORT_LAYOUT_INTERACTION_MODEL.md",
+          "headings": [
+            "데스크 HUD 화면·카메라 녹화 및 단계 타임라인 동작 (2026-12-15)"
+          ],
+          "sha256": "cfa9135088c9d9c61827185176d5f74652160b028885c94d4837cec072828cb3"
+        }
+      ],
+      "links": [
+        "protocol/desk-recording-user-media",
+        "rule/overlay-shared-modules"
+      ]
+    },
+    {
+      "id": "protocol/desk-error-text-extraction",
+      "kind": "protocol",
+      "area": "canvas",
+      "rankTier": 4,
+      "docStatus": "Locked",
+      "title": "카드 오류에 사람이 읽을 수 있는 안내 꺼내기",
+      "readWhen": "파일·터미널·녹화 안내에 객체 문자열이나 내부 합성 오류 코드가 보일 때",
+      "aliases": [
+        "EGDeskErrorText",
+        "extractErrorText",
+        "extractErrorCode",
+        "object Object 안내"
+      ],
+      "summary": "공용 추출기를 써서 message, code 순으로 읽고 의미 있는 값이 없으면 기존 안내만 보인다.",
+      "body": [
+        "- 화면 `EGDeskErrorText.sys.mjs`와 helper `egdesk-error-text.mjs`의 공용 추출기를 쓴다. 공백이거나 [object Object]는 빈 값으로, 객체는 유효한 message와 code 순이다. 별도 extractErrorCode는 패킷 바깥 code부터, 다음 error.code를 본다.",
+        "- 숫자·참거짓은 coercePrimitive를 고른 호출에서만 문자열화한다. ignoreErrorCodes는 실제 Error 객체의 내부 합성 code를 건너뛴다. 응답 코드와 HTTP 상태 자체는 이 과정에서 바꾸지 않는다.",
+        "- boardNotice는 비면 그리지 않고 기존 복합 문구는 비어 있는 세부 구간을 감춘다. 녹화·File 카드 실패는 안전한 범위의 기존 일반 문구를 사용한다. 모듈을 주입하지 않은 시험은 조용히 결과를 바꾸는 fallback을 두지 않는다."
+      ],
+      "sources": [
+        {
+          "path": "apps/firefox-ui-demo/docs/VIEWPORT_LAYOUT_INTERACTION_MODEL.md",
+          "headings": [
+            "오류 객체 안내 문자열 정규화 동작 (2026-12-15)"
+          ],
+          "sha256": "cb2106073870617cac77e7deb8178e1fe18ddcc53f94c347518362ff4da801d7"
+        }
+      ],
+      "links": [
+        "rule/overlay-shared-modules",
+        "protocol/desk-feature-health"
+      ]
+    }
+  ]
+}

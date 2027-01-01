@@ -204,7 +204,7 @@ function collect(env, root, viewport, memo, requireBody) {
       const n = sh.controls?.[k];
       if (dots && n?.parentElement === dots && is(n, 'span', 'egd-card-dot-' + cls)) box(n, tc, { boxColor: true });
     }
-    box(identity, tc, { sub: ic => box(child(identity, 'strong', memo ? 'egd-memo-title' : null), ic, { rule: memo ? /^메모(?: #\d+)?$/ : true }) });
+    box(identity, tc, { sub: ic => box(child(identity, 'strong', memo ? 'egd-memo-title' : null), ic, { rule: memo ? /^(?:빈 )?메모$/ : true }) });
   } }) });
   const titleText = usefulText;
   box(body, rootClip, { boxColor: true, sub: bc => {

@@ -31,7 +31,8 @@ test('a memo tied to nothing says nothing: people read the old word as "cannot b
     assert.equal(badgeOf(attached, cards).hidden, false);
     const lost = badgeOf(attached, new Map());
     assert.equal(lost.textContent, '대상 없음');
-    assert.equal(lost.hidden, false, 'a lost window is told');
+    assert.equal(lost.hidden, true, 'a lost window is told once, by its name under the text of the memo');
+    assert.match(source('syncMemoLinkUi'), /parts\.row\.hidden = anchorState !== 'missing' && !picking;[^]*`닫힘 · \$\{name\}`/);
   }
 });
 

@@ -40,7 +40,11 @@ test('the block is one marked block inside the look, before REVEAL, and nothing 
   assert.equal(css.split(BEGIN).length - 1, 1); assert.equal(css.split(END).length - 1, 1);
   assert.ok(css.indexOf(LOOK_BEGIN) < begin && begin < end && end < css.indexOf(REVEAL) && css.indexOf(REVEAL) < css.indexOf(LOOK_END), 'inside the look, before REVEAL');
   assert.equal(css.split('STATESHAPE').length - 1, block.split('STATESHAPE').length - 1);
-  assert.equal(css.split('--egdv-state-').length - 1, block.split('--egdv-state-').length - 1, 'the state tokens are used only in the block');
+  // Outside the block only four more things are drawn as at work: the slip of what is being done, the small picture of a Board where a card is at work,
+  // the row of a conversation while its answer is being written, and the card on the Desk that shows that conversation.
+  const atWork = css.split('\n').filter(line => /^:root\.egd-design-virtual .*(\[data-slip="running"\]|\.egd-board-mini\[data-working\]|\[data-room-state="working"\]|\.egd-chat-card\[data-egd-at-work\]:not\([^)]*\)::before) \{.*outline: (2px|calc\(2px \/ var\(--egd-camera-zoom, 1\)\)) dashed var\(--egdv-state-working\)/.test(line));
+  assert.equal(atWork.length, 4);
+  assert.equal(css.split('--egdv-state-').length - 1, block.split('--egdv-state-').length - 1 + atWork.length, 'the state tokens are used only in the block');
   assert.doesNotMatch(block, /\u2014|\/Users\//);
 });
 

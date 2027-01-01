@@ -106,11 +106,7 @@ UI 리뷰 / 채팅 HUD
 No active Board
 ```
 
-If multiple Boards are visible, the top bar should show the primary one plus a compact indicator:
-
-```text
-태화 5월 리포트 · +2
-```
+If multiple Boards are visible, the top bar names the primary one alone. The others stand in view under their own names, and the tooltip lists them all.
 
 Clicking the compact Board entry should open a Board switcher, not a Desk
 selector by default. Selecting a Board changes the viewport camera into the

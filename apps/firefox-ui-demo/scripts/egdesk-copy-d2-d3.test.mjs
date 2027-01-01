@@ -62,7 +62,7 @@ test('D2-1 & D2-2: 보드 and 공유 보드 unified, duplicate Board Board preve
   assert.equal(copy.placeAttributes.personal, '내 책상');
 
   assert.equal(BoardMembership.NO_OPEN_BOARD_LABEL, '열린 보드가 없습니다');
-  assert.equal(LeftRail.BOARD_LIST_EMPTY_COPY.noneSaved, '저장한 보드가 없습니다');
+  assert.equal(LeftRail.BOARD_LIST_EMPTY_COPY.noneSaved, '저장한 보드 없음');
   assert.equal(FirstRun.FIRST_RUN_CALM_ONBOARDING_COPY.emptyFact.board, '비어 있는 보드');
   assert.equal(CanvasLayout.minimapRowKindLabel({ kind: 'board', current: true }), '현재 보드');
   assert.equal(CanvasLayout.minimapRowKindLabel({ kind: 'board', current: false }), '보드');
@@ -109,7 +109,7 @@ test('D2-3: 책상 unified across workspace labels, while app boundary keeps EG-
 test('D2-4: 카드 and Korean card kinds unified, restore cards localized, OS window controls keep 창', () => {
   assert.deepEqual(
     DockLayout.DOCK_OPEN_ITEMS.map(i => [i.id, i.label]),
-    [['chat', '대화'], ['memo', '메모'], ['browser', '브라우저'], ['terminal', '터미널']],
+    [['chat', '대화'], ['memo', '새 메모'], ['browser', '브라우저']],
   );
   assert.equal(DockLayout.DOCK_CLOSE_ITEMS[0].label, '선택한 카드 닫기');
   assert.equal(DockLayout.dockCloseState({ windows: 0, marks: 0 }).title, '선택한 카드 닫기 · 선택한 카드가 없습니다');
@@ -165,7 +165,7 @@ test('D2-5, D2-6, D2-7: 대화/대화방/보드 스레드, 캔버스 (JSON Canva
   // D2-7
   assert.equal(ChatStatusView.LOCAL_HISTORY_ONLY_TEXT, '이 컴퓨터에 있는 대화만 표시됩니다');
   assert.equal(BrowserChrome.browserSecurityLabel(BrowserChrome.browserSecurityKind('file:///tmp/a.txt')), '이 컴퓨터');
-  assert.equal(RecordStatus.recordStatusView({ savedAt: Date.UTC(2026, 0, 1, 1, 2, 3), failed: false }).text.startsWith('이 컴퓨터에 기록됨 '), true);
+  assert.equal(RecordStatus.recordStatusView({ savedAt: Date.UTC(2026, 0, 1, 1, 2, 3), failed: false }).text.startsWith('이 컴퓨터에 자동 저장됨 '), true);
   assert.equal(DisplaySettings.themeChoices()[0].note, '이 컴퓨터의 밝게·어둡게 설정을 따릅니다.');
   assert.equal(ChatState.contextResolverErrorText('CONTEXT_LOOPBACK_REQUIRED'), '이 컴퓨터의 EG-Desk 화면에서만 자료 추천을 받을 수 있습니다.');
   assert.equal(RecoveryState.DESK_STORE_NOTICES.deskFailed, '책상을 복구 기록에 남기지 못했습니다. 이 컴퓨터 설정에는 그대로 저장했습니다.');

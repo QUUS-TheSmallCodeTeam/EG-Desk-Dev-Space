@@ -66,6 +66,8 @@ import {
   normalizeTokenText,
 } from './egdesk-auth-opaque.mjs'
 import { isPrivateOrOpaqueCanvasEntry, collectTransitiveDroppedCanvasIds } from './egdesk-screen-snapshot.mjs'
+import { createDeskLookFiles, describeDeskLook, DESK_LOOK_CARD_ID, DESK_LOOK_REPLY_LIMIT,
+  DESK_LOOK_TOOL, DESK_LOOK_UNAVAILABLE, readDeskLookImage, withInspectObstruction } from './egdesk-project-look.mjs'
 
 // 임시 이름: 단일 진입점 MCP 서버 상수 및 식별자
 export const EGDESK_SINGLE_TOOL_MCP_FLAG = 'EGDESK_SINGLE_TOOL_MCP' // 임시 이름
@@ -96,6 +98,10 @@ export const EGDESK_UNIFIED_MCP_PROTOCOL_VERSIONS = Object.freeze([ // 임시 �
 
 export const EGDESK_UNIFIED_MCP_INSTRUCTIONS = // 임시 이름
   '먼저 egdesk 도구를 action 없이 호출({})하여 현재 EG-Desk 상황(보드·보이는 카드·선택 카드·진행 중 작업), EG-Desk 작업 규칙, 사용 가능한 action 목록과 args 스키마, 세션 토큰을 받으세요. 지침을 받기 전에 다른 action을 호출하면 서버가 거절합니다.'
+
+// T3 같은 바깥 AI에는 책상 둘이 같은 도구로 나온다. 어느 책상인지 첫 줄에 밝힌다.
+export const EGDESK_USER_DESK_NOTE = '사용자가 평소 쓰는 EG-Desk 앱의 책상이에요. 여기서 바꾼 것은 사용자의 화면에 바로 보여요. '
+export const EGDESK_PROJECT_DESK_NOTE = 'T3 같은 바깥 AI가 직접 써 보는 전용 책상이에요. 사용자가 평소 쓰는 책상과 카드, 프로필을 나누지 않아요. 화면은 desk_look으로 봐요. '
 
 export const EGDESK_UNIFIED_MCP_TOOL = Object.freeze({ // 임시 이름
   name: EGDESK_UNIFIED_MCP_TOOL_NAME,
@@ -150,12 +156,16 @@ export const EGDESK_GUIDANCE_RULES_SECTION_FLOOR_BYTES = 360 // 임시 이름: �
 export const EGDESK_GUIDANCE_OUTPUT_MARGIN = 0.98 // 임시 이름: 한도 대비 목표 비율(2% 여유)
 export const EGDESK_GUIDANCE_CARDS_BUDGET_BYTES = 1000 // 임시 이름: 도구 출력 한도가 있는 경로에서 지침 컨텍스트의 카드 목록(보이는 카드+선택 카드)이 쓸 수 있는 최대 바이트(한 줄 JSON 기준, 카드 약 12장)
 export const EGDESK_GUIDANCE_RUNS_MAX = 8 // 임시 이름: 같은 경로에서 지침에 싣는 진행 중 작업 목록의 최대 개수
+// The Antigravity CLI replaces tool results over 10 KiB with a file URL.
+// Keep the token and next action in the same response, even for Korean text.
+const ANTIGRAVITY_INLINE_BYTES = 10 * 1024
 // 임시 이름: 4) action 목록 줄이기. 규칙·카드를 줄여도 action 목록 자체(도구가 많은 Claude 스레드: 브라우저 도구 16개만으로 약 17.6KB)가
 //    한도를 넘으면 지침이 오류로 대체돼 에이전트가 세션 토큰을 못 받는다. 그래서 한도 경로에서만, 전체 목록으로는 규칙이 COMFORT 몫을
 //    못 실을 때 action 설명과 argsSchema 의 설명 문구를 줄인다(trim), 그래도 안 되면 argsSchema 를 type·required·enum 뼈대만 남긴다(skeleton).
 //    그래도 안 되면 argsSchema 를 빼고 인자 이름만 남긴다(names). 도구 16개(브라우저 도구 전부)는 full 17.6KB, trim 12.4KB, skeleton 9.6KB, names 약 3KB 다.
 //    action 을 실행할 때의 검증과 INVALID_ARGS 오류는 항상 전체 argsSchema 를 쓰므로(오류 응답이 그 action 의 전체 argsSchema 를 돌려준다)
-//    줄인 목록으로 호출이 막히지 않고, 틀리면 바로 전체 스키마를 받는다. 한도가 없는 경로(stdio 등)는 늘 전체 목록이다.
+//    줄인 목록으로 호출이 막히지 않고, 틀리면 바로 전체 스키마를 받는다. 한도가 없는 경로(stdio 등)는 desk_* 와 카드 action 을 전체로 싣고,
+//    걷어 내는 중인 옛 브리프만 이름과 인자 이름으로 줄인다(guidanceActionList).
 export const EGDESK_GUIDANCE_ACTIONS_LEVELS = Object.freeze(['full', 'trim', 'skeleton', 'names']) // 임시 이름
 export const EGDESK_GUIDANCE_ACTION_DESCRIPTION_MAX_CHARS = Object.freeze({ trim: 200, skeleton: 100, names: 80, required: 0 }) // 임시 이름
 export const EGDESK_GUIDANCE_RULES_COMFORT_BYTES = 5000 // 임시 이름: 이 아래로 규칙을 깎아야 하면 먼저 action 목록을 줄인다(규칙 뒷부분은 다시 읽을 길이 없고 action 스키마는 오류로 다시 받는다)
@@ -548,6 +558,16 @@ export function compactActionsForGuidance(list, level) {
   }))
 }
 
+/**
+ * 도구 출력 한도가 없는 경로의 첫 안내 목록. 걷어 내는 중인 옛 브리프는 이름과 인자 이름만 싣는다.
+ * 새 일에는 쓰지 않는데도 목록의 절반을 차지해, 책상을 보려는 AI가 첫 답을 파일로 받아 나눠 읽어야 했다.
+ */
+export function guidanceActionList(list) {
+  const actions = list.map(entry => (entry.legacy ? compactActionsForGuidance([entry], 'names')[0] : entry))
+  return actions.some(entry => entry.legacy) ? { actionsView: actions,
+    actionsNote: 'legacy: true인 action은 걷어 내는 중인 옛 브리프라 짧은 설명과 인자 이름만(required: 필수, optional: 선택) 실었습니다. 새 일에는 desk_* action을 쓰세요. 필수 인자를 빼고 부르면 실행되지 않고 INVALID_ARGS 오류가 그 action의 전체 argsSchema를 돌려줍니다.' } : {}
+}
+
 /** 임시 이름: 줄인 action 목록이라는 사실과 전체 argsSchema 를 받는 방법을 알리는 안내 문장(full 이면 null). */
 export function buildGuidanceActionsNote(level) {
   if (level === 'full' || !Number.isSafeInteger(EGDESK_GUIDANCE_ACTION_DESCRIPTION_MAX_CHARS[level])) return null
@@ -584,29 +604,43 @@ export function fitGuidanceContextToBudget(context, {
   const visible = Array.isArray(context.visibleCards) ? context.visibleCards : null
   const selected = Array.isArray(context.selectedCards) ? context.selectedCards : []
   if (visible && bytesOf([visible, selected]) > cardsBudgetBytes) {
+    const total = Number.isSafeInteger(context.visibleCardsCount) ? Math.max(visible.length, context.visibleCardsCount) : visible.length
     const selectedById = new Map(selected.map(card => [card?.cardId, card]))
     const urgent = card => selectedById.has(card?.cardId) || card?.selected === true || card?.focused === true
     const ordered = [...visible.filter(urgent), ...visible.filter(card => !urgent(card))]
     const kept = new Set()
     let used = 4 // 두 목록의 '[]' 몫
+    // A person can select a card and then pan away from it.
+    const keptIds = new Set()
+    const visibleIds = new Set(visible.map(card => card?.cardId))
+    for (const card of selected) {
+      if (visibleIds.has(card?.cardId)) continue
+      const cost = bytesOf(card) + 1
+      if (used + cost > cardsBudgetBytes) break
+      used += cost
+      keptIds.add(card?.cardId)
+    }
     for (const card of ordered) {
       const twin = selectedById.get(card?.cardId)
       const cost = bytesOf(card) + 1 + (twin ? bytesOf(twin) + 1 : 0)
       if (used + cost > cardsBudgetBytes) break
       used += cost
       kept.add(card)
+      keptIds.add(card?.cardId)
     }
     const visibleKept = visible.filter(card => kept.has(card))
-    const keptIds = new Set(visibleKept.map(card => card?.cardId))
     const selectedKept = selected.filter(card => keptIds.has(card?.cardId))
+    const omitted = total - visibleKept.length
+    const shortened = omitted > 0
+      ? `카드 목록이 길어 ${total}개 중 ${visibleKept.length}개만 실었습니다(선택·포커스 카드 우선).`
+      : `선택한 카드 ${selected.length}개 중 ${selectedKept.length}개만 실었습니다.`
     next = {
       ...next,
       visibleCards: visibleKept,
       selectedCards: selectedKept,
-      visibleCardsTruncated: true,
-      visibleCardsOmitted: visible.length - visibleKept.length,
+      ...(omitted > 0 ? { visibleCardsTruncated: true, visibleCardsOmitted: omitted } : {}),
       ...(selectedKept.length < selected.length ? { selectedCardsOmitted: selected.length - selectedKept.length } : {}),
-      note: `${next.note || ''} 카드 목록이 길어 ${visible.length}개 중 ${visibleKept.length}개만 실었습니다(선택·포커스 카드 우선).${listActionName ? ` 전체 목록은 ${listActionName} action 으로 읽으세요.` : ''}`.trim(),
+      note: `${next.note || ''} ${shortened}${listActionName ? ` 전체 목록은 ${listActionName} action 으로 읽으세요.` : ''}`.trim(),
     }
   }
 
@@ -621,7 +655,7 @@ export function fitGuidanceContextToBudget(context, {
  * Build the unified action catalog directly from existing MCP tool definitions
  * without duplicating schemas or handler code.
  */
-export function buildUnifiedActionCatalog() { // 임시 이름
+export function buildUnifiedActionCatalog({ projectDesk = false } = {}) { // 임시 이름
   const entries = []
   const byName = new Map()
 
@@ -643,6 +677,10 @@ export function buildUnifiedActionCatalog() { // 임시 이름
 
   // Primary native Desk canvas tools first, then read-only Card tools, then legacy Brief tools.
   registerGroup(DESK_MCP_TOOLS, 'desk')
+  if (projectDesk) {
+    entries.push(DESK_LOOK_TOOL)
+    byName.set(DESK_LOOK_TOOL.action, DESK_LOOK_TOOL)
+  }
   registerGroup(ANTIGRAVITY_CARD_MCP_TOOLS, 'card')
   registerGroup(BRIEF_MCP_TOOLS, 'brief', { legacy: true })
 
@@ -793,10 +831,20 @@ export function validateArgsAgainstSchema(value, schema, pathLabel = 'args', { s
 }
 
 // compact: 들여쓰기·줄바꿈 없는 한 줄 JSON. 도구 출력 한도(바이트 상한)가 있는 지침 응답만 쓴다(같은 내용이 약 18% 작다).
-function toolOk(payload, { compact = false } = {}) {
+function toolOk(payload, { compact = false, format = compact ? JSON.stringify : value => JSON.stringify(value, null, 2) } = {}) {
   return {
-    content: [{ type: 'text', text: compact ? JSON.stringify(payload) : JSON.stringify(payload, null, 2) }],
+    content: [{ type: 'text', text: format(payload) }],
   }
+}
+
+/** 긴 값만 항목마다 줄을 바꾼 JSON. 들여쓴 것보다 훨씬 짧으면서, 답을 파일로 받아 줄 단위로 읽는 AI도 나눠 읽을 수 있다. */
+export function linedJson(value, depth = 3) {
+  const whole = JSON.stringify(value)
+  if (depth <= 0 || value === null || typeof value !== 'object' || whole.length <= 300) return whole
+  const list = Array.isArray(value)
+  const rows = list ? value.map(item => linedJson(item ?? null, depth - 1))
+    : Object.entries(value).filter(([, item]) => item !== undefined).map(([key, item]) => `${JSON.stringify(key)}:${linedJson(item, depth - 1)}`)
+  return `${list ? '[' : '{'}\n${rows.join(',\n')}\n${list ? ']' : '}'}`
 }
 
 function toolError(code, message, extra = {}) {
@@ -822,6 +870,25 @@ function toolError(code, message, extra = {}) {
   }
 }
 
+// Refusals the arguments have nothing to do with, or that already say how to write it: the whole schema again would only bury the reason.
+const STATE_CODE = /^(?:DESK|ONTOLOGY|PROJECT|BOARD|EGDESK_BRIDGE)_/
+const SAID_REASONS = new Set(['invalid-widget', 'invalid-widget-type', 'unsafe-browser-url', 'invalid-file-card', 'invalid-open-card', 'earlier-card-unknown', 'anti-text-dump'])
+
+// A card whose words the Desk does not hand out: say so, and what can be done instead.
+const NO_TEXT_NEXT = Object.freeze({
+  browser: '책상은 이 페이지의 글을 넘겨주지 않아요. 같은 주소(url)를 당신의 웹 읽기 도구로 여세요. 로그인해야 보이는 페이지면 필요한 부분을 사용자에게 물어보세요.',
+  file: '책상은 파일의 내용을 넘겨주지 않아요. 폴더에 있는 파일 이름은 desk_inspect의 files에 있고, 내용은 당신이 그 폴더를 읽을 수 있을 때 직접 읽으세요. 아니면 사용자에게 물어보세요.',
+  other: '이 카드에는 책상이 글로 넘겨줄 것이 없어요. 이름과 자리, 누가 왜 놓았는지는 desk_inspect에 있어요.',
+})
+function sayWhyNoText(result) {
+  try {
+    const body = JSON.parse(result.content[0].text)
+    if (result.isError === true || body.status !== 'metadata_only') return result
+    const next = NO_TEXT_NEXT[body.type === 'browser' && !body.url ? 'other' : body.type] || NO_TEXT_NEXT.other
+    return { ...result, content: [{ type: 'text', text: JSON.stringify({ ...body, next }, null, 2) }, ...result.content.slice(1)] }
+  } catch { return result }
+}
+
 function enrichErrorWithSchema(result, actionEntry) {
   if (!result || result.isError !== true || !Array.isArray(result.content) || result.content.length === 0) {
     return result
@@ -830,7 +897,7 @@ function enrichErrorWithSchema(result, actionEntry) {
   if (first?.type !== 'text' || typeof first.text !== 'string') return result
   try {
     const parsed = JSON.parse(first.text)
-    if (plainObject(parsed) && !Object.hasOwn(parsed, 'argsSchema')) {
+    if (plainObject(parsed) && !Object.hasOwn(parsed, 'argsSchema') && !STATE_CODE.test(parsed.code || '') && !SAID_REASONS.has(parsed.reason)) {
       const enriched = {
         ...parsed,
         action: actionEntry.action,
@@ -994,6 +1061,7 @@ async function fetchBridgeJson({
   timeoutMs = DEFAULT_TIMEOUT_MS,
   maxResponseBytes = EGDESK_MCP_MAX_RESPONSE_BYTES,
   signal = null,
+  headers = {},
 }) {
   const url = `${origin}${pathname}`
   const safeTimeoutMs = Number.isFinite(timeoutMs) && timeoutMs > 0 ? Math.floor(timeoutMs) : DEFAULT_TIMEOUT_MS
@@ -1007,7 +1075,7 @@ async function fetchBridgeJson({
     // local Node CLI helpers omit browser-only Origin and Sec-Fetch-Site headers.
     response = await fetchImpl(url, {
       method: 'GET',
-      headers: {},
+      headers,
       redirect: 'error',
       signal: combined,
     })
@@ -1646,7 +1714,12 @@ export function redactLegacyToolResult(result, options = {}) { // 임시 이름
   let payload
   try { payload = JSON.parse(first.text) } catch { return result }
   if (!plainObject(payload)) return result
-  const redacted = redactLegacyToolPayload(payload, options)
+  let redacted = redactLegacyToolPayload(payload, options)
+  // An opaque selection can strip all top-level metadata. Rebuild only the
+  // fixed warning from a known code, never copy the original note or card.
+  if (options.toolName === 'desk_inspect' && !result.isError && payload.ok === true && payload.live === true) {
+    redacted = withInspectObstruction(redacted, payload.ontologyMapObstruction)
+  }
   const text = first.text.startsWith('{\n') ? JSON.stringify(redacted, null, 2) : JSON.stringify(redacted)
   return { ...result, content: [{ ...first, text }, ...result.content.slice(1)] }
 }
@@ -1676,7 +1749,7 @@ export function createLegacyToolRedactor({ // 임시 이름
     const sources = deskState === undefined && screenSnapshot === undefined
       ? await readSources(signal)
       : { deskState: deskState ?? null, screenSnapshot: screenSnapshot ?? null, sourceReadFailed: sourceReadFailed === true }
-    return redactLegacyToolResult(result, { ...sources, roomScoped: LEGACY_ROOM_SCOPED_ACTIONS.has(toolName) })
+    return redactLegacyToolResult(result, { ...sources, toolName, roomScoped: LEGACY_ROOM_SCOPED_ACTIONS.has(toolName) })
   }
   // stdio 서버용: tools/call 응답만 가린다(다른 메서드·오류 응답은 그대로).
   async function redactReply(message, reply, { signal = null } = {}) {
@@ -1688,7 +1761,7 @@ export function createLegacyToolRedactor({ // 임시 이름
   return { redactResult, redactReply }
 }
 
-function summarizeBridgeContext({ origin, inspectRes, briefCtxRes, deskCurrentRes, screenRes, stateRes, resourceRes }) {
+function summarizeBridgeContext({ origin, inspectRes, briefCtxRes, deskCurrentRes, screenRes, stateRes, resourceRes, healthRes }) {
   const responses = [inspectRes, briefCtxRes, deskCurrentRes, screenRes, stateRes, resourceRes]
   const anyReachable = responses.some(r => r && !r.networkError)
 
@@ -1698,6 +1771,7 @@ function summarizeBridgeContext({ origin, inspectRes, briefCtxRes, deskCurrentRe
       bridgeOrigin: origin,
       reachable: false,
       status: 'unreachable',
+      screenEvidence: { source: 'unavailable', image: false },
       note: `EG-Desk 브리지(${origin})에 연결할 수 없어 현재 보드, 보이는 카드, 선택 카드, 진행 중 작업을 읽지 못했습니다(${reason}). EG-Desk 실행 여부나 EGDESK_BRIDGE_PORT를 확인하세요.`,
       board: null,
       boardRead: false,
@@ -1758,7 +1832,27 @@ function summarizeBridgeContext({ origin, inspectRes, briefCtxRes, deskCurrentRe
     unavailable.push({ field: 'board', reason: '보드 정보를 제공하는 브리지 응답을 읽지 못했습니다.' })
   }
 
-  // 2) Visible cards (merge across inspect, screen snapshot, brief context, desk current)
+  // 2) A current viewport is a layout observation, not an image. When it is
+  // available, saved cards cannot put a closed or hidden widget back on screen.
+  const screens = healthRes?.ok ? healthRes.data?.process?.screens : undefined
+  const screenOpen = Number.isSafeInteger(screens) && screens >= 0 ? screens > 0 : null
+  const obstruction = screenOpen !== false && inspectData?.live === true &&
+    ['window-dialog', 'initial-browser'].includes(inspectData.ontologyMapObstruction)
+    ? inspectData.ontologyMapObstruction : null
+  const inspectVerdict = roomScope.reportVerdict(inspectData?.board)
+  const liveLayout = screenOpen !== false && !obstruction && inspectVerdict !== 'no' &&
+    inspectData?.ok === true && inspectData.live === true && Array.isArray(inspectData.cards) &&
+    (inspectData.cards.length > 0 || plainObject(inspectData.viewport)) &&
+    inspectData.cards.every(c => plainObject(c) && typeof c.inView === 'boolean')
+  const viewFields = card => {
+    if (!liveLayout || typeof card?.inView !== 'boolean') return {}
+    if (card.inView) return { inView: true }
+    return {
+      inView: false,
+      ...(Number.isFinite(card.seenPart) && card.seenPart > 0 && card.seenPart < 1 ? { seenPart: card.seenPart } : {}),
+      ...(['위쪽', '아래쪽', '왼쪽', '오른쪽'].includes(card.side) ? { side: card.side } : {}),
+    }
+  }
   // Apply the exact same opaque/login/private masking policy as the read-only card tool:
   // login/auth/private/excluded/non-http browser cards never expose title or host.
   const cardById = new Map()
@@ -1791,12 +1885,14 @@ function summarizeBridgeContext({ origin, inspectRes, briefCtxRes, deskCurrentRe
     const next = {
       cardId,
       kind: nextKind,
-      title: isOpaque ? '' : sanitizeText(entry.title || prev.title || '', 140),
+      // Some of the sources only know the kind of a card. That is no name, and does not take the place of one.
+      title: isOpaque ? '' : sanitizeText(entry.title && entry.title !== nextKind ? entry.title : prev.title || '', 140),
       ...(!isOpaque && safeHost ? { host: safeHost } : {}),
       ...(isOpaque ? { opaque: true } : {}),
       ...(entry.selected === true || prev.selected === true ? { selected: true } : {}),
       ...(entry.focused === true || prev.focused === true ? { focused: true } : {}),
       ...(entry.collapsed === true || prev.collapsed === true ? { collapsed: true } : {}),
+      ...viewFields(rawCard),
     }
     cardById.set(cardId, next)
   }
@@ -1809,10 +1905,12 @@ function summarizeBridgeContext({ origin, inspectRes, briefCtxRes, deskCurrentRe
     deskCards: deskState?.cards,
   })
 
+  // 열려 있는 책상이 지금 고른 카드를 답했으면(아무것도 안 골랐다는 답도) 그것만 믿는다. 다른 출처는 마지막에 저장된 때의 것이다.
+  const choiceIsLive = inspectData?.live === true && ['selectedCardId', 'selectedCardIds', 'activeCardId'].some(key => Object.hasOwn(inspectData, key))
   // 모든 카드 출처는 방 범위(지금 보드)를 거친다: 다른 보드 소속이 확인된 카드는 싣지 않는다.
-  const inspectVerdict = roomScope.reportVerdict(inspectData?.board)
   if (Array.isArray(inspectData?.cards)) {
-    for (const c of inspectData.cards.slice(0, 60)) {
+    // A live selection can be past the first 60 entries even behind a dialog.
+    for (const c of liveLayout || obstruction ? inspectData.cards : inspectData.cards.slice(0, 60)) {
       if (!plainObject(c)) continue
       if (!roomScope.admits(c, { cardId: [c.id, c.cardId], reportVerdict: inspectVerdict })) continue
       upsertCard(c.id ?? c.cardId, {
@@ -1827,7 +1925,7 @@ function summarizeBridgeContext({ origin, inspectRes, briefCtxRes, deskCurrentRe
     }
   }
   const screenVerdict = roomScope.reportVerdict(screenSnap?.activeBoard)
-  if (Array.isArray(screenSnap?.windows)) {
+  if (!liveLayout && Array.isArray(screenSnap?.windows)) {
     for (const w of screenSnap.windows.slice(0, 60)) {
       if (!plainObject(w)) continue
       if (!roomScope.admits(w, { cardId: [w.id, w.cardId], screen: w, reportVerdict: screenVerdict })) continue
@@ -1836,13 +1934,13 @@ function summarizeBridgeContext({ origin, inspectRes, briefCtxRes, deskCurrentRe
         title: w.title,
         host: w.host,
         opaque: w.opaque === true,
-        selected: w.selected === true,
-        focused: w.focused === true,
+        selected: !choiceIsLive && w.selected === true,
+        focused: !choiceIsLive && w.focused === true,
       }, w)
     }
   }
   const briefVerdict = roomScope.reportVerdict(briefCtxData?.board)
-  if (Array.isArray(briefCtxData?.cards)) {
+  if (!liveLayout && Array.isArray(briefCtxData?.cards)) {
     for (const c of briefCtxData.cards.slice(0, 60)) {
       if (!plainObject(c)) continue
       if (!roomScope.admits(c, { cardId: [c.cardId, c.id], reportVerdict: briefVerdict })) continue
@@ -1851,12 +1949,12 @@ function summarizeBridgeContext({ origin, inspectRes, briefCtxRes, deskCurrentRe
         title: c.title,
         host: c.host,
         opaque: c.opaque === true,
-        selected: c.selected === true,
-        focused: c.focused === true,
+        selected: !choiceIsLive && c.selected === true,
+        focused: !choiceIsLive && c.focused === true,
       }, c)
     }
   }
-  if (Array.isArray(deskState?.cards)) {
+  if (!liveLayout && Array.isArray(deskState?.cards)) {
     // 데스크 상태는 모든 보드의 카드를 담는다: 다른 보드 소속(boardId·projection)이 확인된 카드는 싣지 않는다.
     for (const c of deskState.cards) {
       if (!plainObject(c)) continue
@@ -1871,9 +1969,19 @@ function summarizeBridgeContext({ origin, inspectRes, briefCtxRes, deskCurrentRe
     }
   }
 
-  const visibleCards = [...cardById.values()].slice(0, 60)
-  const visibleCardsRead = Boolean(inspectData || screenSnap || briefCtxData || deskState)
-  if (!visibleCardsRead) {
+  const readCards = [...cardById.values()]
+  // A dialog can cover a live canvas. Keep the scoped selection below, but never
+  // backfill the visible list from an inventory while the canvas is covered.
+  const inSight = obstruction ? [] : liveLayout ? readCards.filter(card => card.inView || card.seenPart > 0) : readCards
+  const visibleCards = inSight.slice(0, 60)
+  const screenEvidence = liveLayout
+    ? { source: 'desk_inspect', image: false, onCanvas: readCards.length,
+        inView: inSight.filter(card => card.inView).length, partial: inSight.filter(card => !card.inView).length }
+    : { source: obstruction ? 'obstructed' : screenOpen === false || inspectData?.live === false ? 'saved' : 'inventory', image: false }
+  const visibleCardsRead = !obstruction && Boolean(inspectData || screenSnap || briefCtxData || deskState)
+  if (obstruction) {
+    unavailable.push({ field: 'visibleCards', reason: '책상이 가려져 지금 보이는 카드를 확인할 수 없습니다.' })
+  } else if (!visibleCardsRead) {
     unavailable.push({ field: 'visibleCards', reason: '보이는 카드 목록을 제공하는 브리지 응답을 읽지 못했습니다.' })
   }
   const droppedForUnknownRoom = roomScope.droppedForUnknownRoom()
@@ -1888,7 +1996,7 @@ function summarizeBridgeContext({ origin, inspectRes, briefCtxRes, deskCurrentRe
     // 방 범위 밖 카드의 id 도 싣지 않는다: 위에서 범위를 통과해 목록에 든 카드만 선택 카드가 될 수 있다.
     if (id && cardById.has(id)) selectedIds.add(id)
   }
-  for (const card of visibleCards) {
+  for (const card of readCards) {
     if (card.selected || card.focused) addSelectedId(card.cardId)
   }
   if (Array.isArray(inspectData?.selectedCardIds)) {
@@ -1896,17 +2004,12 @@ function summarizeBridgeContext({ origin, inspectRes, briefCtxRes, deskCurrentRe
   }
   if (inspectData?.selectedCardId) addSelectedId(inspectData.selectedCardId)
   if (inspectData?.activeCardId) addSelectedId(inspectData.activeCardId)
-  if (Array.isArray(deskState?.desk?.selectedCardIds)) {
-    for (const id of deskState.desk.selectedCardIds) addSelectedId(id)
+  if (!choiceIsLive) {
+    for (const list of [deskState?.desk?.selectedCardIds, deskState?.selectedCardIds, briefCtxData?.selectedCardIds]) {
+      if (Array.isArray(list)) for (const id of list) addSelectedId(id)
+    }
+    for (const id of [deskState?.desk?.activeCardId, briefCtxData?.selectedCardId]) if (id) addSelectedId(id)
   }
-  if (deskState?.desk?.activeCardId) addSelectedId(deskState.desk.activeCardId)
-  if (Array.isArray(deskState?.selectedCardIds)) {
-    for (const id of deskState.selectedCardIds) addSelectedId(id)
-  }
-  if (Array.isArray(briefCtxData?.selectedCardIds)) {
-    for (const id of briefCtxData.selectedCardIds) addSelectedId(id)
-  }
-  if (briefCtxData?.selectedCardId) addSelectedId(briefCtxData.selectedCardId)
 
   const selectedCards = [...selectedIds].map(cardId => {
     const match = cardById.get(cardId)
@@ -1915,6 +2018,7 @@ function summarizeBridgeContext({ origin, inspectRes, briefCtxRes, deskCurrentRe
       kind: match?.kind || null,
       title: match?.opaque ? '' : (match?.title || ''),
       ...(match?.opaque ? { opaque: true } : {}),
+      ...viewFields(match),
     }
   })
 
@@ -2028,19 +2132,36 @@ function summarizeBridgeContext({ origin, inspectRes, briefCtxRes, deskCurrentRe
   }
 
   const status = unavailable.length === 0 ? 'ok' : 'partial'
-  const note = unavailable.length === 0
-    ? `브리지(${origin})에서 현재 보드, 보이는 카드(${visibleCards.length}개), 선택 카드(${selectedCards.length}개), 진행 중 작업 정보를 읽었습니다.`
-    : `브리지(${origin})에서 일부 상황만 읽었습니다. 읽지 못한 항목: ${unavailable.map(u => u.field).join(', ')}.`
+  const missing = unavailable.map(u => u.field).filter(field => !obstruction || field !== 'visibleCards')
+  let note
+  if (obstruction) {
+    const hidden = '지금 보이는 카드 수는 알 수 없습니다. 화면 이미지는 확인하지 않았습니다.'
+    note = obstruction === 'window-dialog'
+      ? `Firefox 대화상자가 책상을 가리고 있습니다. ${hidden} 약관이나 개인정보에 관한 선택은 사용자에게 맡기고, 창이 닫힌 뒤 다시 확인하세요.`
+      : `처음 열린 브라우저가 책상을 덮고 있습니다. ${hidden} 책상으로 들어간 뒤 다시 확인하세요.`
+  } else {
+    note = liveLayout
+      ? `현재 책상 ${screenEvidence.onCanvas}장 중 화면 안에 거의 다 들어온 카드 ${screenEvidence.inView}장, 일부만 걸친 카드 ${screenEvidence.partial}장입니다. 카드 위치를 읽었고 화면 이미지는 확인하지 않았습니다.`
+      : '카드 목록을 조회했습니다. 지금 화면에 보이는 범위나 화면 이미지는 확인하지 않았습니다.'
+  }
+  if (missing.length) note += ` 읽지 못한 항목은 ${missing.join(', ')}입니다.`
 
   return {
     bridgeOrigin: origin,
     reachable: true,
     status,
-    note,
+    ...(screenOpen === null ? {} : { screenOpen }),
+    ...(inspectData ? { ontologyMapReady: !obstruction && screenOpen !== false && inspectData.ok === true && inspectData.live === true && inspectData.capabilities?.ontologyMap === 1 } : {}),
+    ...(obstruction ? { ontologyMapObstruction: obstruction } : {}),
+    note: screenOpen === false
+      ? `${note} 지금 EG-Desk 화면이 열려 있지 않습니다. 위 카드는 마지막으로 저장된 모습이고, 책상을 보거나 바꾸는 desk_* 작업은 화면이 열려 있어야 됩니다. 필요하면 사용자에게 EG-Desk를 열어 달라고 말하세요.`
+      : note,
     board,
     boardRead,
+    screenEvidence,
     visibleCards,
-    visibleCardsCount: visibleCards.length,
+    visibleCardsCount: inSight.length,
+    ...(inSight.length > visibleCards.length ? { visibleCardsTruncated: true, visibleCardsOmitted: inSight.length - visibleCards.length } : {}),
     visibleCardsRead,
     selectedCards,
     selectedCardsRead,
@@ -2063,6 +2184,9 @@ export function createEgdeskMcpServer({ // 임시 이름
   cardReader = null,
   customActions = null,
   getGuidanceContext = null,
+  getServerCode = null,
+  invalidBridgePort = false,
+  projectProbe = null,
   alwaysLoad = false,
   rulesBudgetBytes = EGDESK_GUIDANCE_RULES_BUDGET_BYTES, // 임시 이름
   guidanceOutputLimitTokens = null, // 임시 이름: 주어지면 지침 응답 전체가 이 한도(의 EGDESK_GUIDANCE_OUTPUT_MARGIN 비율) 안에 들도록 카드 목록·규칙 절을 줄인다
@@ -2103,7 +2227,7 @@ export function createEgdeskMcpServer({ // 임시 이름
   // or loopback HTTP forwarder when explicit EGDESK_CARD_MCP_URL + NONCE are configured.
   const cardHttpUrl = typeof env?.EGDESK_CARD_MCP_URL === 'string' ? env.EGDESK_CARD_MCP_URL : ''
   const cardHttpNonce = typeof env?.EGDESK_CARD_MCP_NONCE === 'string' ? env.EGDESK_CARD_MCP_NONCE : ''
-  const useExternalCardForwarder = !useCustomActions && !cardServer && !cardReader && isLoopbackMcpUrl(cardHttpUrl) && Boolean(cardHttpNonce)
+  const useExternalCardForwarder = !projectProbe && !useCustomActions && !cardServer && !cardReader && isLoopbackMcpUrl(cardHttpUrl) && Boolean(cardHttpNonce)
   const externalCardForwarder = useExternalCardForwarder
     ? createHttpMcpForwarder({ url: cardHttpUrl, nonce: cardHttpNonce, fetchImpl, timeoutMs: effectiveTimeoutMs })
     : null
@@ -2134,18 +2258,23 @@ export function createEgdeskMcpServer({ // 임시 이름
     }
     catalog = { list: Object.freeze(entries), byName }
   } else {
-    catalog = buildUnifiedActionCatalog()
+    catalog = buildUnifiedActionCatalog({ projectDesk: Boolean(projectProbe) })
   }
 
+  const tool = projectProbe ? Object.freeze({
+    ...EGDESK_UNIFIED_MCP_TOOL,
+    description: '이 작업 사본 전용 책상입니다. 평소 책상과 카드, 프로필을 공유하지 않습니다. ' + EGDESK_UNIFIED_MCP_TOOL.description,
+  }) : EGDESK_UNIFIED_MCP_TOOL
   const exposedTools = Object.freeze([
     alwaysLoad === true
-      ? Object.freeze({ ...EGDESK_UNIFIED_MCP_TOOL, _meta: Object.freeze({ 'anthropic/alwaysLoad': true }) })
-      : EGDESK_UNIFIED_MCP_TOOL,
+      ? Object.freeze({ ...tool, _meta: Object.freeze({ 'anthropic/alwaysLoad': true }) })
+      : tool,
   ])
   const workingRules = loadEgdeskWorkingRules({ readFile })
+  const lookFiles = projectProbe ? createDeskLookFiles() : null
 
   // Per-session guidance state enforced strictly by the server (never process-global).
-  const sessions = new Map() // sessionKey -> { guided: boolean, token: string | null }
+  const sessions = new Map() // sessionKey -> { guided, token, guidanceLimit }
   let cardRpcSeq = 0
 
   const resolveSessionKey = sessionId => {
@@ -2166,7 +2295,7 @@ export function createEgdeskMcpServer({ // 임시 이름
         const oldestKey = sessions.keys().next().value
         if (oldestKey !== undefined) sessions.delete(oldestKey)
       }
-      entry = { guided: false, token: null }
+      entry = { guided: false, token: null, guidanceLimit: null }
       sessions.set(key, entry)
     }
     return entry
@@ -2221,6 +2350,15 @@ export function createEgdeskMcpServer({ // 임시 이름
     const screenOk = screenRes.ok && plainObject(screenRes.data?.snapshot)
     const screenUnavailableExpected = !screenRes.ok && !screenRes.networkError && screenRes.status === 404
     const sourceReadFailed = !deskOk || (!screenOk && !screenUnavailableExpected)
+    const state = deskCurrent?.state
+    const activeBoardId = state?.activeBoardId || state?.agenda?.id || state?.desk?.activeAgendaId || null
+    // 보드를 따로 나누지 않은 책상의 카드에는 보드 이름이 없다. 지금 책상에 든 카드는 agenda.memberCardIds 가 말해 준다(다른 보드에 든 카드는 그래도 거절된다).
+    const ownCardIds = !state?.activeBoardId && Array.isArray(state?.agenda?.memberCardIds) ? state.agenda.memberCardIds : null
+    // 화면이 닫혀 있으면 저장된 카드가 보드의 제목만 달고 온다. 제목은 보드 식별자가 아니므로, 지금 책상에 든 카드에는 식별자를 함께 적는다.
+    const savedCards = new Map((Array.isArray(state?.cards) ? state.cards : []).filter(plainObject).map(card => [card.id, card]))
+    const ownBoard = id => (ownCardIds?.includes(id) && savedCards.has(id) && resolveCardBoardIdentifiers(state, id, savedCards.get(id)).size === 0
+      ? { boardId: activeBoardId }
+      : {})
     let screenSnapshot = null
     if (screenOk) {
       screenSnapshot = screenRes.data.snapshot
@@ -2236,6 +2374,7 @@ export function createEgdeskMcpServer({ // 임시 이름
             title: opaque ? '' : (c.title || ''),
             ...(opaque ? { opaque: true } : {}),
             board: boardTitle,
+            ...ownBoard(c.id ?? c.cardId),
             selected: c.selected === true,
             focused: c.focused === true,
           }
@@ -2253,6 +2392,7 @@ export function createEgdeskMcpServer({ // 임시 이름
             title: opaque ? '' : (c.title || ''),
             ...(opaque ? { opaque: true } : {}),
             board: boardTitle,
+            ...ownBoard(c.id ?? c.cardId),
             selected: c.selected === true,
             focused: c.focused === true,
           }
@@ -2260,14 +2400,9 @@ export function createEgdeskMcpServer({ // 임시 이름
       }
     }
 
-    const activeBoardId =
-      deskCurrent?.state?.activeBoardId
-      || deskCurrent?.state?.agenda?.id
-      || deskCurrent?.state?.desk?.activeAgendaId
-      || null
     return {
       ok: true,
-      sessionContext: activeBoardId ? { boardId: activeBoardId } : {},
+      sessionContext: activeBoardId ? { boardId: activeBoardId, ...(ownCardIds ? { allowedCardIds: ownCardIds } : {}) } : {},
       deskCurrent,
       screenSnapshot,
       sourceReadFailed,
@@ -2341,14 +2476,44 @@ export function createEgdeskMcpServer({ // 임시 이름
       }
     }
     return {
-      result: enrichErrorWithSchema(rpcReply?.result || toolError('CARD_CALL_FAILED', 'Empty card MCP response'), actionEntry),
+      result: sayWhyNoText(enrichErrorWithSchema(rpcReply?.result || toolError('CARD_CALL_FAILED', 'Empty card MCP response'), actionEntry)),
       bridgeSnapshot,
     }
   }
 
+  async function projectStatus() {
+    try {
+      const result = await projectProbe(origin)
+      if (result === 'compatible' || result === 'absent') return result
+    } catch (error) {
+      if (error?.code === 'BRIDGE_BUILD_MISMATCH') return 'stale'
+    }
+    return 'mismatch'
+  }
+
+  function projectNote(status) {
+    // The desk belongs to one checkout, and an installed release runs this file from another folder. Say which folder opens it.
+    const folder = env?.EGDESK_PROJECT_DESK_ROOT || path.resolve(APP_ROOT, '../..')
+    const cd = /^[\w@%+=:,./-]+$/.test(folder) ? folder : `'${folder.replaceAll("'", "'\\''")}'`
+    const open = `cd ${cd} && node apps/firefox-ui-demo/scripts/run-egdesk-project.mjs 를 백그라운드로 실행해 연 뒤(창을 닫을 때까지 끝나지 않는 명령입니다) egdesk({})로 다시 확인하세요. Firefox가 약관이나 개인정보 선택을 띄우면 사용자가 창에서 선택해야 합니다.`
+    if (status === 'absent') return '전용 책상과 서버가 꺼져 있어 카드도 읽을 수 없습니다. ' + open
+    if (status === 'closed') return '서버는 연결되어 있습니다. desk_inspect로 마지막 저장 상태를 읽을 수 있고, 카드 변경에는 열린 전용 창이 필요합니다. ' + open
+    if (status === 'stale') return '전용 서버와 작업 사본의 판이 다릅니다. 진행 중인 작업을 확인한 뒤 같은 판으로 다시 여세요.'
+    return '전용 프로필과 서버의 연결을 확인할 수 없어 카드와 작업을 보내지 않았습니다. 작업 사본의 등록 정보를 확인하세요.'
+  }
+
+  const portNote = '책상 포트는 1024에서 65535 사이의 정수로 지정하세요. EGDESK_BRIDGE_PORT와 EGDESK_BRIEF_PORT를 확인한 뒤 다시 연결하세요.'
   async function handleGuidanceCall({ signal = null, sessionId = null, callContext = null } = {}) {
     let context
-    if (typeof getGuidanceContext === 'function') {
+    const project = projectProbe && !invalidBridgePort ? await projectStatus() : null
+    if (invalidBridgePort) {
+      context = summarizeBridgeContext({ origin: null, inspectRes: { networkError: true, code: 'INVALID_BRIDGE_PORT' } })
+      context.note = portNote
+    } else if (project && project !== 'compatible') {
+      context = summarizeBridgeContext({ origin })
+      context.ontologyMapReady = false
+      context.note = projectNote(project)
+    } else if (typeof getGuidanceContext === 'function') {
       try {
         context = await getGuidanceContext({ signal, origin, sessionId, callContext })
       } catch {
@@ -2356,6 +2521,7 @@ export function createEgdeskMcpServer({ // 임시 이름
           bridgeOrigin: origin,
           reachable: false,
           status: 'unreachable',
+          screenEvidence: { source: 'unavailable', image: false },
           note: '현재 EG-Desk 세션 컨텍스트를 읽지 못했습니다.',
           board: null,
           boardRead: false,
@@ -2375,13 +2541,14 @@ export function createEgdeskMcpServer({ // 임시 이름
         }
       }
     } else {
-      const [inspectRes, briefCtxRes, deskCurrentRes, screenRes, stateRes, resourceRes] = await Promise.all([
+      const [inspectRes, briefCtxRes, deskCurrentRes, screenRes, stateRes, resourceRes, healthRes] = await Promise.all([
         fetchBridgeJson({ origin, pathname: '/v1/desk/inspect', fetchImpl, timeoutMs, maxResponseBytes: effectiveMaxResponseBytes, signal }),
         fetchBridgeJson({ origin, pathname: '/v1/brief/context', fetchImpl, timeoutMs, maxResponseBytes: effectiveMaxResponseBytes, signal }),
         fetchBridgeJson({ origin, pathname: '/v1/desk/current', fetchImpl, timeoutMs, maxResponseBytes: effectiveMaxResponseBytes, signal }),
         fetchBridgeJson({ origin, pathname: '/v1/screen/snapshot', fetchImpl, timeoutMs, maxResponseBytes: effectiveMaxResponseBytes, signal }),
         fetchBridgeJson({ origin, pathname: '/v1/state', fetchImpl, timeoutMs, maxResponseBytes: effectiveMaxResponseBytes, signal }),
         fetchBridgeJson({ origin, pathname: '/v1/resource-utilization', fetchImpl, timeoutMs, maxResponseBytes: effectiveMaxResponseBytes, signal }),
+        fetchBridgeJson({ origin, pathname: '/health', fetchImpl, timeoutMs, maxResponseBytes: effectiveMaxResponseBytes, signal }),
       ])
 
       context = summarizeBridgeContext({
@@ -2392,9 +2559,17 @@ export function createEgdeskMcpServer({ // 임시 이름
         screenRes,
         stateRes,
         resourceRes,
+        healthRes,
       })
     }
 
+    if (project) {
+      context.projectDesk = project
+      if (project === 'compatible' && context.screenOpen === false) context.note = projectNote('closed')
+      if (project === 'compatible' && context.screenOpen === true && !context.ontologyMapObstruction) {
+        context.note += ' 실제 모습을 점검할 때는 desk_look으로 이 전용 책상의 화면을 확인하세요.'
+      }
+    }
     if (signal?.aborted) {
       return toolError('GUIDANCE_ABORTED', '지침 조회가 취소되어 세션을 시작하지 못했습니다.')
     }
@@ -2408,12 +2583,19 @@ export function createEgdeskMcpServer({ // 임시 이름
     session.guided = true
     const sessionToken = session.token
 
+    // Count the release notice in the same budget as the action list and
+    // cards. A connection can survive several switches of the installed build.
+    const serverCode = getServerCode?.()
     const firstAction = catalog.list[0]?.action || 'desk_inspect'
-    const limited = Number.isSafeInteger(guidanceOutputLimitTokens) && guidanceOutputLimitTokens > 0
+    const configuredLimit = Number.isSafeInteger(guidanceOutputLimitTokens) && guidanceOutputLimitTokens > 0
+      ? guidanceOutputLimitTokens : Infinity
+    const guidanceLimit = Math.min(configuredLimit, session.guidanceLimit ?? Infinity)
+    const limited = Number.isFinite(guidanceLimit)
     const buildGuidance = (rules, guidanceContext = context, { actionsView = catalog.list, actionsNote = null } = {}) => toolOk({
       ok: true,
       mode: 'guidance',
       sessionToken,
+      ...(serverCode && { serverCode }),
       usage: {
         instruction:
           '이후 작업은 egdesk 도구에 { action, args, sessionToken }을 전달해 실행하세요. 현재 상황을 다시 확인하려면 action 없이 {}로 다시 호출하면 됩니다.',
@@ -2427,42 +2609,66 @@ export function createEgdeskMcpServer({ // 임시 이름
       rules,
       actions: actionsView,
       ...(actionsNote ? { actionsNote } : {}),
-    }, { compact: limited })
+    }, limited ? { compact: true } : { format: linedJson })
 
     // 규칙 절은 문서 길이와 무관하게 예산 안으로 맞춘다(원문 앞부분 + 잘림 표시 + 전체 읽는 법).
     const readFullHow = buildGuidanceReadFullHow({ readSourceAction: catalog.byName.get('egdesk_read_source') || null })
     const fitRules = budget => fitEgdeskWorkingRulesToBudget(workingRules, { budgetBytes: budget, readFullHow })
     const staticBudget = Number.isSafeInteger(rulesBudgetBytes) && rulesBudgetBytes >= 0 ? rulesBudgetBytes : EGDESK_GUIDANCE_RULES_BUDGET_BYTES
-    if (!limited) return buildGuidance(fitRules(staticBudget))
+    if (!limited) return buildGuidance(fitRules(staticBudget), context, guidanceActionList(catalog.list))
 
     // 도구 출력 한도가 있는 경로: 실제 응답(JSON 이스케이프 포함)을 직접 재서 한도 안에 든다.
     // 순서: 카드 목록을 카드 몫(EGDESK_GUIDANCE_CARDS_BUDGET_BYTES) 안으로 맞춘 뒤, 남는 한도에서 규칙 원문을 가장 많이 싣는다.
     // 규칙을 최소(절마다 최소 몫)로 줄여도 못 들면 카드 몫을 절반씩 줄여 다시 시도한다(카드 수와 무관하게 전달되도록).
-    const target = Math.floor(guidanceOutputLimitTokens * EGDESK_GUIDANCE_OUTPUT_MARGIN)
+    const target = Math.floor(guidanceLimit * EGDESK_GUIDANCE_OUTPUT_MARGIN)
+    // The CLI checks the UTF-8 text itself. Explicit transport budgets still
+    // use the more conservative bound including the surrounding MCP envelope.
+    const sizeOf = session.guidanceLimit && !Number.isFinite(configuredLimit)
+      ? response => utf8Bytes(response.content[0].text)
+      : claudeToolResultBound
     const listActionName = ['egdesk_list_cards', 'egdesk_list_context', 'desk_inspect'].find(name => catalog.byName.has(name)) || null
     // action 목록은 전체로 먼저 맞춘다(도구가 적은 보통의 경우는 여기서 끝난다). 한 목록에서 카드 몫을 줄여 가며 규칙을 COMFORT 몫 이상 싣는 조합이
     // 없으면 목록을 한 단계 줄여 다시 한다(규칙 뒷부분은 다시 읽을 길이 없고 action 스키마는 INVALID_ARGS 오류로 다시 받으므로 규칙을 먼저 지킨다).
     // 마지막 단계에서도 COMFORT 몫에 못 미치면 규칙을 가장 많이 싣는 조합(같으면 카드를 더 싣는 쪽)을 쓴다.
     const comfortBytes = Math.min(EGDESK_GUIDANCE_RULES_COMFORT_BYTES, staticBudget)
+    const actionsAt = level => {
+      const actionsView = compactActionsForGuidance(catalog.list, level)
+      // Save space for the current cards before elaborating on legacy tools.
+      return { actionsView: level === 'names' && session.guidanceLimit
+        ? actionsView.map(a => a.legacy ? { action: a.action, legacy: true, required: a.required, optional: a.optional } : a)
+        : actionsView, actionsNote: buildGuidanceActionsNote(level) }
+    }
+    const staticRules = fitRules(staticBudget)
     let bestAtLastLevel = null
     for (const [levelIndex, level] of EGDESK_GUIDANCE_ACTIONS_LEVELS.entries()) {
       const lastLevel = levelIndex === EGDESK_GUIDANCE_ACTIONS_LEVELS.length - 1
-      const actionsOptions = { actionsView: compactActionsForGuidance(catalog.list, level), actionsNote: buildGuidanceActionsNote(level) }
+      const actionsOptions = actionsAt(level)
       for (const cardsBudgetBytes of [1, 0.5, 0.25, 0.125, 0].map(ratio => Math.floor(EGDESK_GUIDANCE_CARDS_BUDGET_BYTES * ratio))) {
         const fittedContext = fitGuidanceContextToBudget(context, { cardsBudgetBytes, listActionName })
         const built = new Map()
         const buildFor = budget => {
-          if (!built.has(budget)) built.set(budget, buildGuidance(fitRules(budget), fittedContext, actionsOptions))
+          if (!built.has(budget)) built.set(budget, buildGuidance(budget === staticBudget ? staticRules : fitRules(budget), fittedContext, actionsOptions))
           return built.get(budget)
         }
         const found = findLargestFeasibleBudget({
           maxBudget: staticBudget,
           targetBytes: target,
-          measure: budget => claudeToolResultBound(buildFor(budget)),
+          measure: budget => sizeOf(buildFor(budget)),
         })
         // 규칙 최소로도 못 들었다: 같은 목록에서는 카드 몫을 줄여 본다(카드는 action 으로 다시 읽는다).
         if (!found.fits) continue
-        if (found.budget >= comfortBytes) return buildFor(found.budget)
+        if (found.budget >= comfortBytes || (lastLevel && session.guidanceLimit)) {
+          // Before cutting the last lines of a short document, see whether
+          // shorter action descriptions fit all the rules, schemas and cards.
+          if (found.budget < staticBudget && !staticRules.truncated) {
+            for (const leaner of EGDESK_GUIDANCE_ACTIONS_LEVELS.slice(levelIndex + 1)) {
+              if (leaner === 'names') break
+              const complete = buildGuidance(staticRules, fittedContext, actionsAt(leaner))
+              if (sizeOf(complete) <= target) return complete
+            }
+          }
+          return buildFor(found.budget)
+        }
         if (lastLevel && (!bestAtLastLevel || found.budget > bestAtLastLevel.budget)) bestAtLastLevel = { budget: found.budget, response: buildFor(found.budget) }
       }
     }
@@ -2474,7 +2680,7 @@ export function createEgdeskMcpServer({ // 임시 이름
       for (const cardsBudgetBytes of [EGDESK_GUIDANCE_CARDS_BUDGET_BYTES, 0]) {
         const response = buildGuidance(rulesAsTitles, fitGuidanceContextToBudget(context, { cardsBudgetBytes, listActionName }),
           { actionsView: compactActionsForGuidance(catalog.list, level), actionsNote: buildGuidanceActionsNote(level) })
-        if (claudeToolResultBound(response) <= target) return response
+        if (sizeOf(response) <= target) return response
       }
     }
     // 그래도 못 든다(도구 수가 비정상으로 많은 경우). 아무것도 쓸데없이 깎지 않은 응답을 돌려주고, 한도 검사(호출하는 쪽)가 그대로 오류로 알리게 한다.
@@ -2515,6 +2721,24 @@ export function createEgdeskMcpServer({ // 임시 이름
       return handleGuidanceCall({ signal, sessionId, callContext })
     }
 
+    // Finish exactly once, including writes. Keep errors, redaction and any
+    // attached image intact when a release changed since the first call.
+    const result = await callAction(input, { signal, sessionId, callContext })
+    const serverCode = getServerCode?.()
+    if (!serverCode || serverCode.status === 'unchanged') return result
+    const [first, ...rest] = result.content
+    if (first?.type === 'text') {
+      let data
+      try { data = JSON.parse(first.text) } catch { /* plain text */ }
+      if (plainObject(data)) {
+        return { ...result, content: [{ ...first, text: linedJson({ ...data, serverCode }) }, ...rest] }
+      }
+    }
+    return { ...result, content: [...result.content, { type: 'text', text: JSON.stringify({ serverCode }) }] }
+  }
+
+  async function callAction(input, { signal, sessionId, callContext }) {
+    const rawAction = input.action
     // 2) Order enforcement: reject any action before this session's initial guidance call completes
     const session = getSession(sessionId)
     if (!session || !session.guided) {
@@ -2549,7 +2773,10 @@ export function createEgdeskMcpServer({ // 임시 이름
       )
     }
 
+    if (invalidBridgePort) return toolError('INVALID_BRIDGE_PORT', portNote)
+
     // 4) Lookup action
+    if (rawAction.trim() === 'desk_look' && !projectProbe) return toolError('PROJECT_DESK_ONLY', DESK_LOOK_UNAVAILABLE)
     const actionName = rawAction.trim()
     const actionEntry = catalog.byName.get(actionName)
     if (!actionEntry) {
@@ -2595,6 +2822,42 @@ export function createEgdeskMcpServer({ // 임시 이름
       })
     }
 
+    // A long-lived T3 connection can outlive its bridge. Recheck before
+    // handing any card data or command to the configured loopback port.
+    if (projectProbe) {
+      const project = await projectStatus()
+      if (project !== 'compatible') return toolError('PROJECT_DESK_UNAVAILABLE', projectNote(project), { projectDesk: project })
+    }
+
+    if (actionEntry.group === 'look') {
+      const { cardId } = actionArgs
+      if (cardId !== undefined && !DESK_LOOK_CARD_ID.test(cardId)) {
+        return toolError('INVALID_CARD_ID', 'desk_inspect에서 읽은 카드 ID를 사용하세요.')
+      }
+      const query = cardId ? '?' + new URLSearchParams({ cardId }) : ''
+      const reply = await fetchBridgeJson({ origin, pathname: '/v1/desk/look' + query, fetchImpl, signal,
+        headers: { 'X-EGDesk-Project-Profile': env.EGDESK_PROJECT_DESK || '' },
+        timeoutMs: Math.max(effectiveTimeoutMs, 6000), maxResponseBytes: Math.min(effectiveMaxResponseBytes, DESK_LOOK_REPLY_LIMIT) })
+      if (!reply.ok) {
+        const code = reply.data?.code
+        if (['DESK_SURFACE_OFFLINE', 'DESK_SURFACE_DISCONNECTED'].includes(code)) return toolError(code, projectNote('closed'))
+        if (code === 'CARD_OUTSIDE_VIEW') return toolError(code, '이 카드가 보이는 범위를 찾지 못했습니다. desk_inspect로 현재 보드를 확인하거나 카드 ID 없이 화면을 보세요.')
+        return toolError('DESK_LOOK_UNAVAILABLE', '전용 책상 화면을 읽지 못했습니다. 같은 작업 사본에서 전용 창을 연 상태인지 확인하세요.')
+      }
+      const shot = readDeskLookImage(reply.data)
+      if (!shot) return toolError('DESK_LOOK_UNAVAILABLE', '전용 책상에서 사용할 수 있는 화면 그림을 받지 못했습니다.')
+      let imagePath
+      try { imagePath = lookFiles.save(shot.bytes) }
+      catch { return toolError('DESK_LOOK_FILE_UNAVAILABLE', '화면 그림을 저장할 비공개 임시 폴더를 준비하지 못했습니다.') }
+      const result = toolOk({ ok: true, imagePath, width: shot.width, height: shot.height,
+        screenCheck: shot.obstruction
+          ? '책상이 가려져 카드 내용을 확인할 수 없습니다. 가림이 사라진 뒤 desk_look으로 다시 확인하세요.'
+          : '그림 없이 경로만 보이면 이 응답의 imagePath를 이미지로 여세요. Antigravity에서는 read_file의 Path에 넣으세요. 그림을 읽지 못하면 화면을 확인하지 못했다고 알려 주세요.',
+        ...describeDeskLook(shot) })
+      result.content.push({ type: 'image', mimeType: 'image/jpeg', data: shot.data })
+      return result
+    }
+
     // 6) Delegate to existing handler (zero handler duplication)
     if (useCustomActions) {
       const exec = customExecutorByName.get(actionName)
@@ -2606,7 +2869,19 @@ export function createEgdeskMcpServer({ // 임시 이름
       return enrichErrorWithSchema(res, actionEntry)
     }
     if (actionEntry.group === 'desk') {
-      const res = await deskServer.callTool(actionName, actionArgs, { signal })
+      let res = await deskServer.callTool(actionName, actionArgs, { signal })
+      if (projectProbe && res.isError) {
+        const body = JSON.parse(res.content[0].text)
+        if (['DESK_SURFACE_OFFLINE', 'DESK_SURFACE_DISCONNECTED'].includes(body.code)) {
+          res = { ...res, content: [{ type: 'text', text: JSON.stringify({
+            ...body, error: projectNote('closed'), projectDesk: 'closed',
+          }) }] }
+        }
+      }
+      if (projectProbe && actionName === 'desk_annotate' && !res.isError) {
+        const body = JSON.parse(res.content[0].text)
+        res = toolOk({ ...body, screenCheck: 'desk_look으로 놓이거나 바뀐 카드를 눈으로 확인하세요.' })
+      }
       if (legacyRedactor) return legacyRedactor.redactResult(actionName, enrichErrorWithSchema(res, actionEntry), { signal })
       return enrichErrorWithSchema(res, actionEntry)
     }
@@ -2657,6 +2932,12 @@ export function createEgdeskMcpServer({ // 임시 이름
       case 'initialize': {
         const paramsObj = plainObject(message.params) ? message.params : null
         const asked = paramsObj?.protocolVersion
+        deskServer?.introduce(paramsObj?.clientInfo)
+        // A client hint may only narrow output. It grants no access and does
+        // not mark this session guided or issue a token.
+        if (paramsObj?.clientInfo?.name === 'antigravity-client') {
+          getOrCreateSession(sessionId).guidanceLimit = ANTIGRAVITY_INLINE_BYTES
+        }
         return {
           jsonrpc: JSONRPC,
           id,
@@ -2669,7 +2950,7 @@ export function createEgdeskMcpServer({ // 임시 이름
               name: EGDESK_UNIFIED_MCP_SERVER_NAME,
               version: EGDESK_UNIFIED_MCP_SERVER_VERSION,
             },
-            instructions: EGDESK_UNIFIED_MCP_INSTRUCTIONS,
+            instructions: (projectProbe ? EGDESK_PROJECT_DESK_NOTE : useCustomActions ? '' : EGDESK_USER_DESK_NOTE) + EGDESK_UNIFIED_MCP_INSTRUCTIONS,
           },
         }
       }
@@ -2709,6 +2990,7 @@ export function createEgdeskMcpServer({ // 임시 이름
     origin,
     tools: exposedTools,
     actions: catalog.list,
+    dispose: () => lookFiles?.dispose(),
     callTool,
     handleMessage,
     isGuided: (sessionId = null) => getSession(sessionId)?.guided === true,

@@ -1,0 +1,34 @@
+[
+  {
+    "query": "새 화면을 설명하는 문장과 문서를 고치는 사람한테 할 지시는 각각 어디에 써?",
+    "page": "rule/atlas-doc-voice"
+  },
+  {
+    "query": "사용법을 먼저 다시 쓰면 구현 계약에서 어떤 줄까지 맞춰야 해?",
+    "page": "protocol/atlas-doc-weave"
+  },
+  {
+    "query": "trace 표에 버튼 이름만 써 놨어. 클릭 수는 어느 화면부터 계산하고 성공은 어디서 입증해?",
+    "page": "rule/atlas-doc-trace"
+  },
+  {
+    "query": "세부 Q가 백 개 넘는데 제품 소유자한테 이걸 전부 다시 물어야 해?",
+    "page": "rule/atlas-doc-owner-routing"
+  },
+  {
+    "query": "코드에서 확인한 동작을 RUNTIME-OBSERVATION으로 적었어. 이것만으로 제품 정책도 확정할 수 있어?",
+    "page": "rule/atlas-doc-provenance"
+  },
+  {
+    "query": "Agenda를 Board로 바꾸면 Q 번호하고 이전 링크도 같이 바꿔야 해?",
+    "page": "rule/atlas-doc-id-anchor"
+  },
+  {
+    "query": "설계 검토 표가 닫혔으면 기능 시험도 완료로 올릴 수 있는 거야?",
+    "page": "rule/atlas-doc-design-closure"
+  },
+  {
+    "query": "다른 앱 구현을 참고해서 우리 코드에 넣으려면 문서에 무엇을 남겨?",
+    "page": "rule/atlas-doc-reuse-evidence"
+  }
+]

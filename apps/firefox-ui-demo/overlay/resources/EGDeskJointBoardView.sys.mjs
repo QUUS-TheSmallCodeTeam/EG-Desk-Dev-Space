@@ -730,7 +730,7 @@ export function createUI(h) {
     if (page.type === 'hub') {
       add(
         heading(view.self.name + ' · ' + view.self.id),
-        btn('공유 보드 함께 만들기', 'propose', () => form('propose')),
+        btn(el('span', { data: { testid: 'joint-form' } }, '공유 보드 만들기'), 'propose', () => form('propose')),
         btn('지금 동기화', 'sync', fresh),
         btn('연결 끊기', 'disconnect', disconnect),
       );
@@ -766,7 +766,7 @@ export function createUI(h) {
         to = fld('함께 만들 사람의 계정 ID', 'to');
       proposalTitle = '';
       add(
-        heading('함께 만들기'),
+        heading('공유 보드 만들기'),
         ptxt('두 사람이 수락한 뒤 빈 공유 보드 하나를 만듭니다. 개인 원본이나 배치는 복사하지 않습니다.'),
         title.row,
         to.row,

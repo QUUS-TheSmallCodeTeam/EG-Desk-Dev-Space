@@ -198,7 +198,9 @@ test('a window resize moves nothing and saves nothing; only a card shown large i
   assert.deepEqual(writes, []);
   // every other resize listener in the surface closes or refits its own panel
   const others = [...source.matchAll(/window\.addEventListener\('resize', ([A-Za-z_.]+)\)/g)].map(match => match[1]).sort();
-  assert.deepEqual(others, ['onResize', 'onViewportMutate', 'panel._resizeHandler', 'syncHudViewportFit'], 'a new resize listener must be checked against the Desk rule here');
+  assert.deepEqual(others, ['closeBackgroundBrowserPopover', 'onResize', 'onViewportMutate', 'panel._resizeHandler', 'syncHudViewportFit', 'syncStorylineReopenGap'], 'a new resize listener must be checked against the Desk rule here');
+  // one closes its own popover, the other lifts the step HUD above the dock button; neither reaches a card, the camera or what is saved
+  for (const name of ['closeBackgroundBrowserPopover', 'syncStorylineReopenGap']) assert.doesNotMatch(decl(name), /panTarget|zoomTarget|scheduleDeskSessionSave|markAgendaDirty|arrange|placeCanvasView|style\.(?:left|top|width|height)|egd-canvas-card/, name);
 });
 
 test('this round\'s view switches hold no geometry or camera write', () => {

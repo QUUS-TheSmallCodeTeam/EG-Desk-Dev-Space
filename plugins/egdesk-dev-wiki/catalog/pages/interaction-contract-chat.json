@@ -1,0 +1,393 @@
+{
+  "version": 6,
+  "about": "답변을 보여 주고 대화와 공개 발언을 전달하는 계약",
+  "pages": [
+    {
+      "id": "protocol/answer-projections",
+      "kind": "protocol",
+      "area": "chat",
+      "rankTier": 4,
+      "docStatus": "Locked",
+      "title": "Chat과 Canvas의 같은 Answer와 결과 링크 복구",
+      "readWhen": "Chat의 결과 링크가 안 열리거나 Canvas 표현이 렌더 오류일 때, 저장된 설명과 산출물을 각각 확인할 때.",
+      "aliases": [
+        "Answer projection",
+        "논리적 Answer revision",
+        "result chip",
+        "Canvas 렌더 실패",
+        "Chat 답변으로",
+        "Answer 대상 revision",
+        "Canvas 결과 다시 표시",
+        "읽기 쉬운 원문",
+        "결과 링크가 열리지 않음",
+        "Chat 설명은 남아 있는지",
+        "캔버스 답변 다시 그리기",
+        "Canvas 답변 결과가 안 열림"
+      ],
+      "summary": "한 Answer revision에 Chat의 설명과 Canvas의 결과가 따로 연결된다. 한쪽의 표시가 실패해도 다른 쪽과 저장된 답을 열 수 있다.",
+      "body": [
+        "- Chat은 설명·결론·다음 행동을 담고 Canvas는 비교·근거·산출물을 보여 준다. System은 제안된 대상의 존재·권한·출처 관계와 렌더 가능성을 검사한다. Result chip과 활동 표시는 정본 Task·Result를 가리킨다. report item은 전달 packet에서 당시 원문까지 이어진다.",
+        "- Chat 결과 링크는 선택한 Answer revision의 Canvas 대상을 현재 권한으로 연다. Canvas의 [Chat 답변으로]는 원 대화로 가고, 여러 연결이면 접근 가능한 답변에서 고른다. 없는 대상·권한 거부·변경을 구별하고, 실패해도 원 표현과 돌아올 포커스를 유지한다.",
+        "- 렌더 오류의 [다시 표시]·[읽기 쉬운 원문]은 선택한 표현만 복구한다. 저장된 revision을 다시 그리므로 모델 호출이나 Run 재시작은 생기지 않는다. [이 View에 적용]은 개인 표시를 바꾼다. [수정본 저장]은 새 Answer revision을 만들고 삭제는 별도 대상으로 처리한다."
+      ],
+      "sources": [
+        {
+          "path": "ideas/confirmed/EGDESK_INTERACTION_AND_ORCHESTRATION_CONTRACT.md",
+          "headings": [
+            "4. Chat과 Canvas에 걸친 하나의 Answer",
+            "Answer identity·매체·수정본 계약"
+          ],
+          "sha256": "d99a40bffbb61f55cbd45cbea92ddea46cd73b8e1505fdb63892470ceb20fb0e"
+        },
+        {
+          "path": "ideas/confirmed/EGDESK_PRODUCT_INTERACTION_TRACE_ATLAS.md",
+          "headings": [
+            "AI-04. Chat과 Canvas를 통해 표현되는 하나의 답변"
+          ],
+          "sha256": "0ec78e2dacd73df61fc860ef4f4ac528e45594bd033e8a2e2e0cd0ee81f24e0a"
+        }
+      ],
+      "links": [
+        "vision/product-frame",
+        "protocol/briefing",
+        "protocol/answer-return-to-chat",
+        "protocol/answer-delete-references"
+      ]
+    },
+    {
+      "id": "protocol/answer-representative",
+      "kind": "protocol",
+      "area": "chat",
+      "rankTier": 4,
+      "docStatus": "Locked",
+      "title": "Agent 답변·대표 답변·내가 연 버전",
+      "readWhen": "사용자가 답변을 편집·저장했는데 대표 답변이 바뀌거나, 다른 View가 보고 있는 버전까지 바뀔 때",
+      "aliases": [
+        "agentHead",
+        "representativeRef",
+        "followAgent",
+        "답변 대표 고정"
+      ],
+      "summary": "Agent 게시본, 공용 대표 답변과 각 View가 연 답변을 각각 가리킨다.",
+      "body": [
+        "• agentHead는 새 Agent 게시에 따라 바뀐다. representativeRef는 followAgent 모드에서만 게시본을 따라간다. 사용자가 수정본을 저장하는 것만으로 대표 답변이나 과거 Chat은 바뀌지 않는다. 대표를 명시 선택하면 pinned, [새 Agent 답변 따르기]는 followAgent로 전환한다.",
+        "• 대표 변경은 현재 revision을 비교하고 한 transaction으로 기록한다. 같은 필드 경합이면 기존 대표와 사용자 초안을 남긴다. 개인 표시 설정은 actorId·viewId·answerRevision에 결합한다.",
+        "• 주석 전용 정책은 본문·순서·결과 재료·대표의 공용 수정을 막되, 허용된 댓글과 개인 view 상태를 제공하고 과거 수정본의 작성자와 이력을 유지한다. 보기·렌더에 모델 요청을 만들지 않는다."
+      ],
+      "sources": [
+        {
+          "path": "ideas/confirmed/EGDESK_INTERACTION_AND_ORCHESTRATION_CONTRACT.md",
+          "headings": [
+            "Answer identity·매체·수정본 계약",
+            "개인 표시의 독립 상태",
+            "게시·대표·선택 참조"
+          ],
+          "sha256": "0276eaa3b7bea365fbf7669be31b16909778cf0db4a13a0c9b43af18fdfa22e4"
+        }
+      ],
+      "links": [
+        "protocol/answer-projections"
+      ]
+    },
+    {
+      "id": "protocol/answer-return-to-chat",
+      "kind": "protocol",
+      "area": "chat",
+      "rankTier": 4,
+      "docStatus": "Locked",
+      "title": "Canvas 답변에서 작성하던 대화로 돌아간다",
+      "readWhen": "답변 카드를 열었다가 같은 대화의 같은 메시지와 초안으로 돌아갈 때, 원본 메시지가 사라졌을 때",
+      "aliases": [
+        "originMessageId",
+        "원 대화 복귀",
+        "답변 returnPosition",
+        "답변 revision 복귀"
+      ],
+      "summary": "Canvas에서 돌아가기 대상은 그 답변을 열었던 원 메시지·revision이며 현재 대표가 자동 대체하지 않는다.",
+      "body": [
+        "• 탐색에 originConversationId, originMessageId, answerId/revision, originViewId, returnPosition과 navigationGeneration을 기록한다. 되돌아갈 때 현재 ACL을 검사해 그 메시지, 스크롤 위치와 초안을 정확히 찾는다.",
+        "• 출발 연결이 없으면 현재 권한으로 열 수 있는 명시적 Answer-message 연결만 후보로 내놓는다. 다른 방이나 최신 대표를 임의로 대신 열지 않고, 권한이 사라지거나 세대가 바뀌면 Canvas에서 진행 중인 다른 탐색을 지킨다.",
+        "• 이전 메시지와 후보의 존재도 권한 범위 안에서만 알린다. 단순 열기·복귀와 렌더 재시도에는 모델 호출과 runtime 재시작이 없다."
+      ],
+      "sources": [
+        {
+          "path": "ideas/confirmed/EGDESK_INTERACTION_AND_ORCHESTRATION_CONTRACT.md",
+          "headings": [
+            "원 대화 복귀 binding"
+          ],
+          "sha256": "a52ab9739a796e6075a085db0a03ba643143b509b60eb2c8d57863d2994cb9f6"
+        }
+      ],
+      "links": [
+        "protocol/answer-projections"
+      ]
+    },
+    {
+      "id": "protocol/answer-delete-references",
+      "kind": "protocol",
+      "area": "storage",
+      "rankTier": 4,
+      "docStatus": "Locked",
+      "title": "답변을 지워도 다른 답변의 근거는 남는다",
+      "readWhen": "답변 일부나 전체를 삭제할 때, 산출물을 다른 답변도 참조하거나 결과가 늦게 게시될 때",
+      "aliases": [
+        "답변 삭제 범위",
+        "frozenRevisionIds",
+        "retainedRefs",
+        "삭제된 답변"
+      ],
+      "summary": "선택한 답변 revision의 재사용을 제한하고 삭제·보존·정리 대기와 실패 범위를 각각 보여 준다.",
+      "body": [
+        "• operationId에 answerId, 고정한 revision 집합, expectedHead, 권한 epoch, 소거·보존 참조를 결합한다. 새 게시와 재첨부를 먼저 막고 참조 제거와 payload 정리를 항목별 확인한다. 대표가 삭제되면 다른 판단을 자동 대표로 고르지 않는다.",
+        "• Chat의 전달 사건은 남기되 그 payload에만 의존하는 표현과 cache는 [삭제된 답변]으로 바꾼다. 다른 Answer가 사용하는 artifact, 별도 보존되는 메시지 사본·provider 전달분은 잔존 범위를 표시한다.",
+        "• 삭제와 Run 중지는 별도 행동이다. 늦은 결과가 삭제된 답을 되살리지 않는다. 복구 가능할 때는 권한 확인과 새 revision을 사용한다."
+      ],
+      "sources": [
+        {
+          "path": "ideas/confirmed/EGDESK_INTERACTION_AND_ORCHESTRATION_CONTRACT.md",
+          "headings": [
+            "답변 삭제와 잔존 참조"
+          ],
+          "sha256": "5540a89dcbaff63e04e4efbbd1e7be3b3ebcb2800a290de796c97be867527636"
+        }
+      ],
+      "links": [
+        "protocol/answer-representative"
+      ]
+    },
+    {
+      "id": "protocol/canvas-memo-routing",
+      "kind": "protocol",
+      "area": "chat",
+      "rankTier": 4,
+      "docStatus": "Locked",
+      "title": "Canvas 위치 메모를 저장하고 담당 Agent에게 묻기",
+      "readWhen": "Canvas에 도형이나 메모를 남기거나, 답글을 누구에게 요청했고 수정 전후 어느 메모 버전의 답인지 확인할 때.",
+      "aliases": [
+        "Canvas Memo 담당",
+        "메모 질문 전달",
+        "basedOnMemoRevision",
+        "memoId issueId",
+        "메모로 Agent에게 묻기",
+        "Memo 저장 확인 중",
+        "메모 대화에서 보기",
+        "위치 메모 답글"
+      ],
+      "summary": "저장은 위치와 메모를 기록하고, 담당자에게 묻기는 확인한 Agent와 업무에 질문을 보낸다.",
+      "body": [
+        "- [주석 도구]에서 시각 표식과 Memo를 각각 추가한다. Canvas 좌표 또는 원본 범위에 작성자와 내용을 연결한다. 저장이 미확인이면 같은 요청을 조회하고 실패 시 초안을 유지한다. [대화에서 보기]는 방을 열며 별도 전송까지 하지 않는다.",
+        "- 질문 초안에는 Memo ID·revision, 기존 업무가 있으면 그 ID, 실제 수신 Agent와 담당 연결 revision을 묶는다. 유효한 이름을 표시하고 없으면 직접 고른다. 카드가 가깝거나 방을 최근 열었다고 수신자가 정해지지는 않는다.",
+        "- 새 업무는 수락 뒤 Task를 만들고 기존 업무는 ID·담당·권한을 재검사한다. 대상이나 권한이 바뀌면 초안을 보존하고 바뀐 수신자를 다시 확인한다. 유효한 담당 위임 또는 명시 질문에서만 답한다.",
+        "- 답글은 메모 본문과 작성자를 구별하고 basedOnMemoRevision·sourceRefs로 질문 당시를 가리킨다. 늦게 온 답을 수정 후 본문에 대한 것으로 표시하지 않는다. 알림은 memoId·issueId·recipient로 중복 제거하고, 답글 표시나 재접속으로 긴 대화를 시작하지 않는다."
+      ],
+      "sources": [
+        {
+          "path": "ideas/confirmed/EGDESK_INTERACTION_AND_ORCHESTRATION_CONTRACT.md",
+          "headings": [
+            "4. Chat과 Canvas에 걸친 하나의 Answer",
+            "Annotation geometry·작성자·알림 계약"
+          ],
+          "sha256": "fa099bc6735ffe7e1f67af0fd8dc110744e93a268e1786dd8bf8843ab7ffec00"
+        },
+        {
+          "path": "ideas/confirmed/EGDESK_PRODUCT_INTERACTION_TRACE_ATLAS.md",
+          "headings": [
+            "CANVAS-01. Canvas 주석: 시각 표식과 위치 메모"
+          ],
+          "sha256": "4796e6fbc4310342add5963e87e70fc183ecab262b4b63f06b7a28046ff5f186"
+        }
+      ],
+      "links": [
+        "protocol/answer-projections",
+        "protocol/briefing"
+      ]
+    },
+    {
+      "id": "protocol/briefing-step-navigation",
+      "kind": "protocol",
+      "area": "chat",
+      "rankTier": 4,
+      "docStatus": "Locked",
+      "title": "브리핑에서 근거를 짚고 원래 책상으로 돌아간다",
+      "readWhen": "브리핑을 등록·시작하거나 여러 근거가 한 화면에 안 들어올 때, 단계가 사라졌거나 권한이 바뀌었을 때",
+      "aliases": [
+        "Briefing Step",
+        "Focus Scope",
+        "Storyline 재생",
+        "브리핑 전체 개요"
+      ],
+      "summary": "브리핑 단계는 고정한 근거의 표시를 바꾸는 조작이며, 선택한 단계 이동으로 Agent 실행을 만들지 않는다.",
+      "body": [
+        "• 각 단계는 안정 ID, targetRefs, 고정 Answer revision, 짧은 설명, focus 범위, 카메라·강조와 대체 경로를 가진다. 현재 권한과 자료 상태를 다시 본다. 여러 근거를 함께 읽기 어려우면 원래 위치와 상대 배치를 보존한 축소 개요를 먼저 제공한다.",
+        "• Storyline 등록만으로 카메라를 움직이지 않는다. 사람의 명시 재생에서만 이동하고 접힌 개념 프레임은 단계 진입에 펼쳤다가 끝날 때 원래 접힘으로 돌린다. 다른 참가자에겐 각자의 cursor가 있다.",
+        "• 단계 없거나 stale하거나 읽을 권한이 없으면 개요·대체 경로를 제공한다. 다른 원문으로 말없이 교체하거나 실행을 다시 하지 않는다."
+      ],
+      "sources": [
+        {
+          "path": "ideas/confirmed/EGDESK_INTERACTION_AND_ORCHESTRATION_CONTRACT.md",
+          "headings": [
+            "8. Canvas Answer Briefing과 Briefing Comment",
+            "8.1 브리핑 원리 및 책상 공용 디자인 툴 기술 계약 (`2026-12-13` 확정)",
+            "Briefing·Step·Comment 계약"
+          ],
+          "sha256": "94376bd0c1e45fe19b1b210e2e27b0700500fe904b0fd5ddea3ded572ae96104"
+        }
+      ],
+      "links": [
+        "protocol/briefing"
+      ]
+    },
+    {
+      "id": "protocol/briefing-comment-draft",
+      "kind": "protocol",
+      "area": "chat",
+      "rankTier": 4,
+      "docStatus": "Locked",
+      "title": "브리핑 댓글을 다음 Chat에 붙이는 범위",
+      "readWhen": "브리핑 단계에서 쓴 댓글을 두 번 첨부하거나, 초안 저장 뒤 댓글을 수정·삭제했을 때",
+      "aliases": [
+        "Briefing Comment 첨부",
+        "draftId commentId",
+        "댓글 버전 교체",
+        "브리핑 과거 단계"
+      ],
+      "summary": "댓글을 붙여도 새 턴은 시작되지 않는다. 실제 전송에 쓸 댓글 version과 대상만 초안에 결합한다.",
+      "body": [
+        "• commentId, bodyRevision, briefingRevision, stepId와 허용 target manifest를 고정한다. 첨부 키는 draftId+commentId다. 같은 version을 두 번 넣으면 기존 것을 열고 새 version이면 기존 유지와 교체를 고를 수 있게 한다.",
+        "• 현재 단계가 구성에서 빠져도 과거 단계·댓글은 그 revision에 남는다. 실제 참조가 지워졌을 때 고아 상태로 표시한다. 전송 때 권한과 대상을 확인하고 자료가 없어도 허용된 댓글만 보낼지 명시적으로 선택할 수 있다.",
+        "• 전송으로 고정된 payload는 나중의 댓글 수정으로 바뀌지 않는다. 초안 참조 제거는 댓글 삭제를 뜻하지 않으며 실제 전송만 새 Agent 턴을 시작할 수 있다."
+      ],
+      "sources": [
+        {
+          "path": "ideas/confirmed/EGDESK_INTERACTION_AND_ORCHESTRATION_CONTRACT.md",
+          "headings": [
+            "Briefing·Step·Comment 계약",
+            "댓글 identity별 첨부"
+          ],
+          "sha256": "51817ad1376834c5762993bc5c53c76b34eede782916258c46e9122e7dab4f1d"
+        }
+      ],
+      "links": [
+        "protocol/briefing-step-navigation"
+      ]
+    },
+    {
+      "id": "protocol/room-public-speech",
+      "kind": "protocol",
+      "area": "chat",
+      "rankTier": 4,
+      "docStatus": "Locked",
+      "title": "Board에서 @지목한 Agent에게 보내는 요청과 공개 범위",
+      "readWhen": "공용 대화에서 작업자를 지목해 보내거나, 수신자별 접수와 자료 범위, 다른 방으로 전달할 내용을 확인할 때.",
+      "aliases": [
+        "Agent 공개 발언",
+        "Board 수신자 지정",
+        "같은 원래 턴",
+        "공개 발언 인용",
+        "Board 다중 지목",
+        "두 Agent 멘션",
+        "Board 공개 최종 발언",
+        "대상별 접수"
+      ],
+      "summary": "한 번 보낸 Board 요청은 지목한 Agent와 수신자에게 허용된 자료에만 결합된다.",
+      "body": [
+        "- 지원되는 Codex Board에서 @로 지목한 Agent가 담당자보다 우선한다. 지목이 없으면 담당자, 담당자도 없으면 방의 일반 엔진이 받는다. 멤버 초대로 실행이 시작되지는 않는다. @all·모호한 이름·미지원 경로를 조용히 다른 수신자나 일반 대화로 바꾸지 않는다.",
+        "- 고른 첨부와 자료 제안은 담당자 한 명을 대상으로 할 때 지원된다. 다중 지목이나 다른 멤버 지목과 함께라면 자료나 대상을 고친 뒤 보낸다. DM에서 옮기는 것은 선택한 메시지와 원 대화 연결이며, 방 전체 이력과 권한이 넘어가지 않는다.",
+        "- 동시 지목에서는 대상별 인증과 시작 접수를 확인하되 먼저 시작한 Agent가 답을 마칠 때까지 기다리지 않는다. 일부만 접수됐거나 상태를 모르면 개별 기록을 확인한다. 발언은 원 계정·Agent·채널·대화·실행에 붙이며 작업 메모와 도구 출력은 공개 답변으로 다루지 않는다.",
+        "- 공개 최종 발언을 살아 있는 상대의 원래 턴에 인용하는 구체적인 조건은 연결된 두 Board Agent 쪽에서 확인한다. 접수와 상대의 실제 반영은 별개다. 지원되는 Codex 경로 외의 공유 작업 대화·권한 기본값은 연결된 제품 결정 범위에서 본다."
+      ],
+      "sources": [
+        {
+          "path": "ideas/confirmed/EGDESK_INTERACTION_AND_ORCHESTRATION_CONTRACT.md",
+          "headings": [
+            "5. 여러 Agent가 참여하는 공유 대화 context",
+            "5.1 같은 Agent의 채널과 공개 발언 전달"
+          ],
+          "sha256": "cdec2ae4a68e154f1114797969fbd8b8ed489c9781c6fbcd1088752f9a5bf1bf"
+        },
+        {
+          "path": "ideas/confirmed/EGDESK_PRODUCT_INTERACTION_TRACE_ATLAS.md",
+          "headings": [
+            "같은 방에서 두 Agent에게 묻기",
+            "AI-03. Agent 담당자 방과 다중 Agent 공유 작업 대화"
+          ],
+          "sha256": "8bed5a5ca3860d39067c63b1e30e7be524fdc5c50c91b3a2c43b07329290374f"
+        }
+      ],
+      "links": [
+        "vision/side-agent-chat",
+        "ref/atlas-gap-board-conversation",
+        "protocol/board-active-peer-public-answer"
+      ]
+    },
+    {
+      "id": "protocol/shared-room-context",
+      "kind": "protocol",
+      "area": "chat",
+      "rankTier": 4,
+      "docStatus": "Locked",
+      "title": "공유 대화에는 선택한 참조와 허용된 후속 사건을 보낸다",
+      "readWhen": "개인 Agent 방의 내용을 공유 업무에 옮기거나 새 참가자가 들어올 때, 철회 뒤 보내지 못한 공유를 복구할 때",
+      "aliases": [
+        "담당자 방 공유",
+        "지속 공개 cursor",
+        "participantEpoch",
+        "공유 미전달 재시도"
+      ],
+      "summary": "개인 방을 통째로 나누지 않고 선택한 메시지·메모·기여와 유효 범위 내 후속 사건을 수신자별로 공개한다.",
+      "body": [
+        "• 명시 공유에는 base revision, selectedRefs, recipients와 grant revision을 고정하고, 수신자별로 본문과 참조를 구성한다. 지속 공개는 대상 업무와 시작·종료 cursor, 참가자 epoch를 가진다.",
+        "• 사건마다 현재 grant, lineage와 가림 조건을 검사한다. bindingId·eventId·recipientId·payloadRevision으로 중복을 막는다. 새 참가자라고 비공개 사건을 소급 공개하거나 숨긴 개수를 알려 주지 않는다.",
+        "• 종료·철회는 세대를 바꾸고 미전달분을 막는다. 재연결 후 현재 허용된 미전달 집합만 재시도한다. 공유 기록이나 일반 메시지 저장은 그 자체로 Engine 실행을 예약하지 않는다."
+      ],
+      "sources": [
+        {
+          "path": "ideas/confirmed/EGDESK_INTERACTION_AND_ORCHESTRATION_CONTRACT.md",
+          "headings": [
+            "5. 여러 Agent가 참여하는 공유 대화 context",
+            "Context·권한·공유 relation 계약",
+            "지속 공개 cursor와 grant"
+          ],
+          "sha256": "c769d50f255517d7aaaad694d40ce1d9a899f49a2de90512dd381f5ba329ddba"
+        }
+      ],
+      "links": [
+        "vision/side-agent-chat",
+        "protocol/room-public-speech"
+      ]
+    },
+    {
+      "id": "protocol/chat-request-receipt",
+      "kind": "protocol",
+      "area": "chat",
+      "rankTier": 4,
+      "docStatus": "Locked",
+      "title": "Chat 전송에서 조합 확정·접수·반영을 구별한다",
+      "readWhen": "한글 입력 확정이 전송으로 처리될 때, 전송키 연타나 응답 유실, 진행 중인 Codex에 추가 지시를 보낼 때",
+      "aliases": [
+        "Chat requestId",
+        "한글 조합 Enter",
+        "turn/steer 접수",
+        "수락 미확인"
+      ],
+      "summary": "초안 한 revision의 요청을 한 번 기록하고, 정확한 입력과 접수·모델 반영 증거를 연결한다.",
+      "body": [
+        "• native textarea 조합 시작·끝과 isComposing, 같은 물리 키의 keyup까지를 확인해 조합 확정이 전송되지 않게 한다. 다른 View 관찰이나 작성기 크기 변경은 대상 Run·초안 revision을 바꾸지 않는다.",
+        "• requestId와 revision으로 요청 event와 outbox를 함께 저장한다. 응답이 없으면 기존 thread/read와 item/turn 연결을 조회한다. 식별되지 않은 수락은 미확인 상태로 남겨 다음 초안과 별도로 보호한다.",
+        "• 활성 turn의 steer는 expectedTurnId에 묶는다. 성공 응답은 수락이며 해당 inference의 전달 receipt로만 반영을 확정한다. 완료 경합은 같은 사용자 업무의 다음 허용 turn에서 처리한다."
+      ],
+      "sources": [
+        {
+          "path": "ideas/confirmed/EGDESK_INTERACTION_AND_ORCHESTRATION_CONTRACT.md",
+          "headings": [
+            "요청 접수·입력·재진입 계약"
+          ],
+          "sha256": "4504368f06b85c2ee1fefb33b90cdf07604a022966ae6957bacc02be7173b08f"
+        }
+      ],
+      "links": [
+        "protocol/room-public-speech"
+      ]
+    }
+  ]
+}

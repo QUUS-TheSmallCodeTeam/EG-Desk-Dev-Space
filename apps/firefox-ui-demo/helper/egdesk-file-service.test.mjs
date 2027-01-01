@@ -322,8 +322,9 @@ test('FileView uses document timers without module-global timers, preserving deb
   assert.deepEqual(writes, ['latest'])
   assert.equal(view.snapshot().bufferRevision, 1)
 
+  // Since 509aed609, open IME syllables also schedule the draft debounce so continuous Korean input is never lost.
   editor.fire('compositionstart'); editor.value = '한글 조합'; editor.fire('input')
-  assert.equal(pending.size, 0); assert.deepEqual(writes, ['latest'])
+  assert.equal(pending.size, 1); assert.equal([...pending.values()][0].delay, 250); assert.deepEqual(writes, ['latest'])
   editor.fire('compositionend')
   assert.equal(pending.size, 1); assert.equal([...pending.values()][0].delay, 250)
   fireTimer(); await nextTurn()
@@ -776,6 +777,27 @@ test('git review degrades to "not a repository" or "git unavailable" without fai
   assert.equal((await missingGit.gitStatus({ rootId: missingRoot.rootId })).available, false)
   const unavailable = await missingGit.gitChanges({ rootId: missingRoot.rootId })
   assert.deepEqual([unavailable.available, unavailable.files, unavailable.totals.files], [false, [], 0])
+})
+
+test('content search preserves decomposed Hangul in Git queries, including the fallback from composed input', async t => {
+  const { root, git, service, put } = await gitFixture(t)
+  git('config', 'core.precomposeUnicode', 'true')
+  const composed = '기억 지도'
+  const decomposed = composed.normalize('NFD')
+  const file = '메모/분리 문서.txt'
+  const body = 'A ' + decomposed + '\n'
+  await put(file.normalize('NFD'), body)
+  const { rootId } = await service.registerRoot(root)
+  const fallback = await service.searchContents({ rootId, query: composed })
+  assert.equal(fallback.source, 'git-grep')
+  assert.deepEqual(fallback.matches.map(m => m.relativePath.normalize('NFC')), [file])
+  assert.deepEqual(fallback.matches[0].matchRanges, [{ start: 2, end: 2 + decomposed.length }])
+  assert.equal((await service.readFile({ fileId: fallback.matches[0].fileId })).text, body)
+
+  await put('notes/composed.txt', composed + '\n')
+  const exact = await service.searchContents({ rootId, query: decomposed, caseSensitive: true })
+  assert.deepEqual(exact.matches.map(m => m.relativePath.normalize('NFC')), [file])
+  assert.equal(git('config', '--get', 'core.precomposeUnicode').trim(), 'true')
 })
 
 test('content search: git grep in a work tree, bounded walk elsewhere; results carry file handles and line numbers', async t => {
@@ -1446,7 +1468,20 @@ test('openAt resolves a printed path inside the folder and moves to the line', a
   assert.deepEqual(calls.filter(call => call[0] === 'resolve'), [['resolve', 'src/a.js']])
   assert.equal(view.snapshot().fileId, 'file-srcajs')
   assert.equal(view.element.querySelector('.egdesk-file-status').textContent, '2행으로 이동했습니다.')
+
+  // Where the open file is on this computer, however it was opened: what else on the Desk names that file finds the card by it.
+  assert.equal(view.openFilePath(), null, 'nobody said where this folder is')
+  await view.openRoot({ rootId: 'root', directoryId: 'root-dir', name: 'Project', displayPath: '/work/공방/' })
+  assert.equal(view.openFilePath(), null, 'no file is open in it yet')
+  assert.equal(await view.openAt({ path: 'src/a.js' }), true)
+  assert.equal(view.openFilePath(), '/work/공방/src/a.js')
+  treeItemNamed(view.element, 'source.txt').click(); await settle(8)
+  assert.equal(view.openFilePath(), '/work/공방/source.txt')
+  await view.openRoot({ rootId: 'root', directoryId: 'root-dir', name: 'Project', displayPath: 'C:\\Work' })
+  assert.equal(await view.openAt({ path: 'src/a.js' }), true)
+  assert.equal(view.openFilePath(), 'C:\\Work\\src\\a.js')
   await view.close()
+  assert.equal(view.openFilePath(), null)
 })
 
 // ---- 2-X: change review (D-X2) ----
@@ -2054,6 +2089,34 @@ test('two cards on the same copy both follow, and typing in one never costs its 
   await fs.writeFile(h.file, 'fourth\n')
   assert.deepEqual([await a.view.recheckOpenFile(), await b.view.recheckOpenFile()], [false, false])
   assert.equal((await h.state.store.get(copy)).text, 'second\nmine\n')
+})
+
+for (const typed of ['before', 'after']) test(`a duplicated Board: what is typed in the second card of one copy is written too, on a copy of its own (duplicated ${typed} the first edit)`, async t => {
+  const h = await followFixture(t), a = await h.show(), b = await h.show()
+  const type = async (card, text) => { card.editor.value = text; card.editor.fire('input'); await card.view.flush() }
+  await a.view.openFile(a.id)
+  if (typed === 'before') await type(a, 'first\nboth\n')
+  const copy = a.view.snapshot().draftId
+  await b.view.restoreDraft({ draftId: copy })
+  await type(a, 'first\nin the first card\n')
+  await type(b, 'first\nin the second card\n')
+  const own = b.view.snapshot().draftId, text = async id => (await h.state.store.get(id)).text
+  assert.notEqual(own, copy)
+  assert.deepEqual([await text(copy), await text(own), (await h.state.store.get(own)).baseText, b.view.element.querySelector('.egdesk-file-error').hidden],
+    ['first\nin the first card\n', 'first\nin the second card\n', 'first\n', true])
+  // Each goes on in its own, also when keys come in while the text is being written.
+  b.editor.value = 'first\nin the second card, more\n'; b.editor.fire('input'); const writing = b.view.flush()
+  b.editor.value += 'and more\n'; b.editor.fire('input'); await writing
+  await type(a, 'first\nin the first card, more\n')
+  assert.deepEqual([await text(copy), await text(own), (await h.state.store.list()).length], ['first\nin the first card, more\n', 'first\nin the second card, more\nand more\n', 2])
+  assert.equal(await b.view.close(), true)
+  // The next day both are there, though no file handle outlives the helper.
+  h.state.store.close(); Object.assign(h.state, await h.open())
+  const next = await h.show(), other = await h.show()
+  await next.view.restoreDraft({ draftId: own }); await other.view.restoreDraft({ draftId: own })
+  assert.equal(next.editor.value, 'first\nin the second card, more\nand more\n')
+  await type(next, 'first\nnext day\n'); await type(other, 'first\nnext day in the other\n')
+  assert.deepEqual([await text(own), await text(other.view.snapshot().draftId)], ['first\nnext day\n', 'first\nnext day in the other\n'])
 })
 
 for (const replaced of [false, true]) test(`the first key pressed while the copy takes a changed file is kept (${replaced ? 'new file in its place' : 'written in place'})`, async t => {

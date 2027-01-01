@@ -147,7 +147,7 @@ test('rail search keeps unchanged rows, routes the click to the current result, 
 function presentationHarness() {
   const mount = current.slice(current.indexOf('  function mountCodexHUD('));
   const life = mount.slice(mount.indexOf("    if (typeof drawerReuseOn === 'function' && drawerReuseOn() && mode === 'hud')"), mount.indexOf('    unsubscribe = codexBridge.subscribe(render)'));
-  const presentation = current.slice(current.indexOf('  function setHudPresentationHidden('), current.indexOf('  function syncCardFullscreenLayout('));
+  const presentation = current.slice(current.indexOf('  function setHudPresentationHidden('), current.indexOf('  // ============ Side-Dock ('));
   const time = current.slice(current.indexOf('  function formatRelativeTime('), current.indexOf('  function buildCodexVerificationUrl('));
   let clock = 60000, draws = 0;
   const stamp = { textContent: '방금' };

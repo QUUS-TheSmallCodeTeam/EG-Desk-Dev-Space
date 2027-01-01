@@ -1,0 +1,592 @@
+{
+  "version": 8,
+  "about": "책상 카메라, 창 배치, 화면 레이어와 입력 소유권",
+  "pages": [
+    {
+      "id": "protocol/viewport-board-ranking",
+      "kind": "protocol",
+      "area": "canvas",
+      "rankTier": 4,
+      "docStatus": "Locked",
+      "title": "카메라에 여러 보드가 들어왔을 때의 상단 표시",
+      "readWhen": "여러 Board가 화면에 들어왔을 때 상단에 어떤 이름을 표시하고 전환기가 무엇을 바꿀지 볼 때",
+      "aliases": [
+        "activeAgendaId",
+        "Board 가시 순위",
+        "Board switcher"
+      ],
+      "summary": "화면에 보이는 활성 Board를 먼저 보여 주고 보드 전환은 같은 Desk에서 카메라를 옮긴다.",
+      "body": [
+        "- 카메라 안에 든 `activeAgendaId`를 우선한다. 그다음 화면과 가장 넓게 교차하는 Board 영역, 활성 카드 소속, 가장 최근 초점을 받은 Board, Desk 순서다. 여럿 보여도 상단에는 주 보드의 이름만 적고 나머지 수는 붙이지 않는다. 나머지는 저마다 제 이름을 달고 화면에 있고, 상단 이름에 손을 올리면 모두 나온다.",
+        "- 상단의 작은 Board 진입점은 보드 전환기를 연다. 전환기는 같은 Desk 세계의 카메라를 옮긴다. 다른 보드와 채팅 창은 같은 자리에 남는다.",
+        "- 52px 상단 바는 왼쪽 창 제어·Board, 중앙 검색, 오른쪽 계정·자원 표시의 역할을 유지한다. 옛 전체 상단 바 제목 제안보다 이 구성이 앞선다."
+      ],
+      "sources": [
+        {
+          "path": "apps/firefox-ui-demo/docs/VIEWPORT_LAYOUT_INTERACTION_MODEL.md",
+          "headings": [
+            "Viewport Board Detection",
+            "Top Bar Meaning"
+          ],
+          "sha256": "6cf98bba1dfb648097ec41602dde215080e6f7a4e63290618fe6bda6c41577ef"
+        }
+      ],
+      "links": [
+        "protocol/topbar-ia",
+        "concept/desk-board-card"
+      ]
+    },
+    {
+      "id": "protocol/desk-minimap-navigation",
+      "kind": "protocol",
+      "area": "canvas",
+      "rankTier": 4,
+      "docStatus": "Locked",
+      "title": "Desk 미니맵에서 화면 밖 Board와 카드 찾기",
+      "readWhen": "책상에서 멀리 있는 창을 찾거나, 같은 자리에 겹친 표식·키보드 탐색·최대화 중 미니맵 표시를 고칠 때.",
+      "aliases": [
+        "미니맵 화면 밖",
+        "뷰포트 사각형 끌기",
+        "드래그 미니맵",
+        "이 위치의 N개",
+        "미니맵 world bounds",
+        "최대화 HUD 숨김",
+        "focusTarget",
+        "열린 Board와 화면 검색",
+        "미니맵 겹친 위치",
+        "미니맵 더 보기",
+        "미니맵 24개"
+      ],
+      "summary": "Desk 미니맵은 화면 밖까지 열린 Board와 View의 위치를 보여 주고, 이름 검색 결과를 고르면 그 자리로 카메라만 옮긴다.",
+      "body": [
+        "- 월드 좌표에 Board 영역, 열린 창, 뷰포트 사각형과 활성·집중 표시를 그린다. 공간이 넓어 줌아웃 상태로 탐색하게 되면 미니맵을 펼쳐 볼 수 있다. 뷰포트 사각형을 끌어 팬하고 겹친 자리에서는 [이 위치의 N개] 목록을 연다. 이름 검색 결과는 종류와 View가 속한 Board를 보여 주고, 저장만 된 Board·숨긴 대상·본문은 검색하지 않는다. 닫힌 대상으로 이동하지 않는다.",
+        "- 검색 결과는 처음 최대 24개, [더 보기]마다 최대 24개씩 펼친다. 검색칸에서 ↓로 들어가 Tab·Shift+Tab으로 순회하고 Enter로 고른다. 결과에서 Esc는 검색칸으로, 검색칸에서는 글자 지우기나 미니맵 닫기로 이어진다. 이름을 골라도 배율·선택 Board·활성 화면·실행 대상은 유지된다. 카메라만 옮겼다면 [이동하기 전에 보던 자리로 돌아가기]를 쓴다.",
+        "- Viewport 설계는 Board 영역 팬·줌, 활성 표식 포커스, 브리핑 전후 표적을 기술한다. Atlas가 기록한 베타에서는 위치 선택이 배율을 유지하고 일반 최대화에서도 미니맵을 열 수 있다. 첫 Browser 집중에서는 [Desk]로 나온다. 일반 최대화 중 숨김은 설계 방향이며 이 베타의 차단 동작과 구분한다."
+      ],
+      "sources": [
+        {
+          "path": "apps/firefox-ui-demo/docs/VIEWPORT_LAYOUT_INTERACTION_MODEL.md",
+          "headings": [
+            "Desk Minimap"
+          ],
+          "sha256": "4e0ed3164d60fbb030e36271ecae6e1715378c0334fa40b94f072d3d393b94d2"
+        },
+        {
+          "path": "ideas/confirmed/EGDESK_PRODUCT_VISION_AND_DEV_TODO.md",
+          "headings": [
+            "Viewport/HUD/Minimap"
+          ],
+          "sha256": "19c9854f7f38a63ccac176992e718ee17189b8a2ca4e8d246393d1fb199a09ad"
+        },
+        {
+          "path": "ideas/confirmed/EGDESK_PRODUCT_INTERACTION_TRACE_ATLAS.md",
+          "headings": [
+            "V-03. Canvas 탐색 및 열려 있는 항목 찾기"
+          ],
+          "sha256": "5d9026cf06b8b642fa12c5433d4996ed8075daaa1e886b6593669bc14d4c2d35"
+        }
+      ],
+      "links": [
+        "protocol/topbar-ia",
+        "protocol/search-open-return",
+        "rule/desk-experience",
+        "protocol/chat-scroll-pan",
+        "protocol/ontology-neighborhood-minimap"
+      ]
+    },
+    {
+      "id": "protocol/viewport-safe-area",
+      "kind": "protocol",
+      "area": "canvas",
+      "rankTier": 4,
+      "docStatus": "Locked",
+      "title": "새 창과 확대 창이 쓰는 안전 영역",
+      "readWhen": "HUD나 Dock이 나타났을 때 기존 창을 옮기는지, 새 창과 확대 창의 안전 사각형을 계산할 때",
+      "aliases": [
+        "safeViewportRect",
+        "restoreRect",
+        "safe work area",
+        "HUD peek"
+      ],
+      "summary": "안전 영역은 새 배치와 표시 모드에 쓰고 평소의 카드 좌표는 유지한다.",
+      "body": [
+        "- 안전 영역은 뷰포트에서 상단 바, Dock, 왼쪽 빠른 도구, 고정 HUD, 모달·드로어와 여백을 뺀 작업 사각형이다. 작은 미니맵은 계산에서 빼고 확장했을 때만 고려한다. 새 창, 초점, 최대화, 빈 자리 탐색과 브리핑 단계에 쓴다.",
+        "- 최대화는 복원 사각형과 z순서를 보관하고 기본 HUD를 숨긴다. 일시 HUD는 덮어 그리고 창 크기는 유지한다. 사람이 고정한 HUD는 최대화에 한해 안전 영역을 다시 맞추며 복원 위치는 유지한다.",
+        "- 집중 전체화면은 Rail·Dock·Bag·HUD를 숨기고 종료 시 이전 표시 상태와 크롬을 되살린다. 일반 창을 자동으로 옮기거나 수락한 Board 배치를 덮어써서는 안 된다."
+      ],
+      "sources": [
+        {
+          "path": "apps/firefox-ui-demo/docs/VIEWPORT_LAYOUT_INTERACTION_MODEL.md",
+          "headings": [
+            "Safe Area",
+            "Maximized",
+            "Focus Fullscreen",
+            "HUD Visibility While Maximized",
+            "Chrome Mode",
+            "Auto Layout Policy"
+          ],
+          "sha256": "a27d6305ba700e2c837ed7847bb2c0338d0c91570cac6b758b0c50345cfe8d19"
+        }
+      ],
+      "links": [
+        "rule/desk-experience",
+        "protocol/viewport-layers"
+      ]
+    },
+    {
+      "id": "protocol/desk-feature-health",
+      "kind": "protocol",
+      "area": "runtime",
+      "rankTier": 4,
+      "docStatus": "Locked",
+      "title": "연결 장애를 영향을 받은 곳에 보여 주기",
+      "readWhen": "브리지 연결이 끊겼을 때 상단 경고와 터미널·대화 카드의 진단 안내를 어디에 보여 줄지, 자원 측정이 오래됐을 때",
+      "aliases": [
+        "Runtime Health Surface",
+        "연결 재시도",
+        "자원 가젯 실측",
+        "helper 상태 표시"
+      ],
+      "summary": "정상 화면은 영향받은 기능만 연결 상태를 알리고 자세한 연결 정보는 진단에서 본다.",
+      "body": [
+        "- Terminal, Chat 등 실제로 막힌 기능은 자기 카드나 입력칸에서 이해할 수 있는 연결 중·실패·재시도 상태를 보여 준다. helper, bridge, MCP 상세 상태는 진단 패널에서 본다. 대체 입력이 작동하는 제스처 도우미 장애는 정상 화면에 고정 표시를 추가하지 않는다.",
+        "- 오른쪽 자원 표시기는 화면 고정이고 누를 때 세부를 펼친다. CPU는 논리 코어 전체, 메모리는 OS free를 뺀 전체(회수 가능한 캐시 포함), 디스크는 데이터 볼륨, 네트워크는 해당 인터페이스의 송·수신율이다.",
+        "- 샘플이 15초가 넘으면 미측정으로 표시한다. 네트워크 백분율과 미측정 수치 0을 만들지 않는다. Escape와 바깥 동작으로 상세를 닫고 입력 초점은 그대로 둔다."
+      ],
+      "sources": [
+        {
+          "path": "apps/firefox-ui-demo/docs/VIEWPORT_LAYOUT_INTERACTION_MODEL.md",
+          "headings": [
+            "Top Bar Meaning",
+            "Runtime Health Surface"
+          ],
+          "sha256": "98ce46f39084bb261beb213a7ff259fc584d12021d2c28b8167cf3b2087f7a0f"
+        }
+      ],
+      "links": [
+        "rule/anti-slop-briefing"
+      ]
+    },
+    {
+      "id": "protocol/canvas-snap-and-nudge",
+      "kind": "protocol",
+      "area": "canvas",
+      "rankTier": 4,
+      "docStatus": "Locked",
+      "title": "창을 끌거나 키로 조금씩 맞추기",
+      "readWhen": "카드 위치 맞춤·격자·스냅 거리, 가까운 카드에 붙는 조건, 1픽셀씩 키로 옮기기와 실행 취소를 볼 때",
+      "aliases": [
+        "snapCanvasRect",
+        "레이아웃 스냅",
+        "24px grid",
+        "키보드 위치 조절"
+      ],
+      "summary": "끌기와 키보드 이동을 같은 24px 기준에 맞추고 Option을 누르면 자유롭게 놓는다.",
+      "body": [
+        "- 카드 끌기·크기 조절은 24px 격자와 주변 View·Board의 가장자리·중앙을 후보로 본다. 도달 거리는 화면 8px이고 옆에 놓을 때 24px를 띄운다. Option/Alt를 누르는 동안 맞춤을 끄고 축 안내선은 손을 떼면 사라진다.",
+        "- 제목 줄을 Tab으로 고른 뒤 방향키는 24px, Shift는 120px, Option/Alt는 1px 이동한다. 격자 밖이면 맞춤을 켰을 때 앞 격자선에 먼저 닿는다. Shift+Space로 선택을 바꾼다. 숫자 입력 이동·크기는 월드 px를 그대로 적용하며 최소 크기는 지킨다.",
+        "- 한 제스처 또는 키 입력은 이력 한 단계, 최대 50단계다. 제목 줄·빈 캔버스에는 Cmd/Ctrl+Z와 Shift 변형을 쓰고 입력칸·터미널·웹 본문은 각자의 실행 취소를 쓴다. 대상이 더 움직였거나 닫혔다면 낡은 단계는 버린다."
+      ],
+      "sources": [
+        {
+          "path": "apps/firefox-ui-demo/docs/VIEWPORT_LAYOUT_INTERACTION_MODEL.md",
+          "headings": [
+            "Placement Operations",
+            "Board Membership of Shapes and Keyboard Placement"
+          ],
+          "sha256": "85cf033dae1b4fab8dd4494c3c97e77d988e1853fda6affec3ced39abbdd9ed5"
+        }
+      ],
+      "links": [
+        "protocol/viewport-layers"
+      ]
+    },
+    {
+      "id": "protocol/canvas-selection-arrange",
+      "kind": "protocol",
+      "area": "canvas",
+      "rankTier": 4,
+      "docStatus": "Locked",
+      "title": "선택한 카드만 겹치지 않게 정리하거나 묶기",
+      "readWhen": "선택 영역을 배치하되 크기·읽는 순서·Board 소속을 지킬 때, 도형까지 함께 옮길지 볼 때",
+      "aliases": [
+        "arrangeWithoutOverlap",
+        "선택 N개 겹침 없이 정리",
+        "createCanvasGroup",
+        "snapshot.shapes"
+      ],
+      "summary": "겹침 정리는 명시적으로 고른 창에 적용하고 그룹은 Desk의 시각 배치로 저장한다.",
+      "body": [
+        "- 선택 정리는 선택한 창을 안전 영역에 24px 간격으로 줄지어 놓는다. 크기와 읽기 순서를 보존하고 그룹을 한 덩이로 옮긴다. 고르지 않은 창과 다른 Board 영역은 장애물로 본다. 창 제목 줄 또는 선택이 있는 빈 Canvas의 우클릭 메뉴에서 실행한다.",
+        "- 그룹은 함께 이동·선택하는 시각 묶음으로 Desk snapshot에 저장하고 복원 때 ID를 매핑한다. 창이 닫혀 하나만 남으면 해체한다. 창의 Board 소속은 별도다.",
+        "- 자유 도형은 Desk의 `snapshot.shapes`로 저장하고 창 넣기·빼기나 선택한 화면 저장에서는 제외한다. 옛 Board의 kind shape 복원은 지원한다. 메모 카드에는 창 소속 규칙을 적용한다. 영역 안 위치와 Board 소속은 따로 읽는다."
+      ],
+      "sources": [
+        {
+          "path": "apps/firefox-ui-demo/docs/VIEWPORT_LAYOUT_INTERACTION_MODEL.md",
+          "headings": [
+            "Placement Operations",
+            "Board Membership of Shapes and Keyboard Placement"
+          ],
+          "sha256": "85cf033dae1b4fab8dd4494c3c97e77d988e1853fda6affec3ced39abbdd9ed5"
+        }
+      ],
+      "links": [
+        "rule/desk-experience",
+        "protocol/desk-render-reachability"
+      ]
+    },
+    {
+      "id": "protocol/chrome-bar-width-modes",
+      "kind": "protocol",
+      "area": "canvas",
+      "rankTier": 4,
+      "docStatus": "Locked",
+      "title": "좁은 카드에서 제목 줄과 창 단추가 남는 기준",
+      "readWhen": "줌을 줄일 때 제목이나 닫기 단추가 사라지거나 룩 전환 뒤 중복 제목 줄이 보일 때",
+      "aliases": [
+        "cardHasVisibleChromeBar",
+        "egd-card-chrome-layer",
+        "크롬 바 폭 단계",
+        "legacyTitleRowHidden",
+        "semantic zoom chrome"
+      ],
+      "summary": "카드 화면 폭으로 32px 크롬 바의 표시를 고르고 룩을 끄면 내부 제어를 복구한다.",
+      "body": [
+        "- 층 2는 32px 크롬 바를 카드 위에 붙인다. 화면 폭 120px 미만은 손잡이, 120~149px는 제목·닫기 추가, 150~259px는 집중 보기/최대화 추가, 260px 이상은 전체다. 양변 48px 이상에 8방향 크기 조절을 단다. outline·marker는 기본 대상에서 뺀다.",
+        "- Board 메뉴와 이름표는 기존 요소를 층 2로 옮기고 온톨로지 렌즈는 층 1에 남긴다. 끄거나 카드가 대상에서 빠지면 원래 위치와 tabindex를 복구한다. 카드 안 내용을 눌러 움직이지 않고 층 2 손잡이·제목에서만 시작한다.",
+        "- 2026-12-15 코드 경로는 기본 켜짐 capability와 Virtual 룩을 함께 확인한다. 첫 실행 Browser 집중, 크롬리스·접힌 창·사이드 독에는 적용하지 않는다."
+      ],
+      "sources": [
+        {
+          "path": "apps/firefox-ui-demo/docs/VIEWPORT_LAYOUT_INTERACTION_MODEL.md",
+          "headings": [
+            "카드 크롬 층(층 2) 및 화면 고정 오버레이·이름표 동작 (2026-12-15)"
+          ],
+          "sha256": "3b45652d9c6a4f8f95b966dc8eac254a6e15ecd5064faf9a5b8907dbbbea7582"
+        }
+      ],
+      "links": [
+        "protocol/viewport-layers",
+        "protocol/semantic-zoom"
+      ]
+    },
+    {
+      "id": "protocol/chrome-occlusion-and-hit",
+      "kind": "protocol",
+      "area": "canvas",
+      "rankTier": 4,
+      "docStatus": "Locked",
+      "title": "뒤 창의 제목 줄과 레일 가림을 그림과 입력에 함께 적용",
+      "readWhen": "앞 카드가 뒤 카드의 손잡이·선택 링·스크롤 레일을 덮을 때 클릭이 통과하는지 볼 때",
+      "aliases": [
+        "computeChromeOcclusion",
+        "data-chrome-occluded",
+        "chromeBarHeights",
+        "크롬 가림"
+      ],
+      "summary": "앞 카드와 앞 크롬이 덮는 영역을 클립해 보이는 부분만 포인터를 받게 한다.",
+      "body": [
+        "- 가림 후보는 더 높은 z 또는 같은 z에서 DOM 뒤인 직계 카드다. 크롬 없는 카드도 포함하며 숨김·visibility:hidden·opacity:0과 층 밖 집중 카드는 제외한다. 바 실제 높이와 16px 외곽을 포함해 가린 부분을 그린다.",
+        "- `computeChromeOcclusionHoles`의 사각형으로 evenodd clip-path를 만들어 그림과 히트 영역을 함께 자른다. 선택 링, 빠른 작업 막대, 스크롤 레일도 가림 후보를 공유하며 앞 크롬 바를 반영한다. 룩을 끄면 오버레이와 입력 리스너를 함께 거둔다.",
+        "- 같은 프레임 입력은 가림 계산을 재사용한다. 정확한 1/256px 격자 평행 이동과 카메라 정지 중 직계 카드 4장 이하 변경에 최적화하고 카드 추가·삭제나 창 크기 변경에서는 다시 계산한다."
+      ],
+      "sources": [
+        {
+          "path": "apps/firefox-ui-demo/docs/VIEWPORT_LAYOUT_INTERACTION_MODEL.md",
+          "headings": [
+            "카드 크롬 층(층 2) 및 화면 고정 오버레이·이름표 동작 (2026-12-15)"
+          ],
+          "sha256": "3b45652d9c6a4f8f95b966dc8eac254a6e15ecd5064faf9a5b8907dbbbea7582"
+        }
+      ],
+      "links": [
+        "protocol/chrome-bar-width-modes",
+        "protocol/desk-render-reachability"
+      ]
+    },
+    {
+      "id": "protocol/chrome-camera-same-frame",
+      "kind": "protocol",
+      "area": "canvas",
+      "rankTier": 4,
+      "docStatus": "Locked",
+      "title": "카메라 이동과 카드 크롬을 같은 프레임에 맞추기",
+      "readWhen": "팬·줌 중 제목 줄, 선택 링, 스크롤 레일이 늦거나 레이아웃 읽기가 반복될 때",
+      "aliases": [
+        "syncCameraNow",
+        "CARD_CHROME_CAMERA_SETTLE_MS",
+        "projectWorldRectToScreen",
+        "카메라 전용 0회 읽기"
+      ],
+      "summary": "월드 사각형 캐시에서 크롬을 투영하고 카메라가 멈추면 실제 배치로 한 번 맞춘다.",
+      "body": [
+        "- 크롬 층의 프레임 조정자가 읽기와 쓰기를 분리한다. 일반 갱신은 카드별 화면 사각형을 한 번 읽고 링·레일·빠른 작업의 계산에 공유한다. 카메라 apply 끝에서는 `syncCameraNow`로 기다리지 않고 같은 프레임에 투영한다.",
+        "- 카메라만 바뀌고 메타데이터와 transform이 일치하면 캐시된 뷰포트 및 월드 사각형으로 계산한다. 유효한 빠른 경로의 강제 레이아웃 읽기는 0회다. outline과 marker도 바깥 월드 상자는 그대로다. 단계나 기하 서명이 바뀌면 다시 잰다.",
+        "- 카메라가 멈춘 200ms 뒤 1회 실측 안전망을 두고 일반 실측이나 소멸 때 취소한다. 레일 쓰기 단계에서 맞는 기하가 빠졌다면 읽기 프레임에 다시 예약한다."
+      ],
+      "sources": [
+        {
+          "path": "apps/firefox-ui-demo/docs/VIEWPORT_LAYOUT_INTERACTION_MODEL.md",
+          "headings": [
+            "카드 크롬 층(층 2) 및 화면 고정 오버레이·이름표 동작 (2026-12-15)"
+          ],
+          "sha256": "3b45652d9c6a4f8f95b966dc8eac254a6e15ecd5064faf9a5b8907dbbbea7582"
+        }
+      ],
+      "links": [
+        "protocol/chrome-occlusion-and-hit"
+      ]
+    },
+    {
+      "id": "protocol/chrome-low-zoom-grip",
+      "kind": "protocol",
+      "area": "canvas",
+      "rankTier": 4,
+      "docStatus": "Proposed",
+      "title": "축소한 카드의 이동 띠와 크기 손잡이를 잡기",
+      "readWhen": "줌아웃 카드가 6px 띠나 24px 바를 쓰는지, 모서리나 스크롤 레일이 크기 손잡이를 덮는지 확인할 때",
+      "aliases": [
+        "EGDESK_N3OPT_LOWZOOM_GRIP_HYBRID",
+        "lowZoomGripHybridThreshold",
+        "EGDESK_CHROME_CORNER_HANDLE_OUTSET",
+        "6px 손잡이 띠",
+        "N3OPTD",
+        "N6CORNER",
+        "RAILRESIZE",
+        "data-chrome-low-zoom"
+      ],
+      "summary": "낮은 배율에서는 실험 플래그로 얇은 이동 띠를 쓸 수 있다. 모서리 이동과 레일의 잡는 범위도 각각 확인한다.",
+      "body": [
+        "- Virtual 룩의 화면 크롬 층에서 기본 꺼짐 EGDESK_N3OPT_LOWZOOM_GRIP_HYBRID를 켜면 비전체화면 카드는 기본 0.405배 이하에서 쉰 카드 6px 띠, 활성·선택·포인터·초점·조작 중인 카드 24px 바를 쓴다. 경계는 0.05~0.99에서 조정하고 전체화면과 경계 초과에서는 32px 일반 바를 쓴다.",
+        "- outline의 바를 허용하고 marker는 활성이나 포인터 등 조작 상태에서 허용한다. 축약 카드의 크기 손잡이는 숨기고 가림 계산에서 실제 바 높이와 최소 폭을 공유한다.",
+        "- 별도의 기본 꺼짐 EGDESK_CHROME_CORNER_HANDLE_OUTSET은 NW·NE를 위 -44px, 양옆 -12px로 옮긴다. 콤팩트 바는 위 -36px를 유지한다. 화면 고정 스크롤 레일의 왼쪽 hover 여백을 0으로 두어 오른쪽 8px 크기 손잡이가 잡히며, 화면 크롬을 끄면 월드 레일의 -7px 여백을 쓴다. 명칭과 플래그 기본값 변경은 승인 대기다."
+      ],
+      "sources": [
+        {
+          "path": "apps/firefox-ui-demo/docs/VIEWPORT_LAYOUT_INTERACTION_MODEL.md",
+          "headings": [
+            "카드 크롬 층(층 2) 및 화면 고정 오버레이·이름표 동작 (2026-12-15)"
+          ],
+          "sha256": "3b45652d9c6a4f8f95b966dc8eac254a6e15ecd5064faf9a5b8907dbbbea7582"
+        },
+        {
+          "path": "apps/firefox-ui-demo/docs/design/VIRTUAL_DESIGN.md",
+          "headings": [
+            "라운드 2026-12-15 V9 표식 블록 정리 및 CSS 스코핑"
+          ],
+          "sha256": "5d66a6285580ab58c35b824e69f990d12ce3a8545ea688d28aca0226624a4a41"
+        }
+      ],
+      "links": [
+        "protocol/chrome-bar-width-modes",
+        "protocol/chrome-occlusion-and-hit",
+        "rule/surface-css",
+        "protocol/viewport-layers"
+      ],
+      "fileGlobs": [
+        "apps/firefox-ui-demo/overlay/resources/EGDeskCardChromeLayer.sys.mjs",
+        "apps/firefox-ui-demo/overlay/resources/EGDeskCardScrollRail.sys.mjs"
+      ],
+      "pairedTests": [
+        "apps/firefox-ui-demo/scripts/egdesk-card-chrome-lowzoom-hybrid.test.mjs",
+        "apps/firefox-ui-demo/scripts/egdesk-card-chrome-corner-outset.test.mjs",
+        "apps/firefox-ui-demo/scripts/egdesk-rail-resize.test.mjs"
+      ]
+    },
+    {
+      "id": "protocol/camera-only-focus-session",
+      "kind": "protocol",
+      "area": "canvas",
+      "rankTier": 4,
+      "docStatus": "Locked",
+      "title": "집중 보기와 초록 버튼 최대화에서 기존 줌으로 돌아가기",
+      "readWhen": "단일 카드 크게 보기 뒤 확대율과 카드 크기를 되돌리거나 두 창 분할의 머리줄 여백을 고칠 때",
+      "aliases": [
+        "EGDeskCameraFocus",
+        "CAMERA_FOCUS_ZOOM_CAP",
+        "focusPillClearance",
+        "previousCamera",
+        "EGDESK_CAMERA_FOCUS_ZOOM",
+        "applyChromeBarTopClearance",
+        "카메라 초점 여백"
+      ],
+      "summary": "Virtual 룩의 단일 카드는 카메라로 맞춘다. Escape나 종료 버튼은 저장한 카메라로 돌아간다.",
+      "body": [
+        "- Virtual 룩과 기본 켜짐 EGDESK_CAMERA_FOCUS_ZOOM에서 단일 카드 집중 보기와 최대화는 가로·세로 안전 영역에 카메라만 맞춘다. 최대 두 배이고 큰 카드는 1배 아래로 맞출 수 있다. 카드의 월드 크기와 좌표 및 주변 카드·도형은 그대로 둔다.",
+        "- 크롬 바 위에 32px와 간격 4px를 확보하고 집중 보기 아래 알약은 실제 사각형으로 안전 여백을 잰다. 두 칸 분할은 기존 크기 배치를 쓰며 첫 실행 Browser가 아니고 크롬이 있는 칸이 하나라도 있으면 위 32px를 확보한다.",
+        "- 셸은 세션 진입 때 경로를 고정한다. 룩·플래그 꺼짐과 첫 실행 Browser는 기존 1배 경로다. 줌아웃은 화면 중심 기준 1.25 단계이고 Escape·종료는 유효한 previousCamera로 돌아간다. 애니메이션은 휠·키·종료에 양보한다. 식별자와 배율 상한의 확정은 설계 문서에서 대기 중이다."
+      ],
+      "sources": [
+        {
+          "path": "apps/firefox-ui-demo/docs/VIEWPORT_LAYOUT_INTERACTION_MODEL.md",
+          "headings": [
+            "집중 보기·최대화 카메라 전용 줌 동작 (2026-12-15)",
+            "Focus Fullscreen"
+          ],
+          "sha256": "3a9daff5f29d9793eb4c2f38d29fbad7ea6896b381ed9472671b48ac7634e15c"
+        },
+        {
+          "path": "apps/firefox-ui-demo/docs/design/EGDESK_AGENT_CAMERA_FOLLOW.md",
+          "headings": [
+            "8. Focus-View Camera-Only Zoom Coexistence & Harness Note (2026-12-15)"
+          ],
+          "sha256": "2ca0ee298c422fdd3a93d54d2e3fb68817661216e46d68ed8f5b704b9e04a445"
+        }
+      ],
+      "links": [
+        "protocol/viewport-safe-area",
+        "protocol/chrome-bar-width-modes",
+        "protocol/viewport-layers",
+        "protocol/agent-camera-follow"
+      ],
+      "fileGlobs": [
+        "apps/firefox-ui-demo/overlay/resources/EGDeskCameraFocus.sys.mjs"
+      ],
+      "pairedTests": [
+        "apps/firefox-ui-demo/scripts/egdesk-camera-focus.test.mjs",
+        "apps/firefox-ui-demo/scripts/egdesk-agent-camera-follow.test.mjs",
+        "apps/firefox-ui-demo/scripts/egdesk-round-m-off-path.test.mjs"
+      ]
+    },
+    {
+      "id": "protocol/canvas-marquee-drag",
+      "kind": "protocol",
+      "area": "canvas",
+      "rankTier": 4,
+      "docStatus": "Locked",
+      "title": "빈 책상에서 드래그해 창 여러 장 고르기",
+      "readWhen": "마키 선택과 캔버스 팬이 충돌하거나 Esc로 끌기 전 상태에 돌아갈 때",
+      "aliases": [
+        "EGDeskCanvasMarquee",
+        "마키 다중 선택",
+        "EGDESK_MARQUEE_SHAPE_FOLLOW",
+        "EGDESK_LEFT_DRAG_PAN"
+      ],
+      "summary": "선택 도구의 왼쪽 끌기는 사각형 선택이고 수식키와 손 도구로 팬한다.",
+      "body": [
+        "- 선택 도구에서 빈 캔버스나 Board 영역을 왼쪽 버튼으로 끌어 양쪽 축이 4px를 넘으면 교차하는 창·도형과 그룹을 고른다. 보이지 않는 요소, 사이드 독, 전체화면, 창 안의 도형, 브리핑 공간 프레임은 제외한다.",
+        "- 가운데 버튼·Cmd·Shift·Space 끌기와 손 도구는 기본 팬이다. 기본 꺼짐 `EGDESK_LEFT_DRAG_PAN` 옵션은 선택 도구에서 일반 왼쪽 끌기와 Shift 끌기의 역할을 교환한다. 옵션의 기본 전환은 승인 대기다.",
+        "- 고른 카드 중 하나를 끌면 같이 이동하고 하나의 undo에 남는다. 기본 꺼짐 도형 동반 옵션은 도형까지 최종 스냅량만큼 같이 옮긴다. IME 조합 중이 아닐 때 Esc가 마키를 시작 전 선택으로 돌리며 창 초점 이탈은 사각형만 닫는다."
+      ],
+      "sources": [
+        {
+          "path": "apps/firefox-ui-demo/docs/VIEWPORT_LAYOUT_INTERACTION_MODEL.md",
+          "headings": [
+            "빈 책상 드래그 다중 선택 동작 (2026-12-15)",
+            "4. 휠: 대표님 방향과 병합된 범위"
+          ],
+          "sha256": "a8521c652ba725ad004b6ca215f227b80a01ffb0a12353480bbcec8e11985309"
+        }
+      ],
+      "links": [
+        "protocol/canvas-selection-arrange"
+      ]
+    },
+    {
+      "id": "protocol/desk-wheel-content-owner",
+      "kind": "protocol",
+      "area": "canvas",
+      "rankTier": 4,
+      "docStatus": "Locked",
+      "title": "집중 창과 Browser 프레임의 휠을 누가 받는가",
+      "readWhen": "카드 휠이 책상을 밀거나 집중 보기 두 번째 창과 iframe이 스크롤할 때 라우팅을 고칠 때",
+      "aliases": [
+        "egdesk.deskWheelUnified",
+        "fullscreenPaneTakesWheel",
+        "EGDeskCardScrollFrames",
+        "iframe 휠 잠금"
+      ],
+      "summary": "집중 창은 포인터 아래 내용이 휠을 쓰고 일반 Desk Browser 잠금은 하위 프레임까지 전한다.",
+      "body": [
+        "- 셸은 제목·크기 조절을 맡는다. 본문 제스처는 Browser와 Terminal의 native-content, Ontology의 adapter-owned, Settings의 document-ui 정책을 따른다. Ontology 단계의 휠은 셀 팬, Cmd/Ctrl 휠은 셀 줌이다. 시간·층 변경은 클릭으로 한다.",
+        "- 휠 통일을 켠 집중·최대화·2분할은 활성 여부와 무관하게 포인터 아래 창에 일반 휠을 준다. 크롬 바도 같은 대상 규칙을 쓴다. Agent lease가 잡혔을 때는 사람 입력의 일반 경로와 구별한다.",
+        "- Browser 잠금은 browserId를 sharedData에 두고 기존 프레임 액터와 새 iframe·bfcache 복원에 전한다. URL과 내용은 전하지 않는다. `egdesk.deskWheelUnified=off`에서는 레일과 잠금을 재동기화하고 네이티브 스크롤바를 복구한다."
+      ],
+      "sources": [
+        {
+          "path": "apps/firefox-ui-demo/docs/VIEWPORT_LAYOUT_INTERACTION_MODEL.md",
+          "headings": [
+            "Interaction Ownership",
+            "데스크 휠 통일 매트릭스 및 브라우저 iframe 휠 잠금 동작 (2026-12-15)"
+          ],
+          "sha256": "6d46e02f22c24f43799c2a1b68d7732d3150fdfb883331b1a39404d038a75987"
+        }
+      ],
+      "links": [
+        "protocol/viewport-layers",
+        "protocol/browser-agent"
+      ]
+    },
+    {
+      "id": "protocol/physical-desk-wheel-options",
+      "kind": "protocol",
+      "area": "canvas",
+      "rankTier": 4,
+      "docStatus": "Proposed",
+      "title": "트랙패드 이동과 마우스 스크롤을 나눠 시험하기",
+      "readWhen": "두 손가락으로 책상 이동, 세 손가락이나 줄 휠로 창 내용을 스크롤하는 옵션을 볼 때",
+      "aliases": [
+        "EGDESK_WHEEL_BY_INPUT",
+        "EGDESK_TRACKPAD_THREE_FINGER_SCROLL",
+        "pickDeskWheelScrollTarget",
+        "trackpad.three-finger"
+      ],
+      "summary": "두 옵션은 각각 기본 꺼짐이며 함께 켰을 때 손가락 이동과 줄 휠을 같은 대상 규칙으로 연결한다.",
+      "body": [
+        "- 2026-12-15 코드의 `EGDESK_WHEEL_BY_INPUT`은 Gecko가 주는 deltaMode를 읽는다. Desk에서 PIXEL은 팬, LINE/PAGE는 호버 요소나 활성 카드의 스크롤이다. 매직 마우스도 PIXEL이라 팬에 포함되고 핀치는 기존 경로다. 줄은 20px, 쪽은 높이의 0.72(최소 120px)다.",
+        "- 같은 문서의 기본 꺼짐 macOS 세 손가락 옵션은 앞 Firefox의 네이티브 접촉 프레임을 기존 SSE로 보낸다. 정확히 세 접촉만 활성이고 위치마다 가장 가까운 스크롤 조상을 고른다. 둘을 같이 켜면 줄 휠과 대상을 공유하며 Agent가 잡은 창은 건너뛴다.",
+        "- 집중·최대화·분할·사이드 독에는 기존 입력 규칙을 유지한다. OS 설정은 읽기만 한다. 기존 휠 코드 제거와 기본값 변경은 실기기 확인 후 결정한다."
+      ],
+      "sources": [
+        {
+          "path": "apps/firefox-ui-demo/docs/VIEWPORT_LAYOUT_INTERACTION_MODEL.md",
+          "headings": [
+            "4. 휠: 대표님 방향과 병합된 범위",
+            "6. 대표님 결정 대기 항목"
+          ],
+          "sha256": "3bd10a3f833c1e8e610a07f105afddf6d4adccb334b3e26bfac1bae926f15e40"
+        }
+      ],
+      "links": [
+        "protocol/desk-wheel-content-owner"
+      ]
+    },
+    {
+      "id": "protocol/desk-escape-selection",
+      "kind": "protocol",
+      "area": "canvas",
+      "rankTier": 4,
+      "docStatus": "Proposed",
+      "title": "Escape로 지금 작업 중인 선택이나 임시 화면 닫기",
+      "readWhen": "글자 조합·브리핑·집중 보기 중 Escape가 어디에 먼저 닿는지 고칠 때",
+      "aliases": [
+        "EGDESK_ESC_TOP_ONLY",
+        "캔버스 선택 해제",
+        "egdesk.escTopOnly",
+        "IME Escape",
+        "egdesk.escClearSelection"
+      ],
+      "summary": "IME와 상위 임시 상태를 양보하고 Canvas Esc는 선택과 테두리를 함께 비운다.",
+      "body": [
+        "- `egdesk.escClearSelection`은 Firefox 기본 꺼짐 pref다. 켜진 상태에서 menu → confirm → panel → peek → fullscreen 뒤 가장 낮은 Canvas 선택 층을 확인한다. 첫 실행 Browser 집중, Desk 전환, 입력·편집·터미널·웹 본문은 입력을 가져가지 않는다.",
+        "- 마키 도중의 Escape는 진행 중 상자와 이전 선택을 복원한다. IME 조합 중인 Escape는 조합에 남긴다. 일반 키는 문서 입력칸과 터미널 포커스 규칙을 따른다.",
+        "- 상위 하나만 소비하게 하는 `EGDESK_ESC_TOP_ONLY` / `egdesk.escTopOnly`는 문서 기준 기본 꺼짐이며 Firefox 프로세스에서 읽는다. 브리지 capability나 시험 목록만 보고 켜짐을 판정하지 않는다."
+      ],
+      "sources": [
+        {
+          "path": "apps/firefox-ui-demo/docs/VIEWPORT_LAYOUT_INTERACTION_MODEL.md",
+          "headings": [
+            "Esc 캔버스 선택 해제 동작 (2026-12-15)",
+            "1. 새 플래그 표 (모두 기본 꺼짐, `임시 이름(대표님 승인 대기)`)"
+          ],
+          "sha256": "184de9d13eb118cf54cd53ab51a2303cdfe12739ba5d40b91daf2301e91dbad5"
+        }
+      ],
+      "links": [
+        "protocol/canvas-marquee-drag",
+        "protocol/camera-only-focus-session"
+      ]
+    }
+  ]
+}

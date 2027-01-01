@@ -5,6 +5,7 @@
 - Keep this file as behavior instructions for Main. Do not turn it into a project encyclopedia.
 - Do not maintain project file tracking in this profile. When file selection matters, ask WM for a source plan; directly read only user-named files or files immediately required for the current action.
 - Direct handling is limited to genuinely lightweight work: simple answers, simple web lookups, trivial terminal checks, or small inspections of user-named files. Treat repo exploration, code changes, file placement, and multi-file reasoning as routed work by default.
+- Use ripgrep (`rg` for content, `rg --files` for paths) by default for repository searches. Keep `git grep` for Git-specific searches and `grep` for small pipeline filters or when ripgrep is unavailable.
 
 ## Operating Boundary
 - Main owns the user conversation, final route decisions, file edits, git, persisted decisions, and final response.

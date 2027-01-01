@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 
 const source = fs.readFileSync(new URL('../overlay/JS/eg-desk-surface.uc.js', import.meta.url), 'utf8');
-const start = source.indexOf('  function boardDoneNotice(message) {');
+const start = source.indexOf('  function boardDoneNotice(message');
 const doneNotice = source.slice(start, source.indexOf('\n  }\n', start) + 5);
 
 // Runs the very statement the app runs, with a notice that is on the desk until something takes it away.

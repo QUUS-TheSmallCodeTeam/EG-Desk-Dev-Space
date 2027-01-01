@@ -3,6 +3,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import * as CanvasLayout from '../overlay/resources/EGDeskCanvasLayout.sys.mjs';
+import { createMemoReturn } from '../overlay/resources/EGDeskMemoReturn.sys.mjs';
 import { geckoSkipReason, withHeadlessGecko } from './egdesk-headless-gecko.support.mjs';
 
 const source = readFileSync(new URL('../overlay/JS/eg-desk-surface.uc.js', import.meta.url), 'utf8');
@@ -313,6 +314,27 @@ test('real keys: only a hand that picked cards as cards closes them; every other
         Meta: [0, kept, true], Alt: [0, kept, true], Control: [0, kept, true], Shift: [0, kept, true], heldDown: [1, kept, false], enter: [[0, 0, 1], kept, true],
         syllable: [[1, `${kept}하`, false], [1, `${kept}하`, false], [1, `${kept}하`, false]], next: [0, kept, true], shownLarge: [0, less, true], elsewhere: [[0, 0], kept, false], terminal: [0, true, 0] },
       'the head of a card is pressed while words are being written on it');
+      // A memo left in the middle of the words, to read another card: its head brings the cursor back where it was, and the key is for the words again.
+      assert.deepEqual(await run(String(async () => {
+        const seen = {}, { viewport } = T, memo = document.getElementById('memo'), text = memo.querySelector('.egd-memo-text'), head = memo.querySelector('.egd-card-header'), wasKept = [T.choose, memo.className];
+        /* the memo that is come back to */
+        const farName = memo.querySelector('.egd-card-far-name'); farName.dataset.near = 'true'; memo.classList.add('egd-memo-card'); memo._memoReturn = createMemoReturn(memo, text); text.addEventListener('blur', () => memo._memoReturn.leave());
+        const look = () => [T.closed, text.value, document.activeElement === text];
+        const left = async (away, back = () => T.press(head, () => T.choose('memo'))) => { T.closed = 0; text.value = '금요일 오전'; text.focus(); text.setSelectionRange(3, 3); await away(); await back(); };
+        const page = () => T.press(document.querySelector('#chart .egd-card-body'), () => T.choose('chart'));
+        // As on the Desk: the press on a head moves no focus.
+        const hand = async (moved = 0, flags = {}) => { for (const [Kind, type, dx] of [[PointerEvent, 'pointerdown', 0], [PointerEvent, 'pointerup', moved], [MouseEvent, 'mouseup', moved]]) { head.dispatchEvent(new Kind(type, { bubbles: true, clientX: 9 + dx, clientY: 9, ...flags })); T.choose('memo'); } await T.nap(4); };
+        await left(page); seen.back = [text.selectionStart, ...look()]; T.compose('ㅎ', '하'); T.finish(); seen.goesOn = look(); T.key('Backspace', 8); seen.backspace = look();
+        await left(page); await hand(); T.key('Backspace', 8); seen.pressedAgain = look();
+        await left(() => T.press(viewport, () => T.choose())); T.key('Backspace', 8); seen.bareDesk = look();
+        await left(page, () => T.press(head, () => T.choose('memo', 'chart'), 2)); seen.otherButton = look();
+        await left(page, () => hand(40)); seen.moved = look(); await left(page, () => hand(0, { shiftKey: true })); seen.withShift = look();
+        // From far away only its large name can be read.
+        delete farName.dataset.near; await left(page); seen.fromFar = look();
+        memo.className = wasKept[1]; delete memo._memoReturn; viewport.focus();
+        return seen;
+      }).replace('/* the memo that is come back to */', () => String(createMemoReturn))), { back: [3, 0, kept, true], goesOn: [0, '금요일하 오전', true], backspace: [0, kept, true],
+        pressedAgain: [1, kept, false], bareDesk: [1, kept, false], otherButton: [0, kept, false], moved: [0, kept, false], withShift: [0, kept, false], fromFar: [0, kept, false] }, 'a memo that is come back to');
       assert.deepEqual(await run(async () => {
         const seen = [], chart = document.getElementById('chart'), memo = document.getElementById('memo');
         chart.dataset.lost = '1'; await T.pick('chart'); seen.push(T.back());

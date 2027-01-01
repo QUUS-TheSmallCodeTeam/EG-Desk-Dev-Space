@@ -1131,12 +1131,14 @@ export function createCardChromeOverlaysController({
     const hasBarForCard = (card) => (shared?.eligibleCardIds
       ? shared.eligibleCardIds.has(card.id)
       : (sharedChromeBarCards ? sharedChromeBarCards.has(card) : checkCardHasVisibleChromeBar(card)));
+    // With the one bar at the top edge of the screen no card carries a bar of its own, so the ground above a front card hides nothing behind it.
+    const barsOnCards = doc.documentElement?.getAttribute?.('data-egd-edge-context-bar') !== '1';
     const barHeightForCard = (card) => {
       if (card?.id && typeof sharedChromeBarHeights?.get === 'function') {
         const h = sharedChromeBarHeights.get(card.id);
         if (Number.isFinite(h) && h >= 0) return h;
       }
-      return CARD_CHROME_BAR_HEIGHT_PX;
+      return barsOnCards ? CARD_CHROME_BAR_HEIGHT_PX : 0;
     };
     const barMinWidthForCard = (card, barH) => {
       if (card?.id && typeof sharedChromeBarMinWidths?.get === 'function') {
@@ -1229,7 +1231,7 @@ export function createCardChromeOverlaysController({
       }
     }
     // The top-center bar holds the selected card's actions; nothing floats over the card then.
-    const quickbarHiddenByEdgeBar = doc.documentElement?.getAttribute?.('data-egd-edge-context-bar') === '1';
+    const quickbarHiddenByEdgeBar = !barsOnCards;
     const showQuickbar = Boolean(
       activeQuickbarTarget && activeVisibleForQuickbar && quickbarLookAllowed() && !blocked && !quickbarHiddenByZoom && !quickbarHiddenByChromeBar && !quickbarHiddenByEdgeBar && !activeIsFullscreen,
     );

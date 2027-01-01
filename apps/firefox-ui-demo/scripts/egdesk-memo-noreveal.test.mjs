@@ -1,6 +1,6 @@
 // Round p batch 11 lane MEMONOREVEAL (Desk experience first, P11): a memo made by talk never moves the camera. When it lands off screen the FLY dot ends at the screen edge
 // on the line to it. Holds: (1) the talk path never calls revealPlacedCanvasCard (static + behaviour with a stubbed placement off screen); (2) pure edge-point geometry;
-// (3) an on-screen memo is flown to as before; (4) the hand-made memo still reveals; (5) off-identity against the base via git show of the lane commit; (6) hook scope.
+// (3) an on-screen memo is flown to as before; (4) the Dock memo also keeps the camera; (5) off-identity against the base via git show of the lane commit; (6) hook scope.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
@@ -95,9 +95,10 @@ test('memoFlyStart passes the safe rect as the edge; no new time or colour', () 
   assert.match(fl, /edge: \(\) => safeViewportRect\(\)/);
   assert.doesNotMatch(fl, /\b\d+\s*ms\b|setTimeout|#[0-9a-fA-F]{3,6}\b|rgba?\(/);
 });
-test('the hand-made memo still reveals; the other reveals are untouched', () => {
-  const own = js.slice(js.indexOf('const root = spawnMemoCard({ point, target });') - 900, js.indexOf('const root = spawnMemoCard({ point, target });') + 300);
-  assert.match(own, /revealPlacedCanvasCard\(root, placement, \{ kind: 'memo' \}\)/);
+test('the Dock memo stays in view without revealing or scrolling', () => {
+  const own = decl('spawnMemoFromDock', js);
+  assert.doesNotMatch(own, /revealPlacedCanvasCard|setCanvasPanTarget/);
+  assert.match(own, /focus\(\{ preventScroll: true \}\)/);
 });
 test('flag-off identity: outside the marked sections the lane commit equals the base (git show)', (t) => {
   const lane = LANE.startsWith('LANE_') ? null : gitFile(LANE, JS_REL), base = gitFile(BASE, JS_REL);

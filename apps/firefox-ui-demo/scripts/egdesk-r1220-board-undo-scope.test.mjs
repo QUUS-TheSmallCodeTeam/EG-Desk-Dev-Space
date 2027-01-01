@@ -22,7 +22,7 @@ function buildUndoAndConnectHarness() {
 
   const connectStart = SURFACE_SRC.indexOf("    if (op === 'connect') {");
   assert.notEqual(connectStart, -1, 'must find op === connect');
-  const connectEnd = SURFACE_SRC.indexOf("    if (op === 'annotate') {", connectStart);
+  const connectEnd = SURFACE_SRC.indexOf("    if (op === 'annotate' || op === 'annotate_target') {", connectStart);
   assert.notEqual(connectEnd, -1, 'must find op === annotate');
   const connectBlock = SURFACE_SRC.slice(connectStart, connectEnd);
 
@@ -74,6 +74,8 @@ function buildUndoAndConnectHarness() {
       const op = 'connect';
       const enforceVpcBoardScope = () => null;
       const safeUndoGroupId = () => 'ugrp-connect-' + (++seq);
+      const rollbackBoardId = null, hand = null, agent = null, whereLaid = () => ({});
+      const isDeskCanvasCard = () => true; // every card joined here is on the desk
       const sanitizeDeskSafeId = (v) => (typeof v === 'string' && v.trim() ? v.trim() : null);
       const stripProtoKeys = (v) => JSON.parse(JSON.stringify(v));
       ${connectBlock}

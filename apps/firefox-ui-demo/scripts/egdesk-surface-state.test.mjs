@@ -2328,7 +2328,7 @@ test('human Chat Dock open after initial Browser focus and zoom-out focuses only
   const compactBody = surfaceSource.match(/    const focusChatDockIfCompact = card => \{([\s\S]*?)\n    \};/)?.[1];
   const dockStart = surfaceSource.indexOf('  function buildDock() {');
   const dockEnd = surfaceSource.indexOf('    const divider =', dockStart);
-  const dockBody = surfaceSource.slice(dockStart, dockEnd).match(/onclick: \(\) => \{([\s\S]*?)\n\s*\},\n\s*\}, el\('span', \{ class: 'egd-dock-icon' \}/)?.[1];
+  const dockBody = surfaceSource.slice(dockStart, dockEnd).match(/onclick: \(ev\) => \{([\s\S]*?)\n\s*\},\n\s*\}, el\('span', \{ class: 'egd-dock-icon' \}/)?.[1];
   assert.ok(projectionBody && compactBody && dockBody, 'use the production Dock and semantic-projection paths');
 
   const fitBody = surfaceSource.match(/  function fitCodexChatCardToReadableViewport\(card, safe, bodyFontPx\) \{([\s\S]*?)\n  \}/)?.[1];
@@ -6482,7 +6482,7 @@ test('File UI transport preserves sanitized native partial-file warning details'
 
 test('Chat card header drag has its own pan handler and does not move the card while panning', () => {
   const cardStart = surfaceSource.indexOf('  function spawnCodexChatCard(');
-  const interactionStart = surfaceSource.indexOf('    const activateCard = () => {', cardStart);
+  const interactionStart = surfaceSource.indexOf('    const activateCard = (options) => {', cardStart);
   const interactionEnd = surfaceSource.indexOf('    installCardHeaderFullscreenToggle(card, header);', interactionStart);
   assert.ok(cardStart >= 0 && interactionStart > cardStart && interactionEnd > interactionStart);
   const build = compileFunction(`${surfaceSource.slice(interactionStart, interactionEnd)}\nreturn { get drag() { return drag; } };`,
@@ -11845,7 +11845,7 @@ test('Dock tool ids keep the selection pointer apart from the arrow mark', () =>
   const tools = productionDockCenter();
   assert.deepEqual(tools.map(tool => tool.id),
     ['select', 'hand', 'pencil', 'square', 'ellipse', 'line', 'arrow', 'label', 'highlight']);
-  assert.deepEqual(tools.map(tool => tool.label), ['선택', '이동', '펜', '사각형', '원', '선', '화살표', '글자', '강조']);
+  assert.deepEqual(tools.map(tool => tool.label), ['선택', '책상 이동', '펜', '사각형', '원', '선', '화살표', '글자', '강조']);
   assert.equal(new Set(tools.map(tool => tool.id)).size, tools.length);
   assert.deepEqual(tools.filter(tool => tool.active).map(tool => tool.id), ['select']);
   assert.match(surfaceSource, /\n    activeTool: 'select',\n/, 'the Desk opens with the selection pointer');
@@ -11876,10 +11876,11 @@ test('Dock tool ids keep the selection pointer apart from the arrow mark', () =>
   assert.equal(tool.shapeTypeForTool('select'), 'rect', 'the legacy fallback shape is unchanged');
 });
 
-test('the eight-button Dock with its current-tool button fits a 600px window without scrolling any tool away', () => {
+test('the Dock with its named windows and its current-tool button fits a 600px window without scrolling any tool away', () => {
   // The breakpoint can be split across Focus and Dock blocks. Cascade only
   // the exact Dock selectors, in source order, across all matching blocks.
-  const narrow = readCssRules(surfaceCss).filter(rule => rule.media.length === 1 && rule.media[0] === '(max-width: 700px)');
+  const rules = readCssRules(surfaceCss);
+  const narrow = rules.filter(rule => rule.media.length === 1 && rule.media[0] === '(max-width: 700px)');
   const declarations = selector => Object.fromEntries(narrow.filter(rule => rule.selectors.includes(selector)).flatMap(rule => rule.declarations));
   const px = (body, property) => {
     assert.match(body[property] || '', /^\d+px$/, `${property} keeps an explicit pixel size`);
@@ -11888,14 +11889,18 @@ test('the eight-button Dock with its current-tool button fits a 600px window wit
   const dock = declarations('#egd-dock');
   const group = declarations('.egd-dock-group');
   const button = declarations('.egd-dock-btn');
-  // Open windows | 선택·이동·current drawing tool·새 카드 | close.
+  // Open windows, each with its name | 선택·이동·current drawing tool·다른 카드와 도구 | close.
   const counts = [DockLayout.DOCK_OPEN_ITEMS.length, DockLayout.DOCK_TOOL_ITEMS.length + 2, DockLayout.DOCK_CLOSE_ITEMS.length];
-  assert.deepEqual(counts, [4, 4, 1]);
+  assert.deepEqual(counts, [3, 4, 1]);
+  const named = Object.fromEntries(rules.filter(rule => !rule.media.length && rule.selectors.includes(':root.egd-design-virtual #egd-dock .egd-dock-left > .egd-dock-btn'))
+    .flatMap(rule => rule.declarations));
+  const nameSize = Number.parseFloat(surfaceCss.match(/--egd-text-sm: (\d+)px;/)?.[1]);
+  // A letter is never wider than its size, so this is the widest the names can be drawn.
+  const names = DockLayout.DOCK_OPEN_ITEMS.reduce((sum, item) => sum + px(named, 'gap') + item.label.length * nameSize + 2 * px(named, 'padding-inline'), 0);
   const dividerGap = Number.parseFloat(surfaceCss.match(/--egd-dock-sep-gap: (\d+)px;/)?.[1]);
   assert.match(surfaceCss, /\.egd-dock-divider \{\n  width: 1px;\n  height: var\(--egd-dock-sep-height\);\n  margin: 0 var\(--egd-dock-sep-gap\);/);
-  const width = counts.reduce((sum, count) => sum + count * px(button, 'width') + (count - 1) * px(group, 'gap'), 0)
+  const width = counts.reduce((sum, count) => sum + count * px(button, 'width') + (count - 1) * px(group, 'gap'), names)
     + 2 * (1 + 2 * dividerGap) /* dividers */ + 4 * px(dock, 'gap') + 2 * px(dock, 'padding-inline') + 2 /* border */;
-  assert.equal(width, 313);
   assert.ok(width <= 600 - 16, `${width}px Dock fits calc(100vw - 16px)`);
 });
 
@@ -12105,13 +12110,13 @@ test('resolveViewportBoard ranks the Board in view and counts the others', () =>
   assert.deepEqual(ties.visibleIds, ['first', 'second'], 'equal overlap keeps region order');
 });
 
-test('production top-bar Board name reads "이름 · +N" and "EG-Desk" when no Board is in view', () => {
+test('production top-bar Board name is the Board\'s own, and "EG-Desk" when no Board is in view', () => {
   const body = topLevelFunction('viewportBoardLabel');
   assert.ok(body);
   const state = { boards: { projections: { a: { title: '5월 월간 리포트' }, b: { title: 'UI 리뷰' }, c: { title: '자료' } } } };
   const label = compileFunction(`${body}\nreturn viewportBoardLabel;`, ['state', 'viewportBoardResolution'])(state, () => null);
   assert.deepEqual(label({ primaryId: 'a', visibleIds: ['b', 'a', 'c'], extraCount: 2 }),
-    { text: '5월 월간 리포트 · +2', title: '화면의 보드: UI 리뷰, 5월 월간 리포트, 자료' });
+    { text: '5월 월간 리포트', title: '화면의 보드: UI 리뷰, 5월 월간 리포트, 자료' });
   assert.deepEqual(label({ primaryId: 'a', visibleIds: [], extraCount: 0 }), { text: '5월 월간 리포트', title: '5월 월간 리포트' });
   assert.deepEqual(label({ primaryId: null, visibleIds: [], extraCount: 0 }),
     { text: 'EG-Desk', title: '화면에 보이는 보드가 없습니다' });
@@ -12957,8 +12962,13 @@ test('the camera follows a View placed outside the view unless a restore or anot
   state.panTarget = { x: 0, y: 0 };
   state.agenda.restoreInProgress = true;
   follow(card, { x: 1300, y: 100, inView: false });
-  timers.shift()();
+  assert.equal(timers.length, 0, 'never schedules during Desk restore');
   assert.equal(pans.length, 1, 'never during Desk restore');
+  state.agenda.restoreInProgress = false;
+  follow(card, { x: 1300, y: 100, inView: false });
+  state.agenda.restoreInProgress = true;
+  timers.shift()();
+  assert.equal(pans.length, 1, 'never fires if Desk restore starts before timer');
 });
 
 test('a new Chat opens wholly inside the visible area, clear of the Dock, even when large Views fill the view', () => {
@@ -18678,14 +18688,16 @@ function browserAgentControlHarness(cardId = 'browser-a', agentCameraFollow = nu
   const block = new Function('card', 'window', 'document', 'SurfaceState', 'browserToolCardPermission', 'agentBadge', 'agentHandButton',
     'menuButton', 'browserAgentHistory', 'el', 'deskIcon', 'closeBrowserMenu', 'recordBrowserAgentAction', 'agentActionSeq',
     'browserState', 'state', 'browserDisplayHost', 'revokeBrowserToolCard', 'agentProjection', 'showBrowserMenu',
-    'createBrowserToolDialogObserver', 'xulBrowser', 'browserToolRunBindings', 'browserToolCancelledRuns',
+    'createBrowserToolDialogObserver', 'xulBrowser', 'browserToolRunBindings', 'browserToolCancelledRuns', 'runtime',
     `${blockSource}\nreturn { agentControl, refreshAgentControl, startAgentToolActivity, agentUserHold, pauseAgentControl,
       handBackAgentControl, endAgentHold, toggleAgentTimeline, disposeAgentControl };`)(
     card, window, document, Surface, transport.browserToolCardPermission, agentBadge, agentHandButton, menuButton,
     ({ limit } = {}) => structuredClone(history.slice(-limit)), el, () => el('svg'), () => {}, entry => history.push(entry), 0,
     { uri: 'https://shop.example/cart' }, state, url => new URL(url).hostname,
     cardId => { revokes.push(cardId); return transport.revokeBrowserToolCard(cardId); }, { invalidate() {} },
-    (anchor, options) => { menus.push([anchor, options]); }, transport.createBrowserToolDialogObserver, browser, maps.runBindings, maps.cancelled);
+    (anchor, options) => { menus.push([anchor, options]); }, transport.createBrowserToolDialogObserver, browser, maps.runBindings, maps.cancelled,
+    // A Card with no hold carried over from an earlier window.
+    null);
   if (BrowserGrant) {
     const browserState = { uri: current.url, history: ['https://shop.example/guide', current.url], historyIndex: 1 };
     const historySource = [
@@ -20724,20 +20736,33 @@ test('CTX-04: context.bound keeps the resolver record, and the activity record s
     boardTitleFor: id => id === 'agenda-sales' ? '영업' : null });
   assert.equal(view.title, '이번에 Agent가 볼 자료 · 고른 이유');
   assert.equal(view.boardText, '지금 보드 · 영업');
-  assert.deepEqual(view.rows.map(row => [row.label, row.reasonText, row.scoreText, row.chosen]), [
-    ['보고서.md · 작업사본', '지금 보고 있는 카드 · 지금 보드에 있는 카드', '점수 70', true],
-    ['메모', '직접 고른 자료', '점수 100', false],
-    ['a.txt', '직접 고른 자료', null, false],
-  ], 'chosen and explicit sources with reasons and scores; a card gone from the screen keeps its capture name');
+  assert.deepEqual(view.rows.map(row => [row.label, row.reasonText, row.chosen]), [
+    ['보고서.md · 작업사본', '지금 보고 있는 카드 · 지금 보드에 있는 카드', true],
+    ['메모', '직접 고른 자료', false],
+    ['a.txt', '직접 고른 자료', false],
+  ], 'chosen and explicit sources with reasons in words; a card gone from the screen keeps its capture name');
+  assert.deepEqual(Chat.contextResolverRecordView({ ...resolver, candidates: [{ ...resolver.candidates[0], reasons: ['unheard'] }] }).rows.map(row => [row.label, row.reasonText]), [['지금은 없는 카드', '']],
+    'one that is gone and has no name says only that, and a reason that has no words is left out');
   assert.equal(view.summary, '추천 2개 중 1개를 골라 붙였습니다');
   assert.equal(Chat.contextResolverRecordView(null), null);
+  const attached = label => ({ sourceId: `source-${label}`, label, sourceRef: { viewId: 'egd-memo-3' } });
+  const byHand = (label, labelFor) => Chat.contextResolverRecordView({ ...resolver, candidates: [] }, { captures: [attached(label)], labelFor }).rows.map(row => [row.ref, row.label]);
+  assert.deepEqual(byHand('메모 · 어제 쓴 말', () => '오늘 고친 말'), [['egd-memo-3', '오늘 고친 말']], 'what a person attached leads to its card too, by the name it has now');
+  assert.deepEqual(byHand('메모 · 어제 쓴 말', () => null), [['egd-memo-3', '메모 · 어제 쓴 말']]);
+  assert.deepEqual(byHand('카드', () => null), [['egd-memo-3', '지금은 없는 카드']], 'a recorded name that says no more than that it was a card is none');
 
-  const section = compileFunction(`${declaration('contextResolverRecordSection')}\nreturn contextResolverRecordSection;`, ['el', 'ChatState', 'document', 'contextCandidateLabel', 'contextBoardTitle'])(
+  const section = compileFunction(`${declaration('contextResolverRecordSection')}\nreturn contextResolverRecordSection;`, ['el', 'ChatState', 'document', 'deskThingName', 'contextBoardTitle'])(
     contextEl(), Chat, { getElementById: () => null }, () => null, id => id === 'agenda-sales' ? '영업' : null)({ runId: 'turn', contextResolver: resolver, contextCaptures: captures });
   assert.equal(section.dataset.testid, 'chat-context-resolver');
   assert.deepEqual(section.testid('chat-context-resolver-row').map(row => row.dataset.chosen), ['true', 'false', 'false']);
-  for (const hidden of ['/Users/', 'egd-', 'explicit', 'focused', contextResolutionId, 'digest']) assert.ok(!section.textContent.includes(hidden), `${hidden} is not on screen`);
-  assert.equal(compileFunction(`${declaration('contextResolverRecordSection')}\nreturn contextResolverRecordSection;`, ['el', 'ChatState', 'document', 'contextCandidateLabel', 'contextBoardTitle'])(
+  const board = section.children.find(line => line.textContent === '지금 보드 · 영업');
+  assert.deepEqual([board, ...section.testid('chat-context-resolver-row')].map(line => line.dataset.egdLeads ?? null), ['board:agenda-sales', 'card:egd-file-card-2', 'card:egd-shape-9', null], 'pointed at, a line shows the Board or the card it is about');
+  for (const hidden of ['/Users/', 'egd-', 'explicit', 'focused', contextResolutionId, 'digest', '점수']) assert.ok(!section.textContent.includes(hidden), `${hidden} is not on screen`);
+  const thing = (kinds, held = {}) => ({ classList: { contains: name => kinds.split(' ').includes(name) }, querySelector: () => held.words ? { textContent: held.words } : null, ...held });
+  const deskThingName = compileFunction(`${declaration('deskThingName')}\nreturn deskThingName;`, ['MemoState', 'focusSwitcherCardTitle', 'minimapEntityTitle'])(Memo, () => '견적 세 곳.xlsx', () => '사각형');
+  assert.deepEqual([thing('egd-canvas-card egd-memo-card', { _memoRecord: { text: '\n보험을 넣으면 순서가 바뀜\n둘째 줄' } }), thing('egd-canvas-card egd-file-card'), thing('egd-canvas-shape', { words: ' 확인할 곳 ' }), thing('egd-canvas-shape'), null].map(deskThingName),
+    ['보험을 넣으면 순서가 바뀜', '견적 세 곳.xlsx', '확인할 곳', '사각형', null], 'a thing on the Desk goes by its title or its first line');
+  assert.equal(compileFunction(`${declaration('contextResolverRecordSection')}\nreturn contextResolverRecordSection;`, ['el', 'ChatState', 'document', 'deskThingName', 'contextBoardTitle'])(
     contextEl(), Chat, { getElementById: () => null }, () => null, () => null)({ runId: 'turn', contextResolver: null }), null);
   const panel = surfaceSource.match(/  function renderCodexActivityPanel\(\) \{([^]*?)\n  \}/)?.[1];
   assert.ok(panel.indexOf('contextResolverRecordSection(run)') > panel.indexOf('ChatState.toolCeilingRunLine(run)'));
@@ -21118,7 +21143,7 @@ test('Board saves keep versions: a 409 never overwrites, the list reads 직접 �
   assert.equal((await sync.boardRevisions('agenda-none')).missing, true);
 
   // saveCurrentAgendaState hands each saved Board to the store; a conflict opens the choice.
-  assert.match(storeDeclaration('saveCurrentAgendaState'), /if \(!writeAgendaStoreAndSync\(store\)\) return null;\n[^\n]*\n    void syncBoardToStore\(agendaId, snapshot, store\.meta\[agendaId\]\.title\);/);
+  assert.match(storeDeclaration('saveCurrentAgendaState'), /if \(!writeAgendaStoreAndSync\(store\)\) \{ boardNotice\([^\n]*\); return null; \}\n[^\n]*\n    void syncBoardToStore\(agendaId, snapshot, store\.meta\[agendaId\]\.title\);/);
   const shown = [];
   const syncBoard = compileFunction(`let boardCanvasExportRef = null;\n${storeDeclaration('syncBoardCanvasExport')}\n${storeDeclaration('syncBoardToStore')}\nreturn syncBoardToStore;`, ['deskStoreSync', 'showBoardConflict', 'document', 'loadBoardHistory', 'BoardAgentAsk'])(
     () => ({ saveBoard: async (boardId, body, options) => (boardId === 'agenda-a' ? { stored: 'prefs', conflict: true, headRevision: 6 } : { stored: 'both', revision: 2, options }) }),
@@ -23311,7 +23336,7 @@ test('explicit Files Dock/sidebar open waits for successful new-card readiness o
   });
   const dockStart = surfaceSource.indexOf('  function buildDock() {');
   const dockBody = surfaceSource.slice(dockStart, surfaceSource.indexOf('    const divider =', dockStart))
-    .match(/onclick: \(\) => \{([\s\S]*?)\n\s*\},\n\s*\}, el\('span', \{ class: 'egd-dock-icon' \}/)?.[1];
+    .match(/onclick: \(ev\) => \{([\s\S]*?)\n\s*\},\n\s*\}, el\('span', \{ class: 'egd-dock-icon' \}/)?.[1];
   assert.ok(dockBody);
   let explicitCalls = 0;
   compileFunction('return () => {' + dockBody + '};', ['kind', 'item', 'openFileFromUserAction'])(
@@ -23327,7 +23352,7 @@ test('explicit Files Dock/sidebar open waits for successful new-card readiness o
 test('IDE Dock routes only to the Board project entry and retains the IDE identity', () => {
   const start = surfaceSource.indexOf('  function buildDock() {');
   const dockSource = surfaceSource.slice(start, surfaceSource.indexOf('    const divider =', start));
-  const dockBody = dockSource.match(/onclick: \(\) => \{([\s\S]*?)\n\s*\},\n\s*\}, el\('span', \{ class: 'egd-dock-icon' \}/)?.[1];
+  const dockBody = dockSource.match(/onclick: \(ev\) => \{([\s\S]*?)\n\s*\},\n\s*\}, el\('span', \{ class: 'egd-dock-icon' \}/)?.[1];
   assert.ok(dockBody);
   let ideCalls = 0, fileCalls = 0, hudCalls = 0;
   compileFunction('return () => {' + dockBody + '};',

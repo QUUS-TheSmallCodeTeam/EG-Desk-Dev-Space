@@ -31,6 +31,37 @@ The reader combines common and Antigravity hook counts for the same canonical
 checkout and exact ontology path over the last 14 UTC dates. It shows the
 query time in Korea Standard Time. Moving the timeline leaves this period fixed.
 
+Each recorded time places its objects on a virtual plane above a physical
+plane. One shared viewpoint moves both planes together. Choosing a physical
+object lowers the viewpoint and never swaps the planes. Other times stand
+beside the selected one as tilted sheets.
+
+Enter an object to open its immediate children. Deeper parts appear when you
+enter the child that holds them. The path above the scene shows where you are,
+and `↖ 전체 보기` returns to the whole scene. When a layer has more than four
+children, the scene shows as many 48-pixel places as fit, with a minimum of
+two. A control such as `+3 1/2` gives the number still hidden and the current
+page. Press it to turn to the next group. A `--this-mac` file holds one
+capture, so its path row has no `↖ 전체 보기`.
+
+A workspace record can hold two or more physical devices (`role: 'host'`).
+The scene gives each device its own column, with the same share of the width
+on both planes, so its virtual parts stand above that device alone. When a
+column is too narrow, its parts take more lines inside it. A connector from
+the second line or below runs down beside the column and never passes behind
+another part. The header gives the count, such as `기기 2대`.
+
+- Each role must appear once per device, and each part must belong to exactly
+  one device. A record that leaves an owner open, or links parts across
+  devices with `runs_on`, never opens as this section.
+- Evidence and pins follow the exact part and add the device name, as in
+  `part · device`. Devices that share a name are numbered by their place in
+  the record.
+- Matching, the six-dot comparison handles and stacking `활성` on `승인` stay
+  off, because the record has no single owner for its settings and checks.
+- The time slider still works. While you drag it, only the name of that time
+  appears, and the scene opens when you release it.
+
 Drag `활성` onto `승인` to compare counts and reveal the activity folder.
 It counts guidance preparation, directive replacements, delegation checks
 and conflict warnings. Compare two sheets in the bundle for prompt preparation,
@@ -42,7 +73,8 @@ public snapshots readable.
 
 To save an interactive HTML file, run one command from `apps/firefox-ui-demo`
 with the project Node runtime. Set `OUT` to an existing directory's absolute
-path. Each command requires a new filename.
+path, without `..` or symbolic links. The macOS system links `/tmp`, `/var`
+and `/etc` are allowed. Each command requires a new filename.
 
 ```sh
 node scripts/egdesk-ontology-reader-export.mjs "$OUT/reader.html"
@@ -94,11 +126,22 @@ An observation can predate the setup that includes it. When two setups
 reuse one device observation, the note shows its time once. Matching
 times alone cannot link separate records or prove device continuity.
 
+Three commands save a private copy of one conversation that has opted in.
+Use `decision-session reader` for Codex, `antigravity-trace reader` for
+Antigravity and `claude-trace reader` for Claude Code. A copy holds event
+times and public compositions, plus the delivered edition numbers when a
+receipt confirms them. It never holds the conversation text. The Claude Code
+command first checks that this reader can show every submission time.
+Otherwise it reports the reason and saves no file. The
+[development wiki instructions](../../../plugins/egdesk-dev-wiki/README.md)
+cover consent and setup.
+
 ## Capability evidence
 
 `GET /ontology/capabilities` reads public records for the bridge checkout
 under the existing loopback, profile and token checks. The response contains
-`graphHash`, `records` and `conflicts`. Use that revision for a write.
+`graphHash`, `records`, `conflicts` and `sourceConflicts`. Use that revision
+for a write.
 Send exactly one of these JSON objects to `POST /ontology/capabilities`.
 
 - `{ "expectedGraphHash": "…", "inspectHooks": "antigravity" }` checks the
@@ -110,6 +153,36 @@ Send exactly one of these JSON objects to `POST /ontology/capabilities`.
   a document claim or a plan. A client cannot submit an observation through
   this path. Host instruments can record explicitly measured state through
   `OntologyStore.recordCapability`.
+
+A host can also call `inspectHookSettings(provider, root)` to read the project
+settings of a checkout. The HTTP route does not expose this check.
+
+| Provider | Files read |
+|---|---|
+| `codex` | `.codex/hooks.json` |
+| `antigravity` | `.agents/hooks.json` |
+| `claude` | `.claude/settings.json` and `.claude/settings.local.json` |
+
+The result has target `workspace-settings` and source `inspection`. Its state
+is `yes` when a development wiki hook is declared and enabled, or `unknown`
+otherwise. For `claude`, hook entries from both files count. If both set
+`disableAllHooks`, the local file wins. One of the two files is enough, but
+every file present must be readable. A linked file, invalid JSON, a
+`disableAllHooks` value that is not a boolean, or a file over 64 KiB makes the
+source unavailable. So does having no file. User and managed settings, trust
+and execution remain unknown.
+
+Run `egdesk-dev-wiki capability-sync` in the checkout being measured to
+preview this Mac's hardware, macOS, and the Codex, Claude and Antigravity
+hook declarations. Use `--ontology-dir` with `--profile` to select the
+development ontology explicitly. Add `--apply` to record those observations.
+
+`egdesk-dev-wiki capability-sync --codex-list` asks a fresh Codex app
+server which hooks it lists, trusts and enables in this checkout. It records
+these three counts separately from the settings inspection when run with
+`--apply`. An incomplete query leaves the previous observations intact.
+Neither check approves hooks or shows whether a running conversation
+received their output. Check delivery against the actual turn separately.
 
 The `record` fields are `feature`, `target`, `provider`, `version`,
 `environment`, `aspect`, `layer`, `kind`, `source`, `state`, `at`,
@@ -126,12 +199,20 @@ provider, version, environment, aspect and physical or virtual layer scope
 each subject. A source statement has no occurrence. Observations and plans
 use a composite snapshot and its root occurrence. Replacing a record keeps
 the previous one as past. Read time and status from the current rows.
-Only opposite, known document and observation states for the same current
-subject produce a conflict. A past document and a future plan can coexist
-with a current observation.
+
+Each observation source has its own revision history, so two instruments can
+both hold a current record for one subject. Conflict checks take the newest
+current record from each source. Opposite known states produce one of three
+kinds: `claim_vs_observation`, `claim_vs_claim` or `observation_vs_observation`.
+Each `sourceConflicts` entry gives the `subjectId`, the `kind`, and the
+`source`, `state` and `observedAt` of its `left` and `right` sides. `conflicts`
+keeps the original pairs of claim and observation IDs. Plans, past records,
+stale records, simulations and `unknown` states never conflict. A past
+document and a future plan can coexist with a current observation.
 
 For a current manifest observation the reader compares the file with the
-original bytes and the declared state. A current README claim about the
+original bytes and the declared state. A current `workspace-settings`
+inspection gets the same check. A current README claim about the
 `egdesk-dev-wiki` checkout uses the digest of `plugins/egdesk-dev-wiki/README.md`.
 Manual, README and release note revisions have independent histories.
 A changed or unavailable local source sets
@@ -139,8 +220,9 @@ A changed or unavailable local source sets
 current conflict checks. The development wiki repeats the check when a hook
 or explicit lookup requests evidence. Neither reader executes a command.
 
-A host can call `recordCapabilitySnapshot` to group positive observations
-or positive plans into one explicitly identified system. Supply
+A host can call `recordCapabilitySnapshot` to group observations or plans
+into one explicitly identified system. An observed part can be `yes`, `no`
+or `unknown`. A planned part must be `yes`. Supply
 `{ subject, concept, layer, timeSlice, parts, expectedGraphHash }`. The
 workspace and stable `subject` key identify the system across versions.
 `concept` names a reusable concept. The separate, more specific identity
@@ -178,8 +260,9 @@ The key names a role in the system. The parent is an earlier part key
 or null for the root.
 Different roles may refer to the same concept. Each occurrence points
 to the supporting observation or plan through a `refers_to` edge.
-Missing, negative, simulated, private and document-only evidence cannot
-supply a measured part. The composition records the time of its newest
+Missing, stale, simulated, private and document-only evidence cannot
+supply a measured part. A measured `no` or `unknown` keeps its place in the
+composition with that state. The composition records the time of its newest
 supporting evidence. A newer present preserves the previous composition
 as a past snapshot. The recorded basis of a plan stays attached to its
 original snapshot. When backfilling history, pass an explicit
@@ -209,6 +292,19 @@ data into the user's store, migrate the source, or change the saved graph.
 The reader shows only complete public compositions and independently
 verified observations. It displays declaration records separately from a
 session's hook list. Neither one establishes that a hook ran.
+
+The same view checks each part of an open plan against the current
+composition of that system. The part's `readerEvidence` entry carries one
+`planStatus`, computed for each read and never stored.
+
+- `matched` means that a later measurement in the same role and scope reads
+  `yes`. A plan for `execution` needs a `runtime` measurement.
+- `verified_absent` means that such a measurement reads `no`.
+- `unobserved` covers everything else, including missing, `unknown` or earlier
+  evidence and evidence for another version.
+
+`planComparison` counts matched parts and relations. It is absent until a
+comparable later composition exists. An absent count is not a failed plan.
 
 The list view follows explicit time links between occurrences. A shared
 concept can have several locations, and a record on only one side of a

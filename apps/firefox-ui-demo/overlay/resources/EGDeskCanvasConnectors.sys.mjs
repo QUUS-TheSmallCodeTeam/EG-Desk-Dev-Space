@@ -17,6 +17,7 @@ export const CANVAS_CONNECTOR_LABEL_MAX_LEN = 32;
 export const CANVAS_CONNECTOR_STATES = Object.freeze(['idle', 'active', 'done', 'blocked', 'cancelled']);
 export const CANVAS_CONNECTOR_DIRECTIONS = Object.freeze(['forward', 'bidirectional']);
 export const CANVAS_CONNECTOR_KINDS = Object.freeze(['causal', 'deliverable', 'reference', 'flow']);
+const CONNECTOR_KIND_LABELS = Object.freeze({ causal: '인과', deliverable: '전달', reference: '참조', flow: '흐름' });
 export const CANVAS_CONNECTOR_SIDES = Object.freeze(['left', 'right', 'top', 'bottom']);
 export const CANVAS_CONNECTOR_STATE_LABELS = Object.freeze({
   idle: '대기',
@@ -872,7 +873,7 @@ export function layoutConnectorLabelPills(entries = []) {
       continue;
     }
     if (!labelStr.trim()) continue;
-    const estWidth = Math.max(44, Math.min(180, labelStr.length * 9 + 20));
+    const estWidth = connectorNameWidth(labelStr);
     const estHeight = 36;
     let x = round1(entry.midpoint.x);
     let y = round1(entry.midpoint.y);
@@ -946,8 +947,7 @@ export function resolveConnectorPillPlacement(geom, rawPillPos, {
   }
 
   const labelText = String(label || '');
-  const rawW = Math.max(48, Math.min(180, labelText.length * 9 + 28));
-  const estW = maxWidthPx > 0 ? Math.min(rawW, maxWidthPx) : rawW;
+  const estW = connectorNameWidth(labelText, maxWidthPx);
   const estH = 24;
   const minZoom = Number.isFinite(lowZoomMin) && lowZoomMin > 0 && lowZoomMin <= 1 ? lowZoomMin : 0.25;
   const maxLiftWorld = tightLiftPx / minZoom;
@@ -1059,9 +1059,8 @@ export function computeConnectorPillWorldBox(pillPlacement, {
     else if (below && screenBelow) baseY += tightLiftPx / safeZoom - tightLiftPx;
   }
   const labelText = String(label || '');
-  const rawW = Math.max(48, Math.min(180, labelText.length * 9 + 28));
   const maxW = finiteOr(pillPlacement?.maxWidthPx, 0);
-  const screenW = maxW > 0 ? Math.min(rawW, maxW) : rawW;
+  const screenW = connectorNameWidth(labelText, maxW);
   const screenH = 24;
   const cssScale = worldFixed
     ? 1
@@ -1832,10 +1831,15 @@ function evenLinePoints(geom) {
 }
 
 // Canvas width of a name, close enough to keep clear of things without measuring the DOM on every sync.
+function connectorNameNarrow(maxWidthPx) {
+  return maxWidthPx > 0 && maxWidthPx < 76;
+}
+
 function connectorNameWidth(label, maxWidthPx) {
-  let width = 32;
+  const sides = connectorNameNarrow(maxWidthPx) ? 40 : 52;
+  let width = 4;
   for (const ch of String(label || '')) width += ch === ' ' ? 3 : ch.charCodeAt(0) > 0x2e7f ? 10.5 : 6.5;
-  return Math.min(width, maxWidthPx > 0 ? maxWidthPx : 204);
+  return Math.min(sides + Math.max(24, width), maxWidthPx > 0 ? maxWidthPx : 204);
 }
 
 const boxFrom = (x, y, halfWidth, halfHeight) => ({ x, y, halfWidth, halfHeight });
@@ -1860,9 +1864,9 @@ function connectorHeadBoxes(entries, cards) {
 
 // Last look at the names: each stands on its own line, clear of arrowheads, cards and the names before it.
 // heldSeats: where each name sat on its line while a card is being dragged; it is left only when something is in the way there.
-export function seatConnectorNames(entries = [], { scale = 1, drawnAt = placement => placement, cards = [], signs = [], heldSeats = null, editingConnectorId = null } = {}) {
+// clearOnly: a place with anything in the way is no place at all, and is not looked at further.
+export function seatConnectorNames(entries = [], { scale = 1, drawnAt = placement => placement, cards = [], signs = [], heldSeats = null, editingConnectorId = null, clearOnly = false, heads = connectorHeadBoxes(entries, cards) } = {}) {
   const seats = new Map();
-  const heads = connectorHeadBoxes(entries, cards);
   const cardBoxes = cards.map(r => boxFrom(r.x + r.width / 2, r.y + r.height / 2, r.width / 2, r.height / 2));
   const signBoxes = signs.map(r => boxFrom(r.x + r.width / 2, r.y + r.height / 2, r.width / 2, r.height / 2));
   const placed = [];
@@ -1880,6 +1884,8 @@ export function seatConnectorNames(entries = [], { scale = 1, drawnAt = placemen
     const line = all.filter((_, i) => i % 2 === 0);
     const cost = (x, y) => {
       const box = at(x, y);
+      const onLine = () => line.some(p => Math.abs(p.x - x) <= halfWidth + 10 && Math.abs(p.y - y) <= halfHeight + 2);
+      if (clearOnly) return cardBoxes.some(card => boxesMeet(box, card, 0)) || !onLine() || signBoxes.some(sign => boxesMeet(box, sign, 2)) || heads.some(head => boxesMeet(box, head.box, 2)) ? Infinity : 0;
       let sum = 0;
       for (const head of heads) if (boxesMeet(box, head.box, 2)) sum += head.entry === entry ? NAME_COST.ownHead : NAME_COST.otherHead;
       for (const card of cardBoxes) {
@@ -1891,7 +1897,7 @@ export function seatConnectorNames(entries = [], { scale = 1, drawnAt = placemen
       for (const name of placed) if (boxesMeet(box, name, 4)) sum += NAME_COST.name;
       for (const sign of signBoxes) if (boxesMeet(box, sign, 2)) sum += NAME_COST.name;
       // In a low gap between two cards the name stands right beside its line: on it, it would take up all of it.
-      if (!line.some(p => Math.abs(p.x - x) <= halfWidth + 10 && Math.abs(p.y - y) <= halfHeight + 2)) sum += NAME_COST.offLine;
+      if (!onLine()) sum += NAME_COST.offLine;
       return sum;
     };
     const held = heldSeats?.get(entry.item.id);
@@ -1941,9 +1947,36 @@ export function seatConnectorNames(entries = [], { scale = 1, drawnAt = placemen
       const d = Math.hypot(all[i].x - x, all[i].y - y);
       if (d < gap) { gap = d; nearest = i; }
     }
-    seats.set(entry.item.id, { i: nearest, dx: x - all[nearest].x, dy: y - all[nearest].y });
+    seats.set(entry.item.id, { i: nearest, dx: x - all[nearest].x, dy: y - all[nearest].y, cost: best.cost });
   }
   return { seats, moved };
+}
+
+/**
+ * A line that goes around cards is in sight all along. When the middle of it is no place for its name, the name stands elsewhere
+ * on it, or right beside it, clear of every card, arrowhead and shown name. With no such place it stays hidden, as does the name
+ * of a line that runs behind a card.
+ * boxOf: the box a placement is drawn in. hiddenAt: whether the name would be hidden there.
+ */
+export function openHiddenNames(entries = [], seats = new Map(), { boxOf, hiddenAt, cards = [], signs = [], ...options } = {}) {
+  const hidden = entries.filter(entry => entry.occluded && !entry.quiet && entry.geom?.detoured && entry.resolvedPlacement);
+  if (!hidden.length) return 0;
+  const ROOM = 3; // a drawn name is a little larger than it is reckoned
+  const grown = cards.map(r => ({ x: r.x - ROOM, y: r.y - ROOM, width: r.width + ROOM * 2, height: r.height + ROOM * 2 }));
+  const drawn = (entry, box = boxOf(entry, entry.resolvedPlacement)) => ({ x: box.x - box.halfWidth, y: box.y - box.halfHeight, width: box.halfWidth * 2, height: box.halfHeight * 2 });
+  const names = entries.filter(entry => !entry.occluded && !entry.quiet && entry.resolvedPlacement).map(entry => drawn(entry)), heads = connectorHeadBoxes(entries, cards);
+  let opened = 0;
+  for (const entry of hidden) {
+    const trial = { ...entry, occluded: false };
+    const seat = seatConnectorNames([trial], { ...options, clearOnly: true, heads, cards: grown, signs: [...signs, ...names] }).seats.get(entry.item.id);
+    if (seat?.cost !== 0 || hiddenAt(entry, trial.resolvedPlacement)) continue;
+    entry.resolvedPlacement = trial.resolvedPlacement;
+    entry.occluded = false;
+    seats.set(entry.item.id, seat);
+    names.push(drawn(entry));
+    opened += 1;
+  }
+  return opened;
 }
 
 /**
@@ -2194,6 +2227,7 @@ export function createCanvasConnectorController({
   canvasLayer,
   store = createCanvasConnectorStore(),
   getTargetRect = () => null,
+  getTargetName = null,
   listTargets = () => [],
   getZoom = null,
   isCardMoving = null,
@@ -2307,6 +2341,7 @@ export function createCanvasConnectorController({
       clearDropTargets();
     }
     for (const entry of renderedPillById.values()) applyQuietState(entry);
+    syncRelated();
     syncPillOcclusion();
     return connectMode;
   }
@@ -2319,9 +2354,9 @@ export function createCanvasConnectorController({
     }
   }
 
-  function handleTargetClickInConnectMode(kind, id) {
+  function handleTargetClickInConnectMode(kind, id, side) {
     if (!connectMode || !id) return false;
-    const clicked = normalizeConnectorEndpoint({ kind, id });
+    const clicked = normalizeConnectorEndpoint({ kind, id, side });
     if (!clicked) return false;
     if (!normalizeConnectorRect(getTargetRect(clicked.kind, clicked.id))) return false;
     if (connectSource && !normalizeConnectorRect(getTargetRect(connectSource.kind, connectSource.id))) {
@@ -2554,19 +2589,22 @@ export function createCanvasConnectorController({
       btn.setAttribute('data-port-id', id);
       btn.setAttribute('data-no-window-drag', 'true');
       btn.setAttribute('data-testid', `desk-port-${side}`);
-      btn.setAttribute('aria-label', `${sideLabels[side] || side} 커넥터 포트 (드래그하여 연결)`);
+      btn.setAttribute('aria-label', `${sideLabels[side]} 연결 손잡이`);
       btn.setAttribute('title', '드래그하여 다른 카드·프레임과 연결');
+      const liveId = () => kind === 'frame' ? (targetEl.dataset?.frameId || targetEl.id || id) : (targetEl.id || id);
       const startDrag = (ev) => {
         if (ev.button != null && ev.button !== 0) return;
         ev.preventDefault?.();
         ev.stopPropagation?.();
-        const liveId = kind === 'frame'
-          ? (targetEl.dataset?.frameId || targetEl.id || id)
-          : (targetEl.id || id);
-        beginPortDrag({ kind, id: liveId, side }, ev);
+        beginPortDrag({ kind, id: liveId(), side }, ev);
       };
       btn.addEventListener('pointerdown', startDrag);
       btn.addEventListener('mousedown', startDrag);
+      btn.addEventListener('click', ev => {
+        if (ev.detail !== 0 || !connectMode) return;
+        ev.stopPropagation();
+        handleTargetClickInConnectMode(kind, liveId(), side);
+      });
       targetEl.appendChild(btn);
       lastPort = btn;
     }
@@ -2850,6 +2888,9 @@ export function createCanvasConnectorController({
     // =========================================================================
     const connectors = store.listConnectors();
     if (connectors.length === 0) {
+      pointed = focused = current = '';
+      relatedTargets.clear();
+      syncRelated();
       if (renderedSvgById.size > 0 || (svgEl.children?.length || 0) > 2) {
         for (const entry of renderedSvgById.values()) entry.group.remove?.();
         renderedSvgById.clear();
@@ -3256,7 +3297,7 @@ export function createCanvasConnectorController({
       ...[...cardRectById].map(([id, rect]) => getCardNameBox?.(id, rect)),
       ...[...frameRectById.keys()].map(id => getFrameNameBox?.(id)),
     ].filter(Boolean);
-    nameSeatById = seatConnectorNames(activeItems, {
+    const seating = {
       signs,
       scale: nameScale,
       drawnAt: (placement) => {
@@ -3266,7 +3307,14 @@ export function createCanvasConnectorController({
       cards: [...routingCardObstacles.map(o => o.rect), ...minimizedTileObstacles],
       heldSeats: heldNow ? nameSeatById : null,
       editingConnectorId,
-    }).seats;
+    };
+    nameSeatById = seatConnectorNames(activeItems, seating).seats;
+    const nameBox = (entry, placement) => computeConnectorPillWorldBox(placement, { label: entry.item.label, zoom: currentZoom, screenLabels: screenLabelsOn, screenBelow: screenBelowOn, worldFixed: worldFixedOn });
+    openHiddenNames(activeItems, nameSeatById, {
+      ...seating,
+      boxOf: nameBox,
+      hiddenAt: (entry, placement) => isConnectorPillOccluded(nameBox(entry, placement), entry.item, liveTargets, { includeEndpoints: true, minAreaRatio: 0.15, extraObstacleRects: layer2Obstacles, zoom: currentZoom }),
+    });
 
     // =========================================================================
     // PHASE 3: WRITE PHASE — update existing DOM nodes in place (ZERO reflows!)
@@ -3363,6 +3411,13 @@ export function createCanvasConnectorController({
       }
     }
 
+    if (getTargetName) {
+      relatedTargets.clear();
+      for (const target of liveTargets) {
+        if (target.element && !target.element.hidden) relatedTargets.set(endpointKey(target), target.element);
+      }
+      syncRelated();
+    }
     return activeItems.length;
   }
 
@@ -3449,12 +3504,14 @@ export function createCanvasConnectorController({
     else entry.pillWrap.removeAttribute?.(QUIET_CONNECTOR_ATTR);
   }
 
-  // The resize edges of both cards lie over a name set between them. While the pointer is on the name, they step aside.
+  // The resize edges of both cards lie over a name set between them. While the pointer is on the name, they step aside,
+  // from the moment it is there: a name that opened under the hand reaches past them, and closed when the hand met one on its way to the cross.
+  // A hand moves a little while it presses, so a press that began on the name keeps them aside until it leaves.
   let nameUnderPointer = false;
   function letNameTakePointer(ev) {
-    if (!nameUnderPointer && (ev.buttons || !ev.target?.closest?.('.egd-card-chrome-resize'))) return;
-    let on = false;
-    if (!ev.buttons) for (const { pillWrap } of renderedPillById.values()) {
+    let on = (!ev.buttons || nameUnderPointer) && Boolean(ev.target?.closest?.('.egd-desk-connector-pill'));
+    if (!on && !nameUnderPointer && (ev.buttons || !ev.target?.closest?.('.egd-card-chrome-resize'))) return;
+    if (!on && !ev.buttons) for (const { pillWrap } of renderedPillById.values()) {
       const box = pillWrap.getBoundingClientRect?.();
       if (!box?.width || pillWrap.getAttribute(QUIET_CONNECTOR_ATTR) === 'true') continue;
       if (ev.clientX >= box.left && ev.clientX <= box.right && ev.clientY >= box.top && ev.clientY <= box.bottom) { on = true; break; }
@@ -3516,6 +3573,76 @@ export function createCanvasConnectorController({
   const renderedPillById = new Map();
   let lastSvgBoxKey = '';
 
+  // Follow just the edges touching the pointed or focused object. The marks
+  // belong to the current view, never to the saved selection or camera.
+  const relatedTargets = new Map();
+  let marked = new Set();
+  let pointed = '', focused = '', current = '';
+  let described = null;
+  function relatedKey(node) {
+    if (!node?.closest || !canvasLayer.parentNode?.contains?.(node)) return '';
+    const link = node.closest('.egd-desk-connector-pill')?.getAttribute('data-connector-id');
+    if (link) return 'link:' + link;
+    const card = node.closest('.egd-card-chrome-item')?.getAttribute('data-card-id') || node.closest('.egd-canvas-card')?.id;
+    if (card) return 'card:' + card;
+    const frame = node.closest('.egd-entity-frame');
+    return frame ? 'frame:' + (frame.dataset.frameId || frame.id) : '';
+  }
+  function onRelated(ev) {
+    if (disposed || !renderedPillById.size) return;
+    const pointer = ev.type.startsWith('pointer');
+    const key = relatedKey(ev.type.endsWith('out') ? ev.relatedTarget : ev.target);
+    if (pointer) pointed = key;
+    else focused = key;
+    const next = key || pointed || focused;
+    if (current === next) return;
+    current = next;
+    syncRelated();
+  }
+  const relatedEvents = ['pointerover', 'pointerout', 'focusin', 'focusout'];
+  if (getTargetName) for (const type of relatedEvents) win?.addEventListener?.(type, onRelated, true);
+
+  function linkDescription(item, from, to) {
+    const endpoints = from && to ? from + (item.direction === 'bidirectional' ? ' ↔ ' : ' → ') + to : '';
+    return [item.label, CONNECTOR_KIND_LABELS[item.kind], endpoints, CANVAS_CONNECTOR_STATE_LABELS[item.state]].filter(Boolean).join(' · ');
+  }
+
+  function syncRelated() {
+    if (!current && !marked.size && !described) return;
+    const next = new Set();
+    const descriptions = [];
+    const origin = relatedTargets.get(current);
+    const names = new Map();
+    const name = end => {
+      const key = endpointKey(end);
+      if (!names.has(key)) names.set(key, getTargetName(end));
+      return names.get(key);
+    };
+    if (current && !disposed && !connectMode && !dragState) for (const [id, pill] of renderedPillById) {
+      const item = pill.currentItem;
+      const a = endpointKey(item.from), b = endpointKey(item.to);
+      if (current !== 'link:' + id && current !== a && current !== b) continue;
+      if (!relatedTargets.has(a) || !relatedTargets.has(b) || !name(item.from) || !name(item.to)) continue;
+      if (a !== current) next.add(relatedTargets.get(a));
+      if (b !== current) next.add(relatedTargets.get(b));
+      next.add(pill.pillWrap);
+      next.add(renderedSvgById.get(id)?.group);
+      if (origin) descriptions.push(linkDescription(item, name(item.from), name(item.to)));
+    }
+    for (const el of marked) if (!next.has(el)) el?.removeAttribute?.('data-connector-related');
+    for (const el of next) if (!marked.has(el)) el?.setAttribute?.('data-connector-related', '');
+    marked = next;
+    const text = descriptions.join('. ');
+    if (described && (described.el !== origin || described.text !== text)) {
+      if (described.el.getAttribute('aria-description') === described.text) described.el.removeAttribute('aria-description');
+      described = null;
+    }
+    if (text && !origin.hasAttribute('aria-description')) {
+      origin.setAttribute('aria-description', text);
+      described = { el: origin, text };
+    }
+  }
+
   const stateStrokeColor = (st) => (
     st === 'active' ? 'var(--egdv-conn-active, var(--egd-primary))'
       : st === 'done' ? 'var(--egdv-conn-done, var(--egd-success))'
@@ -3528,9 +3655,10 @@ export function createCanvasConnectorController({
     if (!pathEl?.style) return;
     pathEl.style.fill = 'none';
     pathEl.style.stroke = strokeColor;
-    pathEl.style.strokeWidth = stateName === 'active'
+    const width = stateName === 'active'
       ? '2.75px'
       : (stateName === 'done' ? '2.65px' : (stateName === 'cancelled' ? '1.85px' : '2.25px'));
+    pathEl.style.strokeWidth = 'var(--egdv-connector-trace-width, ' + width + ')';
     pathEl.style.strokeLinecap = 'round';
     if (stateName === 'active') pathEl.style.strokeDasharray = '8 6';
     else if (stateName === 'blocked' || stateName === 'cancelled') pathEl.style.strokeDasharray = '4 4';
@@ -3641,6 +3769,26 @@ export function createCanvasConnectorController({
     return entry;
   }
 
+  // 이름은 실제로 짚을 때만 현재 화면에서 읽는다. 가려진 카드나 사라진
+  // 대상의 이름을 캐시하거나 연결 자체에 저장하지 않는다.
+  function describeLink(entry) {
+    const item = store.getConnector(entry.currentItem.id);
+    const { textBtn } = entry;
+    const show = entry.hovered || doc.activeElement === textBtn;
+    if (!show || !item || !getTargetName) {
+      if (textBtn.getAttribute('title') !== entry.labelTitle) textBtn.setAttribute('title', entry.labelTitle);
+      if (textBtn.getAttribute('aria-label')) textBtn.removeAttribute('aria-label');
+      return;
+    }
+    const from = getTargetName(item.from);
+    const to = getTargetName(item.to);
+    const description = linkDescription(item, from, to);
+    const title = description + ' (클릭하여 편집)';
+    const aria = description + ' 편집';
+    if (textBtn.getAttribute('title') !== title) textBtn.setAttribute('title', title);
+    if (textBtn.getAttribute('aria-label') !== aria) textBtn.setAttribute('aria-label', aria);
+  }
+
   function syncPillElement(item, resolvedPlacement, occluded) {
     const leftVal = `${round1(resolvedPlacement.x)}px`;
     const topVal = `${round1(resolvedPlacement.y)}px`;
@@ -3651,15 +3799,18 @@ export function createCanvasConnectorController({
     const labelTitle = item.label ? `${item.label} (클릭하여 편집)` : quiet ? '' : QUIET_CONNECTOR_TEXT;
     const stateLabel = CANVAS_CONNECTOR_STATE_LABELS[item.state] || item.state;
     const placementTag = String(resolvedPlacement.placement || '');
-    const pillSig = `${item.state}\0${wantTight ? 1 : 0}\0${leftVal}\0${topVal}\0${maxWVal}\0${labelText}\0${labelTitle}\0${occluded ? 1 : 0}\0${placementTag}`;
+    const cut = connectorNameWidth(labelText, Infinity) > (resolvedPlacement.maxWidthPx || 204); // no room for all of it beside its two controls
+    const pillSig = `${item.state}\0${item.kind}\0${item.direction}\0${wantTight ? 1 : 0}\0${leftVal}\0${topVal}\0${maxWVal}\0${labelText}\0${labelTitle}\0${occluded ? 1 : 0}\0${placementTag}`;
 
     let entry = renderedPillById.get(item.id);
     if (entry && entry.pillWrap.parentNode === labelsLayerEl) {
       entry.currentItem = item;
       const { pillWrap, dotBtn, textBtn } = entry;
       pillWrap._egdPillPlacement = resolvedPlacement;
-      // Fast path: skip getAttributeNames() and all attribute/style writes when pill signature is unchanged.
+      // A rename or a change of disclosure need not move the link. Refresh only
+      // the one being read, without writing unchanged attributes on each frame.
       if (entry.sig === pillSig) {
+        if (getTargetName && (entry.hovered || doc.activeElement === textBtn)) describeLink(entry);
         return entry;
       }
       if (entry.state !== item.state) {
@@ -3689,16 +3840,24 @@ export function createCanvasConnectorController({
       }
       if (entry.maxWidth !== maxWVal) {
         pillWrap.style.maxWidth = maxWVal;
+        if (connectorNameNarrow(resolvedPlacement.maxWidthPx)) pillWrap.setAttribute('data-connector-narrow', '');
+        else pillWrap.removeAttribute?.('data-connector-narrow');
         entry.maxWidth = maxWVal;
       }
       if (entry.labelText !== labelText) {
         textBtn.textContent = labelText;
         entry.labelText = labelText;
       }
+      if (entry.cut !== cut) {
+        if (cut) pillWrap.setAttribute('data-connector-cut', '');
+        else pillWrap.removeAttribute?.('data-connector-cut');
+        entry.cut = cut;
+      }
       if (entry.labelTitle !== labelTitle) {
         textBtn.setAttribute('title', labelTitle);
         entry.labelTitle = labelTitle;
       }
+      if (getTargetName && (entry.hovered || doc.activeElement === textBtn)) describeLink(entry);
       applyPillOcclusionState(pillWrap, occluded);
       entry.occluded = Boolean(occluded);
       entry.sig = pillSig;
@@ -3712,6 +3871,8 @@ export function createCanvasConnectorController({
     pillWrap.setAttribute('data-connector-id', connectorId);
     pillWrap.setAttribute('data-connector-state', item.state);
     if (wantTight) pillWrap.setAttribute('data-connector-tight', 'true');
+    if (connectorNameNarrow(resolvedPlacement.maxWidthPx)) pillWrap.setAttribute('data-connector-narrow', '');
+    if (cut) pillWrap.setAttribute('data-connector-cut', '');
     pillWrap.setAttribute('data-testid', 'desk-connector-pill');
     pillWrap.setAttribute('data-no-window-drag', 'true');
     pillWrap.style.left = leftVal;
@@ -3749,6 +3910,7 @@ export function createCanvasConnectorController({
       left: leftVal,
       top: topVal,
       maxWidth: maxWVal,
+      cut,
       labelText,
       labelTitle,
       occluded: Boolean(occluded),
@@ -3778,6 +3940,12 @@ export function createCanvasConnectorController({
     });
     pillWrap.appendChild(dotBtn);
 
+    if (getTargetName) {
+      textBtn.addEventListener('mouseenter', () => { entry.hovered = true; describeLink(entry); });
+      textBtn.addEventListener('mouseleave', () => { entry.hovered = false; describeLink(entry); });
+      textBtn.addEventListener('focus', () => describeLink(entry));
+      textBtn.addEventListener('blur', () => describeLink(entry));
+    }
     textBtn.addEventListener('click', (ev) => {
       ev.stopPropagation?.();
       const liveItem = store.getConnector(connectorId) || entry.currentItem;
@@ -4164,6 +4332,9 @@ export function createCanvasConnectorController({
     win?.removeEventListener?.('mousemove', onPointerOverLines, true);
     if (nameUnderPointer) doc?.documentElement?.removeAttribute?.(NAME_UNDER_POINTER_ATTR);
     win?.removeEventListener?.('mouseout', onPointerLeftWindow);
+    for (const type of relatedEvents) win?.removeEventListener?.(type, onRelated, true);
+    relatedTargets.clear();
+    syncRelated();
     renderedSvgById.clear();
     renderedPillById.clear();
     lastSvgBoxKey = '';

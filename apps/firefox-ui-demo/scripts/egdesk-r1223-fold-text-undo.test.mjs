@@ -27,12 +27,41 @@ function desk(...nodes) {
     const onToggle = { ${slice('      onToggleCollapse: (frame, collapsed, meta = {}) => {', '      onCardVisibilityChange:')} };
     const chatHeadCard = card => card, contextBarShowsCard = () => false, isCardFullscreen = () => false, chatHeadAnchor = () => null, deskIcon = () => null, quietEmptyProcedureCount = 0;
     const el = (tag, attrs, label) => ({ label, press: attrs.onclick });
+    const listFocusSwitchableCards = () => state.available || [];
+    const enterCardFocusView = c => state.focus(c), enterFocusSplit = c => state.split(c), exitCardFullscreen = c => state.exit(c);
     ${slice('  const cardFold = card =>', '  // The head answers the hand')}
     return { watchFoldPress, applyFoldStep, onToggleCollapse: onToggle.onToggleCollapse, cardMenuRows, chatHeadMenuItems };`)(state, document, { setTimeout: fn => timers.push(fn) });
   const run = verb => { const result = history[verb](() => null); return result.extra?.fold ? api.applyFoldStep(result.extra.fold) : result.status; };
   const press = (card, act, type = 'click', key) => { api.watchFoldPress({ type, key, target: card }); act?.(); for (const fn of timers.splice(0)) fn(); };
   return { ...api, state, history, frames, press, undo: () => run('undo'), redo: () => run('redo') };
 }
+
+test('선택한 두 장을 우클릭한 카드부터 나란히 보고, 대상이 사라지면 원래 책상을 유지한다', () => {
+  const [a, b, c] = ['a', 'b', 'c'].map(id => cardNode(id)), d = desk(a, b, c), calls = [];
+  const find = (...cards) => d.cardMenuRows(b, cards).find(row => row.testid === 'placement-split');
+  d.state.available = [a, b, c].map(card => ({ card }));
+  d.state.focus = card => { calls.push('focus ' + card.id); return true; };
+  d.state.split = card => { calls.push('split ' + card.id); return true; };
+  d.state.exit = card => calls.push('exit ' + card.id);
+  assert.equal(find(b), undefined);
+  assert.equal(find(a, b, c), undefined);
+  const action = find(a, b);
+  assert.equal(action.label, '두 장 나란히 보기');
+  assert.deepEqual(calls, []);
+  action.run();
+  assert.deepEqual(calls.splice(0), ['focus b', 'split a']);
+  d.state.available.shift();
+  assert.equal(find(a, b), undefined);
+  action.run();
+  assert.deepEqual(calls, []);
+  d.state.available.push({ card: a });
+  a.fold(true);
+  assert.equal(find(a, b), undefined);
+  a.fold(false);
+  d.state.split = () => false;
+  find(a, b).run();
+  assert.deepEqual(calls, ['focus b', 'exit b']);
+});
 
 test('접은 카드는 ⌘Z 한 번에 펴지고 ⇧⌘Z로 다시 접힌다', () => {
   const card = cardNode('chart-a'), d = desk(card), folded = () => card.classList.contains('egd-card-collapsed');

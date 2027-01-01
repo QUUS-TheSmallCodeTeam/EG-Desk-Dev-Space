@@ -1162,7 +1162,7 @@ async function resourceTabsFixture(t) {
     const graphViewActive = v2.viewMode === 'graph';
     if (graphViewActive) visible = MapV2.buildOntologyVisualGraphModel(graph, { resourceGraph: v2.resourceTimelineGraph, nowMs })
       .nodes.filter(node => node.kind === 'resource-quota').map(node => [node.id, node.remainingPct]);
-    const env = { v2, graph, humanCard: h.graph, localState: h.graph._ontologyState, stage: { isConnected: true },
+    const env = { v2, graph, hvm: { productView: false }, humanCard: h.graph, localState: h.graph._ontologyState, stage: { isConnected: true },
       activeViewMode: v2.viewMode, graphViewActive, deps: { onLoadResourceTimeline: load }, recordLinks: { loadGraphResources: load },
       humanRerender: render, renderOntologyMap: render, cancelAgentWikiPending() {}, cancelGraphPendingClick() {} };
     select = new Function(...Object.keys(env), source + '\nreturn switchViewMode;')(...Object.values(env));
@@ -1343,6 +1343,7 @@ for (const replacement of ['state', 'graph']) test(`Resource snapshot: late resu
 // collection fails. This is distinct from an observed machine with no quotas.
 async function resourceGraphReply(kind, payload) {
   const { projectResourceNodesIntoOntologyGraph } = await import('../helper/resource-utilization.mjs');
+  const { productMapAccess } = await import('../helper/egdesk-ontology-http.mjs');
   const http = readFileSync(new URL('../helper/egdesk-ontology-http.mjs', import.meta.url), 'utf8');
   const start = http.indexOf('        let responseBody = baseBody');
   const end = http.indexOf('\n      }\n    } catch { send(503', start);
@@ -1352,6 +1353,7 @@ async function resourceGraphReply(kind, payload) {
   if (kind === 'stored') baseBody.nodes.push({ id: 'resource:quota:past', type: 'resource', ephemeralResourceProjection: false });
   let reply, reads = 0;
   const env = { baseBody, url: { search: '?includeResources=1' }, activeBinding: {}, projectResourceNodesIntoOntologyGraph,
+    mapOn: false, storedReaderFields: [], withoutReaderFields: v => v, graph: baseBody, mapRead: null, productMapAccess,
     async readResourceNodes() {
       reads++;
       if (kind === 'absent' || kind === 'stored') throw new Error('no sample');

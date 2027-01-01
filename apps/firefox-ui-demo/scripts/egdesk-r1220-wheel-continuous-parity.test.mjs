@@ -120,6 +120,45 @@ function wheel(target, { dy = 40, dx = 0, shiftKey = false } = {}) {
   };
 }
 
+test('T13: a vertical gesture in a long relation list stays there, and a Desk glide crossing it stays on the Desk', () => {
+  const map = M.buildCard('egd-ontology-card', 'map');
+  const list = new ScrollEl('div', { classes: ['egd-ontology-graph-node-card-scroll'] });
+  const label = new ScrollEl('span');
+  list.append(label);
+  map.stage.append(list);
+  Object.assign(list, { clientHeight: 390, scrollHeight: 540 });
+  const h = makeHarness({ cards: [map.root], state: { activeEntityId: map.root.id } });
+  const fresh = ev => { h.resetWheelSession(); return h.routeCanvasWheel(ev); };
+  assert.equal(fresh(wheel(label)), false, 'a nested label scrolls its list natively');
+  list.scrollTop = 150;
+  h.advance(30);
+  assert.equal(h.routeCanvasWheel(wheel(list)), false, 'the end of the list keeps the gesture');
+  h.advance(30);
+  assert.equal(h.routeCanvasWheel(wheel(map.stage)), true, 'leaving the list does not zoom the graph');
+  assert.equal(h.calls.pan, 0, 'the Desk did not move');
+  assert.equal(fresh(wheel(map.stage)), true);
+  h.advance(30);
+  assert.equal(h.routeCanvasWheel(wheel(label)), true);
+  assert.equal(h.calls.pan, 2, 'a gesture begun over the graph keeps moving the Desk');
+  assert.equal(fresh({ ...wheel(label), ctrlKey: true }), true);
+  assert.equal(h.calls.zoom, 1);
+  for (const ev of [{ ...wheel(label), metaKey: true }, wheel(label, { dx: 50, dy: 4 }), wheel(label, { shiftKey: true })]) {
+    assert.equal(fresh(ev), true, 'modified and horizontal gestures stay with the Desk');
+  }
+  assert.equal(h.calls.pan, 5);
+  map.root.dataset.egdCardLease = 'agent';
+  assert.equal(fresh(wheel(label)), true);
+  delete map.root.dataset.egdCardLease;
+  list.scrollHeight = list.clientHeight;
+  assert.equal(fresh(wheel(label)), true);
+  assert.equal(h.calls.pan, 7, 'neither a leased card nor a short list can catch the wheel');
+  list.scrollHeight = 540;
+  assert.equal(fresh(wheel(label)), false);
+  h.advance(50);
+  assert.equal(h.routeCanvasWheel(wheel(new ScrollEl('div', { id: 'egd-canvas-layer' }))), true);
+  assert.equal(h.calls.pan, 8, 'an intentional move over blank Desk recovers the same way as other scrolls');
+});
+
 test('F1b: chromeBarWheel=off, continuous wheel from active Focus Card A body to split Card B chrome bar matches fresh gesture (returns false, pan=0)', () => {
   const cardA = makeCard('egd-result-card', 'card-a');
   const cardB = makeCard('egd-memo-card', 'card-b');

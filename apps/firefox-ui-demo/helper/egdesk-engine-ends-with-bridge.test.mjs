@@ -3,12 +3,14 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { execFileSync, spawn } from 'node:child_process'
+import { once } from 'node:events'
 import fs from 'node:fs'
 import net from 'node:net'
 import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { engineEndingWithBridge } from './egdesk-native-capabilities.mjs'
+import { fakeCodexProgram } from '../scripts/egdesk-fake-codex-ws.support.mjs'
 
 const HERE = path.dirname(fileURLToPath(import.meta.url))
 const POSIX = { skip: process.platform === 'win32' }
@@ -65,37 +67,39 @@ test('Windows starts the engine as before', () => {
   assert.deepEqual(engineEndingWithBridge('C:\\codex.exe', ['app-server'], { platform: 'win32' }), { command: 'C:\\codex.exe', args: ['app-server'], stdin: 'ignore' })
 })
 
-// Listens where it is told and, like Codex in the middle of an answer, ends only at the second SIGTERM.
-const ENGINE = `#!${process.execPath}
-const { appendFileSync } = require('node:fs'), { createServer } = require('node:http'), { createHash } = require('node:crypto')
-if (process.argv.includes('--version')) { console.log('codex-cli 9.9.9-fake'); process.exit(0) }
-if (process.argv[2] !== 'app-server' || !process.argv.includes('--listen')) process.exit(1)
-let terms = 0; process.on('SIGTERM', () => { if (++terms === (Number(process.env.EGDESK_TEST_TERMS) || 1)) process.exit(0) })
-const answer = { initialize: { userAgent: 'fake/9.9.9' }, 'account/read': { account: null, requiresOpenaiAuth: true } }
-const server = createServer().on('upgrade', (request, socket) => {
-  socket.write('HTTP/1.1 101 Switching Protocols\\r\\nUpgrade: websocket\\r\\nConnection: Upgrade\\r\\nSec-WebSocket-Accept: ' + createHash('sha1').update(request.headers['sec-websocket-key'] + '258EAFA5-E914-47DA-95CA-C5AB0DC85B11').digest('base64') + '\\r\\n\\r\\n')
-  let left = Buffer.alloc(0)
-  socket.on('error', () => {}).on('data', chunk => {
-    left = Buffer.concat([left, chunk])
-    for (;;) {
-      if (left.length < 6) return
-      let size = left[1] & 127, at = 2
-      if (size === 126) { size = left.readUInt16BE(2); at = 4 }
-      if (left.length < at + 4 + size) return
-      const mask = left.subarray(at, at + 4), text = Buffer.from(left.subarray(at + 4, at + 4 + size).map((byte, i) => byte ^ mask[i % 4])).toString()
-      const op = left[0] & 15; left = left.subarray(at + 4 + size)
-      if (op !== 1) continue
-      const message = JSON.parse(text); if (message.id === undefined) continue
-      const body = Buffer.from(JSON.stringify({ id: message.id, result: answer[message.method] ?? {} }))
-      socket.write(Buffer.concat([body.length < 126 ? Buffer.from([129, body.length]) : Buffer.from([129, 126, body.length >> 8, body.length & 255]), body]))
-    }
-  })
+test('the signed-in practice desk can show its sample account but cannot start a chat or a turn', POSIX, async t => {
+  const dir = temp(t), engine = path.join(dir, 'practice.cjs')
+  fs.writeFileSync(engine, fakeCodexProgram({ signedIn: true, recordPid: true }))
+  const url = `ws://127.0.0.1:${await freePort()}`
+  const { child, closed } = start(t, process.execPath, [engine, 'app-server', '--listen', url],
+    { HOME: dir, EGDESK_DATA_DIR: dir, PATH: '/usr/bin:/bin' })
+  await until(() => fs.existsSync(path.join(dir, 'engines')), 'sample account is ready')
+  const ws = new WebSocket(url)
+  t.after(() => ws.close())
+  const options = { signal: AbortSignal.timeout(5000) }
+  await once(ws, 'open', options)
+  let id = 0
+  async function request(method) {
+    const reply = once(ws, 'message', options)
+    const body = JSON.stringify({ id: ++id, method })
+    ws.send(body.padEnd(127)) // exercise the two-byte payload length
+    const answer = JSON.parse((await reply)[0].data)
+    assert.equal(answer.id, id)
+    return answer
+  }
+  assert.equal((await request('getAuthStatus')).result.authMethod, 'chatgpt')
+  assert.equal((await request('account/read')).result.account.email, 'fixture@example.invalid')
+  for (const method of ['thread/start', 'turn/start', 'account/login/start']) {
+    assert.equal((await request(method)).error.code, -32601)
+  }
+  ws.close()
+  child.kill('SIGTERM')
+  assert.deepEqual(await closed, [0, null])
 })
-server.listen(Number(new URL(process.argv[process.argv.indexOf('--listen') + 1]).port), '127.0.0.1', () => appendFileSync(process.env.EGDESK_DATA_DIR + '/engines', process.pid + '\\n'))
-`
+
 async function desk(t, extra = {}) {
   const dir = temp(t), engine = path.join(dir, 'fake-codex'), data = path.join(dir, 'data')
-  fs.writeFileSync(engine, ENGINE, { mode: 0o755 })
+  fs.writeFileSync(engine, fakeCodexProgram({ recordPid: true }), { mode: 0o755 })
   for (const name of ['home', 'data', 'tmp']) fs.mkdirSync(path.join(dir, name), { mode: 0o700 })
   const port = await freePort(), started = []
   const env = { PATH: '/usr/bin:/bin', HOME: path.join(dir, 'home'), TMPDIR: path.join(dir, 'tmp'), EGDESK_DATA_DIR: data, EGDESK_BRIDGE_PORT: String(port), EGDESK_APP_SERVER_PORT: String(await freePort()),

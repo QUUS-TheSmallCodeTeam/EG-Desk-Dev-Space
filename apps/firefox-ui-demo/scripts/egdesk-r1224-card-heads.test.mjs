@@ -110,6 +110,17 @@ test('모든 카드의 머리 끝에 닫기가 있고, 사이드 패널과 접�
   assert.match(css.slice(css.indexOf('EGD-DESIGN-VIRTUAL-BEGIN')), /^:root:not\(\.egd-design-virtual\) \.egd-card-head-close \{ display: none; \}$/m, '옛 모습에는 이 단추가 없다');
 });
 
+test('닫기 단추의 말풍선과 화면 낭독기 이름에 카드 종류가 나온다', () => {
+  const close = new Function('el', 'deskIcon', `${cut('  function cardHeadCloseButton(', '  const cardFold')}; return cardHeadCloseButton;`)(
+    (_tag, props) => props, () => null);
+  for (const title of ['메모 닫기', '웹 카드 닫기', '파일 닫기', '표 닫기', '기억 지도 닫기']) {
+    const button = close(() => {}, title);
+    assert.equal(button.title, title);
+    assert.equal(button['aria-label'], title);
+    assert.equal(button.data.testid, 'card-head-close');
+  }
+});
+
 test('집중 보기의 머리에는 보드에 넣는 단추가 남는다: 그때는 메뉴가 없다', () => {
   const hides = css.split('\n').filter(line => line.includes('.egd-desk-window-board-menu') && line.includes('data-egd-edge-context-bar="1"') && line.includes('> .egd-card-header .egd-desk-window-board-menu'));
   assert.equal(hides.length, 2);
@@ -124,6 +135,11 @@ test('막 놓은 빈 메모에서 ⌘Z는 메모를 거두고, 글을 쓴 적이
   assert.equal(has(opened, { ...text, value: '내일' }), false, '쓴 글이 있다');
   assert.equal(has(opened, { ...text, editor: { canUndo: true } }), false, '쓰고 지운 글이 있다');
   assert.equal(has(opened, { ...text, editor: { canUndo: false, canRedo: true } }), false, '⌘Z로 다 되돌린 글이 ⌘⇧Z를 기다린다');
+  // 메모는 제 걸음으로 글을 되돌리고, 그 뒤에는 편집기의 역사가 비어 있다.
+  const steps = (undo, redo) => ({ getControllerForCommand: name => ({ isCommandEnabled: asked => asked === name && (name === 'cmd_undo' ? undo : redo) }) });
+  assert.equal(has(opened, { ...text, controllers: steps(false, true) }), false, '⌘Z로 다 되돌린 글이 메모의 역사에 남아 있다');
+  assert.equal(has(opened, { ...text, controllers: steps(true, false) }), false, '쓰고 지운 글이 메모의 역사에 남아 있다');
+  assert.equal(has(opened, { ...text, controllers: steps(false, false) }), true, '메모에 아무것도 쓴 적이 없다');
   assert.equal(has({ label: 'open-card', token: { view: { deref: () => ({ contains: () => false }) } } }), false, '마지막에 연 것이 다른 카드다');
   assert.equal(has({ label: 'move', token: null }), false, '그 뒤에 다른 일을 했다');
 });

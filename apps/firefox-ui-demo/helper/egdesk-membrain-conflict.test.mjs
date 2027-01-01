@@ -940,3 +940,16 @@ test('Z-MB-CONFLICT-SCOPE-fix (4): uncertain/missing target never bulk-supersede
   assert.equal(scoped3.mode, 'replace')
   assert.deepEqual(scoped3.priors.map(p => p.id), [priors3[1].id])
 })
+
+test('priorFacts excludes sibling facts matching active prohibition hashes when correctedValues is enabled', t => {
+  const dir = realpathSync.native(mkdtempSync(path.join(process.env.TMPDIR || os.tmpdir(), 'egdesk-conflict-prohib-')))
+  const store = openOntologyStore({ dbPath: path.join(dir, 'ontology.sqlite'), correctedValues: () => true })
+  store.importGraph(conceptsOnly())
+  t.after(() => { store.close(); rmSync(dir, { recursive: true, force: true }) })
+  const targetId = store.readGraph().nodes.find(n => n.id === 'server')?.id ?? store.readGraph().nodes.find(n => n.type === 'concept_handle' && n.snapshotId == null).id
+  const first = store.applyFactNote({ aboutConceptId: targetId, label: '서버 · 사실', text: '내부 코드명 Z99', provenance: { confirmationId: 'cp-1', auto: true } })
+  const dup = store.applyFactNote({ aboutConceptId: targetId, label: '서버 · 사실', text: '내부 코드명 Z99', provenance: { confirmationId: 'cp-2', auto: true } })
+  store.applyMemoryForbid({ factId: dup.nodeId, provenance: { source: 'test' } })
+  const priors = priorFacts(store.readGraph(), targetId, null, { message: '내부 코드명 Z100' })
+  assert.equal(priors.some(p => p.id === first.nodeId || p.value.includes('Z99')), false)
+})

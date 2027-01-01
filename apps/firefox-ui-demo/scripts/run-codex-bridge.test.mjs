@@ -25,8 +25,14 @@ function fixture(t, executable = null) {
   return path.join(root, 'scripts', 'run-codex-bridge.sh');
 }
 
+// The runner takes the single-start lock of its data folder. Without a folder of its own, a test takes the person's lock, and finds
+// it held whenever EG-Desk is open.
+const start = script => spawnSync('bash', [script], {
+  encoding: 'utf8', env: { ...process.env, EGDESK_DATA_DIR: path.dirname(path.dirname(script)) },
+});
+
 test('bridge refuses to use PATH Node when the pinned runtime is missing', { skip: process.platform === 'win32' }, t => {
-  const result = spawnSync('bash', [fixture(t)], { encoding: 'utf8' });
+  const result = start(fixture(t));
   assert.equal(result.status, 1);
   assert.match(result.stderr, /pinned Node missing/);
   assert.doesNotMatch(result.stdout, /FIXTURE_BRIDGE/);
@@ -35,7 +41,7 @@ test('bridge refuses to use PATH Node when the pinned runtime is missing', { ski
 test('bridge fixture starts with the pinned patched runtime', {
   skip: process.platform === 'win32' || process.versions.node !== PINNED_NODE_VERSION,
 }, t => {
-  const result = spawnSync('bash', [fixture(t, process.execPath)], { encoding: 'utf8' });
+  const result = start(fixture(t, process.execPath));
   assert.equal(result.status, 0, result.stderr);
   assert.match(result.stdout, new RegExp(`FIXTURE_BRIDGE ${PINNED_NODE_VERSION.replaceAll('.', '\\.')} ${process.versions.sqlite.replaceAll('.', '\\.')}`));
 });
@@ -43,7 +49,7 @@ test('bridge fixture starts with the pinned patched runtime', {
 test('vulnerable Node is rejected before starting the bridge fixture', {
   skip: process.platform === 'win32' || !process.env.EGDESK_TEST_UNPATCHED_NODE,
 }, t => {
-  const result = spawnSync('bash', [fixture(t, process.env.EGDESK_TEST_UNPATCHED_NODE)], { encoding: 'utf8' });
+  const result = start(fixture(t, process.env.EGDESK_TEST_UNPATCHED_NODE));
   assert.equal(result.status, 1);
   assert.match(result.stderr, /SQLite 3\.50\.4/);
   assert.doesNotMatch(result.stdout, /FIXTURE_BRIDGE/);

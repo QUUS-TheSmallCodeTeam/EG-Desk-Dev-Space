@@ -1,5 +1,5 @@
 {
-  "version": 6,
+  "version": 25,
   "about": "개발 위키의 씨앗 목록. 본문은 요지이고 원문은 sources에 적힌 문서의 절이다. 원문이 바뀌면 그 쪽은 낡음으로 표시되며, 원문을 다시 읽고 요지를 고친 뒤 version을 올리고 `egdesk-dev-wiki index --stamp`로 지문을 새로 찍는다.",
   "pages": [
     {
@@ -41,7 +41,7 @@
             "Project Direction",
             "Coding Style And Naming Conventions"
           ],
-          "sha256": "145fa2ab834aadad9216369ebc88ce324072f48d6737bbccc496abd5beb59e84"
+          "sha256": "27b56682d990cdc0ba8697da63b456f07c71bd0fb849c47d49632e0b7ab77784"
         },
         {
           "path": "ideas/confirmed/FIREFOX_SHELL_STRATEGY.md",
@@ -59,8 +59,8 @@
       "pinned": true,
       "rankTier": 1,
       "docStatus": "Locked",
-      "title": "화면 최우선 원칙: Desk 경험",
-      "readWhen": "화면의 모양, 배치, 움직임, 문구를 정하거나 고칠 때",
+      "title": "화면 최우선 원칙인 Desk 경험",
+      "readWhen": "카드를 앞으로 가져오거나 창을 줄일 때 사람이 놓은 자리와 카메라를 어떻게 다룰지 판단할 때",
       "aliases": [
         "desk 경험",
         "책상 경험",
@@ -71,13 +71,14 @@
         "디자인 철학",
         "desk experience"
       ],
-      "summary": "화면은 칸 나눈 업무표가 아니라 책상 위에 놓인 물건으로 읽힌다. 사람이 둔 자리를 지킨다.",
+      "summary": "사람이 놓은 카드와 카메라를 지키며 보이는 방식이 충돌하면 Desk 경험을 우선한다.",
       "links": [
         "vision/uiux-philosophy"
       ],
       "body": [
         "- 화면은 줄 긋고 칸 나눈 업무표가 아니라 책상 위에 놓인 물건으로 읽힌다. P1~P17과 부딪히면 이 원칙이 먼저다.",
         "- 사람이 두고 간 배치를 지킨다. 앞으로 가져오기는 쌓임 순서만 바꾸고, 창 크기 변경이 카드나 카메라를 옮기지 않는다.",
+        "- 화면은 그림으로 파악되고 사람이 직접 만지면 반응한다. 글과 칸 위주의 딱딱한 격자로 채우지 않는다.",
         "- 자동 정렬, 격자 맞춤, 겹침 풀기를 기본으로 켜지 않는다.",
         "- 자리, 보드 소속, 공유 권한, 작업 의존은 서로 다른 사실이다. 겹쳐 놓아도 나머지는 바뀌지 않는다.",
         "- Agent가 먼저 하고 사람은 결과를 보고 말로 고친다(P2). 연결, 권한, 오류 같은 사실은 숨기지 않는다(P7). 설명 글 대신 결과를 보인다(P17)."
@@ -88,7 +89,7 @@
           "headings": [
             "가장 위의 원칙: Desk 경험"
           ],
-          "sha256": "aaa891f18b5baf45cd5971c2f5e33cd14352cde3f31a2ccb95722ef0c4dc1888"
+          "sha256": "e91ce02c36aedc047571adbefeb9e16b94d32d938ba3813fdcf25bb69e91dd8d"
         }
       ]
     },
@@ -198,10 +199,12 @@
       "rankTier": 1,
       "docStatus": "Locked",
       "title": "출처 우선순위와 문서 상태",
-      "readWhen": "문서끼리 말이 다르거나, 문서에 적힌 것이 확정인지 제안인지 가릴 때",
+      "readWhen": "소유자의 최신 결정과 옛 지시가 충돌하거나, 문서끼리 말이 다르고 문서가 확정인지 제안인지 가릴 때",
       "aliases": [
         "우선순위",
         "출처 우선순위",
+        "최신 지시",
+        "옛날 지시",
         "source precedence",
         "확정 문서",
         "locked",
@@ -230,8 +233,8 @@
       "area": "css",
       "rankTier": 2,
       "docStatus": "Locked",
-      "title": "eg-desk-surface.uc.css 동결 구간",
-      "readWhen": "화면 CSS 파일을 열거나 고칠 때",
+      "title": "eg-desk-surface.uc.css 동결 범위와 편집 규칙",
+      "readWhen": "화면 CSS를 열어 어디에 새 규칙이나 색 토큰을 넣을지 확인할 때",
       "aliases": [
         "css 동결",
         "동결 구간",
@@ -242,7 +245,7 @@
         "important",
         "virtual 구역"
       ],
-      "summary": "L1부터 L17856까지는 0바이트 수정이고, 새 스타일은 VIRTUAL 구역 안에만 쓴다.",
+      "summary": "L1부터 L17856까지 고정하고 새 화면 스타일은 Virtual 구역 안에 쓴다.",
       "fileGlobs": [
         "apps/firefox-ui-demo/overlay/CSS/eg-desk-surface.uc.css"
       ],
@@ -258,7 +261,8 @@
       ],
       "links": [
         "rule/has-audit",
-        "protocol/virtual-design"
+        "protocol/virtual-design",
+        "rule/virtual-rendering-boundary"
       ],
       "body": [
         "- `L1..L17856`은 0바이트 수정이다. 새 스타일은 `EGD-DESIGN-VIRTUAL-BEGIN`(L17857)과 `-END` 사이에만, `:root.egd-design-virtual` 아래로 좁혀 쓴다.",
@@ -360,32 +364,36 @@
       "area": "css",
       "rankTier": 2,
       "docStatus": "Locked",
-      "title": ":has() 감사 등급",
-      "readWhen": ":has() 선택자를 더하거나 화면이 느려진 까닭을 찾을 때",
+      "title": ":has() 비용 등급과 감사 기준 커밋",
+      "readWhen": ":has()를 추가하거나 현재 선택자 수가 감사 표의 97줄과 다를 때",
       "aliases": [
         ":has",
         "has 감사",
         "haslite",
         "has audit",
         "선택자 성능",
-        "화면이 느려"
+        "화면이 느려",
+        "HASPERF 기준",
+        "23538942",
+        "r1223-has-cost",
+        "nameless :has()"
       ],
-      "summary": "대상이 root나 카드 전체이고 인자가 자주 바뀌면 HIGH다. 작은 하위 트리에 좁혀 쓴다.",
+      "summary": "선택자의 등급은 적용 대상과 갱신 빈도로 정한다. 97줄은 커밋 23538942에서 센 값이다.",
       "fileGlobs": [
         "apps/firefox-ui-demo/docs/design/EGDESK_HAS_AUDIT.md"
       ],
       "pairedTests": [
-        "apps/firefox-ui-demo/scripts/egdesk-design-v9-haslite.test.mjs"
+        "apps/firefox-ui-demo/scripts/egdesk-design-v9-haslite.test.mjs",
+        "apps/firefox-ui-demo/scripts/egdesk-r1223-has-cost.test.mjs"
       ],
       "links": [
-        "rule/surface-css"
+        "rule/surface-css",
+        "rule/virtual-rendering-boundary"
       ],
       "body": [
-        "- HIGH: 칠하는 대상이 root, body, 캔버스, 카드 전체이고 인자가 답이 흐르거나 카드가 움직이는 동안 바뀐다. 새로 만들지 않는다.",
-        "- MEDIUM: 대상이 카드나 채팅 로그이고 인자가 드물게 바뀌거나 자식 결합자로 좁다. LOW: 단추, 머리줄, 칩 같은 작은 하위 트리다.",
-        "- 같은 사실을 이미 담은 class나 attribute가 있으면 `:has()` 대신 그것을 쓴다.",
-        "- 문서의 표, 줄 번호, 개수(전체 97, 정본 62, HIGH 4, MEDIUM 23, LOW 70)는 커밋 `23538942` 기준이고 시험이 그 커밋과 직접 견준다. 지금 CSS를 세어 덮어쓰지 않는다. 기준을 옮기려면 시험과 함께 옮긴다.",
-        "- HIGH 네 줄은 root의 카드 hover 두 줄과 채팅 카드의 열린 메뉴 두 줄이다. 대신할 class나 attribute가 없어 그대로 두기로 했다. 대체 구역(HASLITE)을 넣는다면 겉모습 구역 안, REVEAL 앞에 `:has()` 없이 넣는다."
+        "- root·body·캔버스·카드 전체에서 답 스트리밍이나 이동 중 자주 바뀌는 :has()는 HIGH다. HIGH는 새로 만들지 않는다. 카드·채팅 로그에서 드물게 바뀌거나 자식 결합자로 좁히면 MEDIUM, 단추·머리줄·칩 같은 하위 트리는 LOW다. 같은 사실의 class나 attribute가 있으면 먼저 쓴다.",
+        "- 23538942 감사는 한 줄에 :has()가 두 번 나와도 한 줄로 센다. 전체 97줄, 정본 룩 62줄, HIGH 4 / MEDIUM 23 / LOW 70이다. 루트 호버 두 줄(13447·15413)과 카드 메뉴 열림 두 줄(14520·14536)은 당시 대체 속성이 없어 유지했다. HASLITE를 추가한다면 Virtual 룩의 REVEAL 앞에 :has() 없이 둔다.",
+        "- 감사 시험은 그 커밋을 직접 비교한다. 기준을 옮길 때 시험도 함께 옮긴다. 지금 편집 경계 L1..L17856과 이름 없는 :has() 14개 상한은 현행 CSS 시험에서 확인한다."
       ],
       "sources": [
         {
@@ -394,9 +402,10 @@
             "개수",
             "등급 기준",
             "HIGH 네 줄 (이번 라운드에서 바꾸지 않음)",
-            "이번 라운드의 결정"
+            "이번 라운드의 결정",
+            ":has() 감사 (HASPERF)"
           ],
-          "sha256": "b4b7bc2cf284a2edfa5573f13cd4cddee6e6ea80052f658fe144eec3bba3a276"
+          "sha256": "8d4730756e1cea9a683955c71c933e214fcbb0988e41600351124befe0b64d84"
         },
         {
           "path": "apps/firefox-ui-demo/docs/README.md",
@@ -455,15 +464,13 @@
       "area": "bridge",
       "rankTier": 2,
       "docStatus": "Locked",
-      "title": "로컬 브리지와 대화 엔진 경계",
-      "readWhen": "codex-bridge-server나 엔진 어댑터를 고치거나 새 경로를 열 때",
+      "title": "이지데스크 서버(로컬 브리지)와 대화 엔진 경계",
+      "readWhen": "이지데스크 서버(codex-bridge-server)와 앱의 대화 엔진 어댑터를 고치거나, 앱에서 Codex·Claude·Antigravity(안티그래비티)가 실제로 이어졌는지 확인할 때, 엔진의 로그인 토큰을 읽어도 되는지 볼 때",
       "aliases": [
         "브리지",
         "bridge",
         "39218",
         "대화 엔진",
-        "antigravity",
-        "안티그래비티",
         "engine adapter",
         "acp",
         "agy acp"
@@ -544,8 +551,8 @@
       "area": "tools",
       "rankTier": 2,
       "docStatus": "Locked",
-      "title": "코드 지도 플러그인 경계",
-      "readWhen": "plugins/code-map이나 helper-rust/code-map을 고칠 때, 파일에 메모를 남길 때",
+      "title": "코드 지도에 남길 파일 메모와 위키에 남길 제품 결정",
+      "readWhen": "파일 하나의 메모를 어디에 남기거나 코드 지도 DB를 옮길 때 무엇을 보관할지 판단할 때",
       "aliases": [
         "code-map",
         "코드 지도",
@@ -553,7 +560,7 @@
         "파일 메모",
         "map.sqlite"
       ],
-      "summary": "지도 파일의 구조는 git에서 다시 만들지만 메모는 다시 만들 수 없는 유일한 데이터다.",
+      "summary": "파일별 메모는 코드 지도에 보관한다. 같은 저장소의 작업 사본이 이 메모를 함께 읽는다.",
       "fileGlobs": [
         "plugins/code-map/**",
         "apps/firefox-ui-demo/helper-rust/code-map/**"
@@ -563,7 +570,8 @@
       ],
       "body": [
         "- 지도는 `<git-common-dir>/code-map/map.sqlite`에 있고 worktree끼리 함께 본다. 구조는 git에서 다시 만들 수 있지만 메모는 그렇지 않다.",
-        "- Python 구현이 기준(v0)이고 러스트 구현은 `apps/firefox-ui-demo/helper-rust/code-map/`에 있다. 두 구현은 같은 지도 파일, 명령, 훅, MCP를 지킨다.",
+        "- Python v0는 기준 구현이다. POSIX 실행기는 러스트를 먼저 쓰고, 실행 파일이 없거나 해당 명령을 지원하지 않을 때만 작업을 시작하기 전에 Python을 고른다. 러스트로 메모 저장을 시도한 뒤에는 Python으로 다시 쓰지 않는다.",
+        "- EG-Desk 안에서는 `EGDESK_CODEMAP_RUST=on`으로 켠 경우에만 일반 작업 대화의 Codex와 Claude가 지도를 읽는다. 꺼져 있으면 별도 프로세스나 파일 감시를 시작하지 않는다.",
         "- 파일 하나에 걸리는 메모는 코드 지도에, 제품 결정과 문서 규칙은 이 개발 위키에 남긴다."
       ],
       "sources": [
@@ -577,10 +585,14 @@
         {
           "path": "apps/firefox-ui-demo/docs/AGENT_LLM_WIKI_DESIGN.md",
           "headings": [
-            "13. 코드 지도 플러그인 v0: Claude Code·Codex에 MCP + hook (라운드 h, 2026-11-29)"
+            "13. 코드 지도 플러그인 v0: Claude Code·Codex에 MCP + hook (라운드 h, 2026-11-29)",
+            "14.6 단계 (라운드 단위 제안)"
           ],
-          "sha256": "a85505b85d97d4fa88271bc8e7e228a0fcc3afd9681fa4029410dc8cfa7a0161"
+          "sha256": "9ca96f0636a580648bffcb678aaba2151c2b1842ac7b95ce3699c834cfab5667"
         }
+      ],
+      "links": [
+        "protocol/code-map-mcp-working-root"
       ]
     },
     {
@@ -589,8 +601,8 @@
       "area": "bridge",
       "rankTier": 2,
       "docStatus": "Locked",
-      "title": "책상 조작 MCP: 단일 egdesk 도구",
-      "readWhen": "바깥 AI가 책상에 카드나 도식을 놓는 길을 고치거나 쓸 때",
+      "title": "바깥 AI가 이지데스크 책상을 쓰는 길: egdesk MCP 도구 하나",
+      "readWhen": "T3의 Codex나 Claude처럼 바깥에서 도는 AI가 이지데스크 책상에 카드, 도식, 답 브리프를 올리게 잇거나 시험할 때, 그 MCP 도구를 고치거나 쓸 때",
       "aliases": [
         "egdesk mcp",
         "mcp core",
@@ -620,12 +632,14 @@
       ],
       "links": [
         "protocol/briefing",
-        "protocol/visual-audit"
+        "protocol/visual-audit",
+        "protocol/desk-asks-open-and-take-back"
       ],
       "body": [
-        "- `tools/list`에는 `egdesk` 하나만 나오고 action은 17개(`desk_*` 7, 카드 2, 옛 브리프 8)다. 첫 호출은 action 없이 부른다. 그 전에는 `GUIDANCE_REQUIRED`, 그 뒤 `sessionToken`이 없거나 틀리면 `SESSION_TOKEN_REQUIRED`, `INVALID_SESSION_TOKEN`으로 거절한다.",
+        "- `tools/list`에는 `egdesk` 하나만 나오고 action은 17개(`desk_*` 7, 카드 2, 옛 브리프 8)이고 전용 책상에는 `desk_look`이 더 있다. 옛 브리프는 첫 안내에 이름과 인자 이름만 나온다. 첫 호출은 action 없이 부른다. 그 전에는 `GUIDANCE_REQUIRED`, 그 뒤 `sessionToken`이 없거나 틀리면 `SESSION_TOKEN_REQUIRED`, `INVALID_SESSION_TOKEN`으로 거절한다.",
         "- 루프백 HTTP만 부르고, 지침 글의 예산과 도구 스키마는 시험이 고정한다. 규칙은 8000바이트(절마다 최소 360), 카드 목록은 1000바이트이고, 규칙이 5000 아래로 깎일 때는 action 목록부터 줄인다. 개발 지식 도구를 여기에 더하지 않는다.",
-        "- 캔버스를 만지기 전 확인 세 가지: 실물 카드를 잇거나 여러 단계를 보이는가, 채팅보다 세 배 분명한가, 책상에서 직접 확인하거나 승인할 것인가. 하나도 아니면 채팅으로 답한다.",
+        "- 첫 안내의 `screenEvidence`에서 현재 위치, 저장본, 가림 상태를 구분한다. 화면이 가려지면 빈 `visibleCards`만 보고 책상이 비었다고 판단하지 않는다. `inView`는 거의 전부 보인다는 뜻이고, 걸쳐 있는 카드는 `seenPart`를 확인한다. 화면 이미지를 봤다고 보고하려면 실제로 이미지를 읽어야 한다. 전용 책상은 `desk_look`으로 확인한다. Antigravity CLI에는 세션 토큰이 파일로 밀려나지 않도록 안내를 10 KiB 아래로 줄인다.",
+        "- 사람이 책상에서 해 달라고 한 일은 바로 한다. 스스로 캔버스를 만질 때는 먼저 세 가지를 본다: 실물 카드를 잇거나 여러 단계를 보이는가, 채팅보다 세 배 분명한가, 책상에서 직접 확인하거나 승인할 것인가. 하나도 아니면 채팅으로 답한다.",
         "- `EGDESK_SINGLE_TOOL_MCP`는 기본 켜짐이다. `EGDESK_LEGACY_TOOL_REDACT`는 기본 꺼짐이고, 켜면 `desk_inspect`와 옛 읽기 도구 셋의 답에서도 가림 카드와 다른 보드의 것을 뺀다.",
         "- 이 파일은 브리핑 설계 문서와 스킬 문서 둘을 실행 중에 읽는다. 그 문서들의 절 이름을 바꾸면 지침이 빈다."
       ],
@@ -636,14 +650,14 @@
             "Single-Tool Unified MCP Entry (`egdesk` - Preferred)",
             "3-Question Self-Gate (Check Before Calling Any Mutating Tool)"
           ],
-          "sha256": "e3a84c953a3b3a8fe8e9a7e5ab6ccb93a58cc51286c73eafb56c3ee160a581a8"
+          "sha256": "943e217948ae9f4d00ca665e72c7ff8408d2e3f80c0b0378943da73eaec39a4b"
         },
         {
           "path": "apps/firefox-ui-demo/docs/design/EGDESK_BRIEFING_AS_PRINCIPLE_AND_CANVAS_DESIGN_TOOLS.md",
           "headings": [
             "8. 단일 `egdesk` MCP 도구·첫 호출 지침 및 에이전트 자동 주입 동작 (2026-12-15)"
           ],
-          "sha256": "93746dcafbb507096bd5f257839a3d4c8bc3462c4da1a1890f6e8047c42f77e0"
+          "sha256": "254782f17d3b33252a6e8131ccc457e6f86f53bdd3cd77b9bea9f62f189986c2"
         },
         {
           "path": "apps/firefox-ui-demo/docs/design/EGDESK_ENGINE_ANTIGRAVITY.md",
@@ -661,7 +675,7 @@
       "rankTier": 2,
       "docStatus": "Locked",
       "title": "UI/UX 원칙 P1~P17과 화면 점검표",
-      "readWhen": "화면을 설계하거나 검토할 때, 원칙끼리 부딪힐 때",
+      "readWhen": "화면 작업 후 결과·오류·대기·기억 표시를 P1~P17과 32문항 점검표로 검토할 때",
       "aliases": [
         "p1",
         "p7",
@@ -674,7 +688,7 @@
         "설정 칸",
         "묻는 창"
       ],
-      "summary": "원칙 17개와 32문항 점검표. 문서 상태는 정본 후보이고, 범용 디자인 스킬보다 위다.",
+      "summary": "바뀐 화면의 세부 행동과 표시는 P1~P17 및 점검표에서 확인한다.",
       "fileGlobs": [
         "apps/firefox-ui-demo/docs/design/EGDESK_UIUX_PHILOSOPHY.md"
       ],
@@ -697,7 +711,7 @@
             "(b) 원칙 17개",
             "(c) 화면 점검표 (32문항)"
           ],
-          "sha256": "c8816cf9e5335aae06d62785898c3c10590f2ddb1b60e5ede160d75d98ef2ef0"
+          "sha256": "bfef9c8041c4f3fbef813b858f52b76519c0213538e513796d58eb872c8c7879"
         }
       ]
     },
@@ -752,8 +766,8 @@
       "area": "design",
       "rankTier": 2,
       "docStatus": "Locked",
-      "title": "카드 상태 다섯 단계와 강조색",
-      "readWhen": "카드나 단추의 선택, 초점, 진행 중 모양이나 강조색을 바꿀 때",
+      "title": "카드 상태 표와 기준 커밋의 실제 CSS",
+      "readWhen": "앞 카드와 다중 선택의 선이나 브라우저 진행 표시를 기준 커밋의 CSS와 대조할 때",
       "aliases": [
         "상태 표",
         "카드 상태",
@@ -762,9 +776,13 @@
         "선택 표시",
         "hover",
         "focus-visible",
-        "진행 중 표시"
+        "진행 중 표시",
+        "V7 상태 표",
+        "egd-entity-selected",
+        "egd-entity-active",
+        "M2 브라우저 진행 고리"
       ],
-      "summary": "쉼, 포인터, 키보드 초점, 선택, 진행 중 다섯 단계와 --egd-primary의 쓰임을 표로 정했다.",
+      "summary": "앞 카드와 다중 선택의 선, 브라우저 진행 표시는 기준 커밋 23538942의 감사에서 확인한다.",
       "fileGlobs": [
         "apps/firefox-ui-demo/docs/design/EGDESK_STATE_TABLE.md"
       ],
@@ -772,20 +790,30 @@
         "apps/firefox-ui-demo/scripts/egdesk-state-table-doc.test.mjs"
       ],
       "body": [
-        "- 상태는 쉼, 포인터, 키보드 초점, 선택, 진행 중 다섯이다. \"방금 바뀜\"은 상태가 아니라 신호(P10)다.",
-        "- `.egd-entity-active`는 맨 앞 한 장, `.egd-entity-selected`는 여럿을 골랐을 때의 하나다. 두 모양이 다르다.",
-        "- `--egd-primary`가 쓰이는 자리는 2절 표에 모두 적혀 있다. 3절은 승인 전 제안이라 적용하지 않는다.",
-        "- 문서의 줄 번호는 커밋 `23538942` 기준(정본 겉모습 L11930부터)이다. 지금 CSS의 줄 번호로 바꾸지 않는다. 시험은 상태 이름 다섯, 절 제목 넷, 물건 종류 이름을 글자로 확인한다."
+        "- P13은 쉼, 포인터, 키보드 초점, 선택, 진행 중 다섯 상태를 정한다. 방금 바뀐 카드의 고리는 별도 신호(P10)다. 포인터는 :hover이며 같은 이름의 --egdv-state-hover 점선은 추천 표시다.",
+        "- 커밋 23538942의 Virtual 룩에서는 앞 한 장(.egd-entity-active)에 primary 42% 가장자리와 깊은 그림자, 다중 선택(.egd-entity-selected)에 2px primary 실선을 썼다. 공통 키보드 초점은 --egd-focus-outline과 2px 간격이다.",
+        "- 같은 감사에서 브라우저는 작업 2px 실선, Agent 2px 점선과 6px 오프셋, 로딩은 위에 2px 줄기를 썼다. Chat은 본문 점, Memo는 답 대기 글자, Terminal과 Ontology에는 기본 가장자리 표시가 없었다.",
+        "- 강조색의 쓰임은 원문 2절에서 확인한다. 원문 3절의 통일안은 승인 대기다. L11930은 이 기준 커밋의 룩 시작 줄이며 지금 파일의 L17857은 현행 편집 경계다. 문서 시험은 상태 이름 다섯, 절 제목 넷과 카드 종류를 확인한다."
       ],
       "sources": [
         {
           "path": "apps/firefox-ui-demo/docs/design/EGDESK_STATE_TABLE.md",
           "headings": [
             "읽는 법: 코드의 말과 철학의 말",
-            "1. V7: 상태 다섯 단계 표"
+            "1. V7: 상태 다섯 단계 표",
+            "EG-Desk 상태 표 (V7)와 강조색 쓰임 표 (V6)",
+            "1.1 카드 여섯 종이 함께 쓰는 규칙",
+            "1.2 종류마다 다른 점",
+            "1.3 어긋난 곳 (M1~M10)",
+            "1.4 철학 점검표 18번에 대한 현재 답"
           ],
-          "sha256": "839cc5c381feb3b2aea6db7a6e331fbb57fa7190e4a3bb1e1cae0f540929a608"
+          "sha256": "ad2c301b8bed0bfa9523ecdb65ed0c45b845542c56caf734ff61e0e68876d567"
         }
+      ],
+      "links": [
+        "rule/design-p13-state-colors",
+        "decision/card-state-unification-proposal",
+        "decision/primary-neutralization-proposal"
       ]
     },
     {
@@ -824,7 +852,7 @@
             "2. 기본 노출 도구 vs 점진적 공개 고급 기능",
             "5. 플래그 해제(opt-out) 불변식 및 검증 기준"
           ],
-          "sha256": "36e08f265bc49c6ee6cebd8998bd4aa3ce5b21d67566ece6816885aa17f59b80"
+          "sha256": "9eb84aff6e3e038bc93ef5a060b9e3d53c8328eadf1708b0d335a5f17e5e219c"
         }
       ]
     },
@@ -874,8 +902,8 @@
       "area": "canvas",
       "rankTier": 2,
       "docStatus": "Locked",
-      "title": "사이드 공간과 브라우저로 시작하기",
-      "readWhen": "오른쪽 사이드 독, 카드 고정, 첫 실행 화면을 고칠 때",
+      "title": "화면 옆에 붙여 두는 사이드 공간과 브라우저로 시작하기",
+      "readWhen": "대화나 카드를 화면(뷰포트) 한쪽에 붙여 두어 책상을 밀어도 제자리에 남게 할 때, 오른쪽 사이드 독과 카드 고정, 첫 실행 화면을 고칠 때",
       "aliases": [
         "side dock",
         "사이드 독",
@@ -964,8 +992,8 @@
       "area": "css",
       "rankTier": 2,
       "docStatus": "Locked",
-      "title": "글자와 배경의 대비",
-      "readWhen": "색 토큰이나 밝은 화면, 어두운 화면의 색을 바꿀 때",
+      "title": "화면 글자와 배경 토큰의 4.5:1 대비",
+      "readWhen": "글자와 배경 토큰을 바꾸거나 밝은 모드와 어두운 모드의 대비 계산이 실패할 때",
       "aliases": [
         "대비",
         "contrast",
@@ -976,7 +1004,7 @@
         "palette",
         "light-dark"
       ],
-      "summary": "본문 글자는 4.5:1 이상이고, 시험이 두 테마를 매번 다시 계산한다.",
+      "summary": "글자·배경의 대비는 4.5:1을 기준으로 토큰에서 다시 계산한다.",
       "fileGlobs": [
         "apps/firefox-ui-demo/docs/EGDESK_DESIGN_CONTRAST.md"
       ],
@@ -996,6 +1024,9 @@
           ],
           "sha256": "f642e99c930d778b35b8243a8d7613943ccce5a4d2a1f6eb6c31fa5b5ec46a6e"
         }
+      ],
+      "links": [
+        "decision/shell-theme-token-scope"
       ]
     },
     {
@@ -1129,7 +1160,7 @@
       ],
       "body": [
         "- 전용 프레임이나 전용 JSON 앱을 새로 만들지 않는다. 실물 카드, 개념 프레임, 커넥터, 가벼운 위젯, 강조, 카메라 흐름을 조합한다.",
-        "- 캔버스에 올리기 전에 묻는다: 실물 카드나 흐름을 보이는가, 채팅보다 세 배 분명한가, 책상에서 바로 확인하거나 승인할 것인가. 하나도 아니면 채팅 글로 끝낸다. Agent가 올린 것은 사람이 끌고 고치고 지울 수 있고, `desk_arrange`로 옮긴 것은 `undoGroupId`로 한 번에 되돌린다.",
+        "- 사람이 책상에 올려 달라고 했으면 바로 올린다. 스스로 올릴 때는 먼저 묻는다: 실물 카드나 흐름을 보이는가, 채팅보다 세 배 분명한가, 책상에서 바로 확인하거나 승인할 것인가. 하나도 아니면 채팅 글로 끝낸다. Agent가 올린 것은 사람이 끌고 고치고 지울 수 있고, `desk_arrange`로 옮긴 것은 `undoGroupId`로 한 번에 되돌린다.",
         "- 문서를 지울지는 옛 코드의 관성이 아니라 소유자와 나눈 대화의 흐름으로 정한다.",
         "- 이 문서는 시험이 읽을 뿐 아니라 `egdesk-mcp-core.mjs`가 첫 호출 지침을 만들 때 직접 읽는다. 파일 자리나 절 제목을 바꾸면 지침이 빈다. 네이티브 `desk_*` 도구 7개(`desk_audit_visual` 포함)와 단일 `egdesk` MCP 17액션을 기준으로 맞춘다."
       ],
@@ -1148,7 +1179,7 @@
           "headings": [
             "3-Question Self-Gate (Check Before Calling Any Mutating Tool)"
           ],
-          "sha256": "ec1fa68b2e67af07b5b7124ad5ab6a76053727d68285ff4a3a84cb26ddcc7674"
+          "sha256": "04daecc5433de8f1e4a4505c67cfde18e0ec61ef3cdd8953de918a737d6468aa"
         }
       ]
     },
@@ -1158,8 +1189,8 @@
       "area": "design",
       "rankTier": 2,
       "docStatus": "Locked",
-      "title": "아트보드 SVG 규칙과 2계층 자가검수",
-      "readWhen": "desk_annotate로 아트보드를 그리거나 desk_audit_visual 검수를 고칠 때",
+      "title": "아트보드 SVG를 만들고 화면 검수 시작하기",
+      "readWhen": "desk_annotate로 아트보드 SVG의 색과 크기를 정하거나 배치를 끝낸 뒤 desk_audit_visual을 실행할 때",
       "aliases": [
         "아트보드",
         "artboard",
@@ -1170,7 +1201,7 @@
         "layer b",
         "svg 색"
       ],
-      "summary": "색은 토큰만 쓰고, 기하 검사(A층)를 통과한 것만 결정 모델(B층)에 한 번 묻는다.",
+      "summary": "아트보드는 화면 토큰과 SVG 한도를 지켜 그린 뒤 실제 화면의 겹침과 잘림부터 검사한다.",
       "body": [
         "- 아트보드 SVG의 색은 `var(--egd-*)`, `var(--egdv-*)`, `none`, `transparent`, `currentColor`, 같은 SVG 안의 `url(#id)`만 된다. 원시 색은 버리고 `warnings`에 적는다. 노드 240개, 깊이 8을 넘는 것은 경고 없이 잘린다. id는 아트보드마다 따로 매긴다.",
         "- `desk_audit_visual`의 A층은 실제 화면의 겹침, 잘림, 11px보다 작은 글자, 빈 자리 문구, HUD에 가린 것을 잰다. 여기서 걸리면 결정 모델을 한 번도 부르지 않는다.",
@@ -1199,7 +1230,7 @@
           "headings": [
             "Native `desk_*` Tool Reference (7 Tools)"
           ],
-          "sha256": "e1d38c6b41383c55cd3842462debb33e1a4e6f6a70649bee1041bf155ba73ec2"
+          "sha256": "989b09154a771c23d456de1ed97140d71bd248298c8217b8493536139bf1b9f5"
         },
         {
           "path": "apps/firefox-ui-demo/docs/design/EGDESK_PHASE3_LEGACY_BRIEF_DECOMMISSION_PLAN.md",
@@ -1212,7 +1243,9 @@
       "links": [
         "protocol/briefing",
         "rule/overlay-shared-modules",
-        "protocol/visual-brief-sunset"
+        "protocol/visual-brief-sunset",
+        "rule/desk-artboard-id-scope",
+        "protocol/desk-audit-board-geometry"
       ]
     },
     {
@@ -1331,12 +1364,11 @@
       "area": "product",
       "rankTier": 3,
       "docStatus": "Locked",
-      "title": "상호작용과 오케스트레이션 계약",
-      "readWhen": "보드 복원, 문맥 조립, 여러 Agent, 권한, 사람을 기다리는 일의 규칙을 찾을 때",
+      "title": "이지데스크 앱의 상호작용과 오케스트레이션 계약",
+      "readWhen": "이지데스크 앱의 보드 복원, 답에 넣을 문맥 조립, 보드 안 여러 Agent의 대화, 권한, 사람을 기다리는 일의 규칙을 찾을 때",
       "aliases": [
         "기술 계약",
         "orchestration contract",
-        "오케스트레이션",
         "보드 복원",
         "smart read",
         "await",
@@ -1410,7 +1442,7 @@
             "0.7 지금 할 수 있는 조작",
             "1. 가상 사용설명서 - 실행부터 재진입까지"
           ],
-          "sha256": "d77c449811ba717ee7293061ad03bd9365d33a7b7df1f5e5e8aebee776dd27e2"
+          "sha256": "5443a93d01ae9a5e8ee2d42b64a4fc656269528fc4f089ef12a1f790a47de2f0"
         }
       ]
     },
@@ -1421,7 +1453,7 @@
       "rankTier": 3,
       "docStatus": "Locked",
       "title": "오른쪽에서 Agent에게 말 걸기",
-      "readWhen": "채팅 목록, Agent 프로필, 프로젝트 맡기기, 대화방 이어짐을 고칠 때",
+      "readWhen": "화면 오른쪽에 붙는 대화가 책상 위 대화 카드와 어떻게 다른지 볼 때, 채팅 목록, Agent 프로필, 프로젝트 맡기기, 대화방 이어짐을 고칠 때",
       "aliases": [
         "side agent chat",
         "agent에게 말",
@@ -1532,7 +1564,7 @@
             "11. 두 갈래: Agent 쪽과 세계 쪽 (owner 정리, 2026-11-29)",
             "14.1 기준 (먼저 정함)"
           ],
-          "sha256": "169b20a982f78e70e1472880909563f839280439c7fa32abb7f8d2d20ed00221"
+          "sha256": "03a35caa5428550bc9617d5d5edacf3abf1897c232fc810f4d0ce304894f9902"
         },
         {
           "path": "ideas/confirmed/EGDESK_INTERACTION_AND_ORCHESTRATION_CONTRACT.md",
@@ -1561,7 +1593,7 @@
       "rankTier": 3,
       "docStatus": "Locked",
       "title": "결정 모델과 내보내기 규칙",
-      "readWhen": "결정 모델 호출, 맥락 고르기, 외부로 나가는 데이터 종류를 고칠 때",
+      "readWhen": "결정 모델 제공자와 키 설정을 확인하거나 결정 모델 호출, 맥락 고르기, 외부로 나가는 데이터 종류를 고칠 때",
       "aliases": [
         "결정 모델",
         "decision model",
@@ -1626,7 +1658,7 @@
       "rankTier": 3,
       "docStatus": "Locked",
       "title": "온톨로지: 씨앗 문서와 실행 저장소",
-      "readWhen": "온톨로지 구조, 개념과 실존, 시점별 구성과 관계도를 묻거나 그래프와 SQLite 저장소를 고칠 때",
+      "readWhen": "온톨로지가 무엇을 담는지 묻거나, 온톨로지를 완성하고 T3나 이지데스크에서 돌리는 일을 할 때. 개념과 실존, 시점별 구성과 관계도를 묻거나 그래프와 SQLite 저장소를 고칠 때",
       "aliases": [
         "ontology",
         "온톨로지",
@@ -1668,7 +1700,14 @@
         "- 기록이 없는 시점에는 구성과 연결을 만들지 않는다. 예시나 문서, 예정된 변경으로 실재를 단정하지 않는다. 소프트웨어가 설치됐는지와 실행됐는지는 각각 관측 시각과 근거를 확인한다.",
         "- `desktop`, `cpu` 같은 일반 이름은 얇은 쪽으로, `egdesk.desk`, `egdesk.agenda`, `egdesk.card` 같은 제품 개념은 짧은 정의와 함께 둔다.",
         "- 이미 만든 저장소에 바뀐 씨앗을 넣으면 `ONTOLOGY_ALREADY_INITIALIZED`, 문서와 그래프가 어긋나면 `ONTOLOGY_STALE_SEED`로 거절한다. 저장소 판 번호(`user_version`)는 1로 둔다. 깨진 파일을 지우거나 새로 만들지 않는다.",
-        "- MemBrain 쓰기는 `EGDESK_MEMBRAIN_ONTOLOGY`가 켜졌을 때만(기본 꺼짐) 제안하고 확인받은 뒤 트랜잭션 하나로 한다. 변경 기록은 최근 200건이고, 그 뒤에 행이 바뀌었으면 되돌리기를 거절한다. 금지한 사실은 `MEMORY_PROHIBITED`로 다시 쓰지 못하고, 금지 목록에는 원문 대신 소금 친 해시만 둔다."
+        "- MemBrain 쓰기는 `EGDESK_MEMBRAIN_ONTOLOGY`가 켜졌을 때만(기본 꺼짐) 제안하고 확인받은 뒤 트랜잭션 하나로 한다. 변경 기록은 최근 200건이고, 그 뒤에 행이 바뀌었으면 되돌리기를 거절한다. 금지한 사실은 `MEMORY_PROHIBITED`로 다시 쓰지 못하고, 금지 목록에는 원문 대신 소금 친 해시만 둔다.",
+        "",
+        "### 리더의 화면과 관계",
+        "- 예정된 상태에는 계획 표지를 붙인다. 같은 의미를 반복해 적지 않는다.",
+        "- 물리면과 가상면은 같은 크기의 평행한 층이다. 위쪽에서 비스듬히 보는 원근을 각 시간 구간의 판, 항목, 연결점에 함께 적용한다.",
+        "- 시간대를 바꾸면 그 구간이 가운데에서 넓어지고 앞뒤 시점은 기울어진다. 물리층을 선택하면 함께 쓰는 시점이 아래로 옮겨진다.",
+        "- 시간 경계를 잇는 선에는 관계 이름을 쓰지 않는다. 관계 유형은 그래프에 남긴다.",
+        "- 항목의 레이어 배치와 관계를 드러내는 조작에는 온톨로지 리더에 범위가 지정된 지시를 함께 확인한다."
       ],
       "sources": [
         {
@@ -1695,7 +1734,7 @@
             "Rectangle-first composite",
             "Time axis and layer panes"
           ],
-          "sha256": "c1c828fc5a68ccbe1262782444e0299bd920bc72b2f8134216ff11dd7eda796b"
+          "sha256": "d757bc71678080d4a6f0301441767978e41a8ea2f18fe51e8606c64aefaadb5e"
         },
         {
           "path": "apps/firefox-ui-demo/docs/ONTOLOGY_SQLITE_STORAGE.md",
@@ -1705,6 +1744,71 @@
             "MemBrain write path (flag `EGDESK_MEMBRAIN_ONTOLOGY`, default off)"
           ],
           "sha256": "9c3727107df7923558cd0644d1c5e54b96970822807de99872af326ee0d3fea7"
+        }
+      ]
+    },
+    {
+      "id": "rule/reader-first-writing",
+      "kind": "rule",
+      "area": "docs",
+      "rankTier": 3,
+      "docStatus": "Locked",
+      "title": "글에는 독자가 알 사실과 할 일만 적기",
+      "readWhen": "UI 문구, 안내문, 공지, 보고서, 설명서, README, 문서를 작성하거나 수정할 때",
+      "aliases": [
+        "안내문",
+        "안내 글",
+        "안내 문구",
+        "공지문",
+        "제안서",
+        "글을 써",
+        "글을 고쳐",
+        "글을 작성",
+        "문구를 써",
+        "문구를 고쳐",
+        "문구를 다듬",
+        "문서를 써",
+        "문서를 작성",
+        "문장을 다듬",
+        "초안을 써",
+        "초안 써"
+      ],
+      "summary": "읽는 사람이 알 사실과 할 일만 적는다. 쓰는 쪽이 조심할 점, 만든 까닭, 스스로 매긴 평가는 그 글에 넣지 않는다.",
+      "links": [
+        "protocol/situated-pov",
+        "rule/atlas-doc-voice"
+      ],
+      "body": [
+        "- 쓰기 전에 읽을 사람과 그 사람이 읽은 뒤 할 일을 먼저 정한다. 거기에 필요한 사실과 할 일만 적는다.",
+        "- 쓰는 쪽이 조심할 점, 만든 까닭, 스스로 매긴 평가는 그 글에 넣지 않는다. 부탁받은 말투와 조건도 옮겨 적지 않고, 그대로 지켜서 쓴 글만 남긴다. 알릴 것은 대화의 답이나 커밋에 적는다.",
+        "- 소유자 결정: 달라진 결과로 시작한다. 이름은 읽는 사람이 이미 쓰는 그대로 적고 줄이거나 새로 짓지 않는다. 만든 쪽이 나눈 구분은 꼭 필요한 것만 뒤에 둔다.",
+        "- 나쁜 보기: \"신입 직원도 이해하기 쉽게 안내합니다. 메모가 사라졌다고 오해하지 않도록 단정적인 말은 피합니다.\"",
+        "- 좋은 보기: \"닫은 메모는 지워지지 않습니다. '다시 열기'를 누르면 적어 둔 그대로 돌아옵니다.\"",
+        "- 대화를 시작할 때 요지가 붙는다. 사람이 읽을 글을 써 달라는 요청을 받거나 README와 화면 문구 같은 글을 고치기 직전에는 예시를 담은 전문이 대화마다 한 번 붙는다. 파일을 읽기만 하거나 맡기는 글, 스킬, 위키 자료, 코드 주석을 고칠 때는 붙지 않는다.",
+        "- 커밋 직전과 답을 끝낼 때 새로 쓴 글에 쓰는 쪽의 지시나 스스로 매긴 평가가 있으면 해당 파일과 줄을 한 번 알린다. 결정 모델이 꺼져 있거나 응답하지 않으면 로컬에서 뚜렷한 편집 메모만 찾는다. 커밋은 그대로 된다. 독자에게 필요한 말이면 그대로 두고, 아니면 그 문장만 고친다.",
+        "- AI나 개발자가 읽는 글(맡기는 글, AGENTS.md, 코드 주석)에는 지시와 식별자를 그대로 적는다. 실패, 안전, 법에 관한 알림은 어느 글에서도 빼지 않는다."
+      ],
+      "sources": [
+        {
+          "path": "ideas/confirmed/EGDESK_INTERACTION_AND_ORCHESTRATION_CONTRACT.md",
+          "headings": [
+            "2.0 작업 지시·생각 공간·산출물의 문맥 경계"
+          ],
+          "sha256": "d356bfa497b4bd35c302961e654447973dfc5c47db79bac48ab63800069aaac4"
+        },
+        {
+          "path": "docs/codex/egdesk-product-documentation-governance.md",
+          "headings": [
+            "0.1 receiving situation"
+          ],
+          "sha256": "e97aad3f789393666db04350b4e648324741459c193e5d6c1c4796eba46bcaad"
+        },
+        {
+          "path": "plugins/egdesk-dev-wiki/README.md",
+          "headings": [
+            "종료 전 답변 점검"
+          ],
+          "sha256": "1762f10c26515607ed185ccc2ee152f9dbcef654be097df660a5c39248c3ef93"
         }
       ]
     },
@@ -1806,7 +1910,7 @@
           "headings": [
             "Project Direction"
           ],
-          "sha256": "b6eb1759eb01bec8d780d4a4b5103874869ed350b7389a169646d5ae7bc0d0d7"
+          "sha256": "ce833c427ea5a13964e60bc8b13951066895386fadef7f2d79e8f692e7ed35cb"
         },
         {
           "path": "apps/firefox-ui-demo/docs/design/EGDESK_ANTI_SLOP_IA_CONTRACT.md",
@@ -1834,8 +1938,8 @@
       "area": "runtime",
       "rankTier": 3,
       "docStatus": "Locked",
-      "title": "로컬 가상 PC 세션과 Owner Resource Broker",
-      "readWhen": "가상 PC 세션, 리스, 브로커, 다른 사람과 같은 보드에서 일하는 일을 다룰 때",
+      "title": "가상 PC가 Owner Resource Broker에서 읽을 수 있는 범위",
+      "readWhen": "VPC 세션이 호스트의 파일이나 Board를 읽을 때 자원·실행 계정·리스 검사를 확인할 때",
       "aliases": [
         "가상 pc",
         "virtual pc",
@@ -1848,7 +1952,7 @@
         "다중 pc",
         "공용 보드"
       ],
-      "summary": "같은 컴퓨터 안의 논리 분리다. OS 가상 머신 격리가 아니고, 원격 협업(C01~C15)을 대신하지 않는다.",
+      "summary": "가상 PC는 자체 실행 계정과 대화를 쓰며 공유 자원은 리스를 확인한 읽기 브로커를 거친다.",
       "body": [
         "- `vpc:<slug>`는 다섯 축을 나눈다: 자원은 `pc:owner`, Agent는 `vpc:<slug>`, 추론 계정은 세션마다, 대화는 `chat/vpc-<slug>.sqlite`, 온톨로지는 소유자 저장소로 한 방향으로만 모인다.",
         "- 브로커는 읽기 도구 다섯(`file_read`, `file_list`, `desk_inspect`, `board_read`, `ontology_read`)만 중개한다. 부르기 전과 답을 주기 직전에 리스를 다시 보고, 그사이 거두면 `LEASE_REVOKED_MID_FLIGHT`로 본문을 버린다. 허락 밖이거나 소속을 모르는 보드는 `BOARD_NOT_PERMITTED`다.",
@@ -1889,7 +1993,8 @@
       "links": [
         "concept/desk-board-card",
         "protocol/desk-mcp",
-        "concept/ontology"
+        "concept/ontology",
+        "protocol/vpc-history-and-provenance"
       ]
     },
     {
@@ -1937,8 +2042,8 @@
       "area": "runtime",
       "rankTier": 3,
       "docStatus": "Locked",
-      "title": "자원 활용: 연속 자가조절",
-      "readWhen": "LLM의 행동 우선순위, 병렬 작업과 유휴 작업, 구독 할당량과 자원 표시를 판단할 때",
+      "title": "작업자 수, 남은 사용량, 컴퓨터 여유를 보고 다음 일 고르기",
+      "readWhen": "작업자(에이전트)를 몇 명 동시에 돌릴지, 코덱스·클로드 구독의 남은 사용량을 언제까지 어디에 쓸지, 시험·검증·구현 가운데 무엇을 먼저 할지 정할 때. 메모리가 모자라거나 팬이 크게 돌거나 컴퓨터가 꺼졌을 때",
       "aliases": [
         "자원 활용",
         "리소스 사용 철학",
@@ -1958,7 +2063,7 @@
         "종량제",
         "선제 작업"
       ],
-      "summary": "목표에서 가장 크게 남은 일을 찾고, 기다림과 재작업까지 고려해 결과를 개선할 행동에 시간과 자원을 쓴다.",
+      "summary": "현재 상태와 목표의 차이를 가장 줄이는 행동을 고르고 기기 여력과 구독 비용을 함께 본다.",
       "fileGlobs": [
         "apps/firefox-ui-demo/docs/design/EGDESK_RESOURCE_UTILIZATION_THEORY.md"
       ],
@@ -1966,9 +2071,10 @@
         "- 무엇이 실제로 달라질지 보고 조사·구현·검증 중 고른다. 오판의 피해가 크면 먼저 근거를 더 갖추고, 되돌릴 수 있는 일은 작게 실행해 확인한다.",
         "- 사람이 기다리는 시간, 미뤄지는 일, API 비용과 구독 주기까지 견준다. 반복에서 새 근거가 안 나오면 접근을 바꾼다. 필수 검증은 지킨다.",
         "- 컴퓨터의 여유가 먼저다. 할당량이 남아도 CPU, 메모리가 빠듯하거나 사람이 쓰는 중이면 줄인다.",
-        "- 초기화 시각이 확인된 정액 할당량만 활용 대상이다. 유료 크레딧(`isPaidCredit`)은 영구히 뺀다. 재는 것은 물리 부하, 만료 압력, 고갈 위험, 할 일의 가치 네 가지다.",
+        "- 남는 몫을 앞당겨 쓰는 대상은 초기화 시각이 확인된 정액 할당량뿐이다. 유료 크레딧(`isPaidCredit`)은 남는 몫으로 세지 않는다.",
         "- 할당량을 쓰려고 일을 지어내지 않는다. 실제로 남은 목표와 질문이 있을 때만, 기본은 제안만 한다.",
-        "- 점수판 대신 자연스러운 한 줄로 지금 상태를 보인다."
+        "- 맡긴 작업자들이 무엇을 하는지, 누구에게 맡겼는지 물으면 이 T3 대화가 맡긴 일이 붙는다. 도는 일은 모두, 끝난 일은 더해서 열 줄까지이고, 이름을 대면 그 일이 맨 앞에 온다. 곁에 커밋 수가 적힌 답은 그 커밋들을 보기 전에 한 말이다. 취소한 일은 빠지고, 다른 대화가 맡긴 일은 t3_thread_list에 includeSubagents와 titleContains를 넣어 찾는다. clientRequestId 없이 맡기면 답이 끊겨 다시 맡길 때 같은 일이 둘 생길 수 있다.",
+        "- Claude, Codex, Antigravity 구독의 주간 한도에 남은 양은 이지데스크의 지금 상태에 잰 때, 다시 차는 때와 함께 한 줄로 온다. 모델 하나에만 걸린 한도와 다섯 시간 한도, 유료 크레딧은 들지 않는다. Antigravity의 값은 제미나이 한도라 그 안에서 쓰는 Claude와 GPT의 한도도 들지 않는다. 잰 값이 없다고 적힌 엔진은 남은 양을 모르는 것이니 짐작해 말하지 않는다."
       ],
       "sources": [
         {
@@ -1977,8 +2083,19 @@
             "4. 실물 데이터 기반 연속 자가조절 원칙 (Data-First Continuous Control)",
             "5. 핵심 안전 원칙 (Anti-Slop & Governance Guardrails)"
           ],
-          "sha256": "51a7a640167b9c65b8b22935807102fe067d43d7c1f994983e17db1645e47f68"
+          "sha256": "892aec8494bd020ad6308ee75c46cba53ba931080bd7c371dd3f616c55da06e7"
+        },
+        {
+          "path": "plugins/egdesk-dev-wiki/README.md",
+          "headings": [
+            "맡긴 일이 어디까지 왔는지",
+            "구독이 얼마나 남았는지"
+          ],
+          "sha256": "618afab43e9aac2dd7bce7408a0d95dd8f1e238d84d4db3bf277163b9e1b6e15"
         }
+      ],
+      "links": [
+        "protocol/resource-reset-schedule"
       ]
     },
     {
@@ -1987,8 +2104,8 @@
       "area": "qa",
       "rankTier": 3,
       "docStatus": "Locked",
-      "title": "실사용 흐름 검수와 키 입력 표시",
-      "readWhen": "화면을 영상이나 실제 창으로 검수하거나 키 입력 표시를 고칠 때",
+      "title": "실제로 써 보는 화면 시험과 키 입력 표시",
+      "readWhen": "AI가 화면을 직접 보고 눌러 보며 시험하는지(시각 시험) 묻거나 그렇게 시험할 때, 화면을 영상이나 실제 창으로 검수하거나 키 입력 표시를 고칠 때",
       "aliases": [
         "영상 qa",
         "비디오 qa",

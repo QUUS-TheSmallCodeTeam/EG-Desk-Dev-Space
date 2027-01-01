@@ -209,13 +209,13 @@ function createSurfaceRuntime({ virtualOn = true, initialBrowserFocus = true, re
   rail.appendChild(resourceGadget);
 
   const dock = makeFakeEl('div', { id: 'egd-dock' });
-  const terminalBtn = makeFakeEl('button', { class: 'egd-dock-btn', data: { id: 'terminal' } });
   const createBtn = makeFakeEl('button', { class: 'egd-dock-btn', data: { id: 'create' } });
-  dock.appendChild(terminalBtn);
   dock.appendChild(createBtn);
 
   const dockMenu = makeFakeEl('div', { id: 'egd-dock-menu', class: 'egd-dock-menu' });
+  const terminalBtn = makeFakeEl('button', { class: 'egd-dock-menu-item', data: { id: 'terminal' } });
   const ontologyItem = makeFakeEl('button', { class: 'egd-dock-menu-item', data: { id: 'ontology' } });
+  dockMenu.appendChild(terminalBtn);
   dockMenu.appendChild(ontologyItem);
 
   const engineChip = makeFakeEl('button', { class: 'egd-codex-engine-chip', data: { engine: 'codex' } });

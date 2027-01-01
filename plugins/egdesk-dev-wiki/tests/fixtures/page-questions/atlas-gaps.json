@@ -1,0 +1,42 @@
+[
+  {
+    "query": "테스트 하나 통과하면 갭 원장을 완료로 올려도 되는지 어디서 정해?",
+    "page": "rule/atlas-gap-acceptance"
+  },
+  {
+    "query": "DM에서 보드로 넘기는 일하고 여러 담당자가 같이 답하는 건 어디까지 확인됐어?",
+    "page": "ref/atlas-gap-board-conversation"
+  },
+  {
+    "query": "Claude가 답변할 수 있다는 시험으로 브라우저 도구와 Reader까지 통과한 걸로 봐도 돼?",
+    "page": "ref/atlas-gap-engine-run"
+  },
+  {
+    "query": "팝업이 닫혔다는 이유만으로 로그인 완료로 보고 작업을 이을 수 있어?",
+    "page": "ref/atlas-gap-browser-account"
+  },
+  {
+    "query": "같은 맥에서 프로필 둘로 공용 보드가 됐으면 회사 밖에서도 원격 화면이 되는 걸까?",
+    "page": "ref/atlas-gap-org-remote"
+  },
+  {
+    "query": "상단 찾기 칸에 할 일을 쓰고 Enter를 누르면 웹 검색이야, Agent 전송이야?",
+    "page": "ref/atlas-gap-ai-from-find"
+  },
+  {
+    "query": "IDE로 연 파일의 폴더랑 Agent가 명령어를 실행하는 실제 폴더가 이제 같은 거야?",
+    "page": "ref/atlas-gap-project-file"
+  },
+  {
+    "query": "추천에 나온 자료는 사용자가 누르지 않아도 모델에 붙는다고 보면 돼?",
+    "page": "ref/atlas-gap-context-hints"
+  },
+  {
+    "query": "Desk 복구에 성공했으면 Board 저장본의 예전 리비전도 다 돌아오는 건가?",
+    "page": "ref/atlas-gap-storage-history"
+  },
+  {
+    "query": "이지데스크가 다른 앱을 조작하게 하려면 뭐가 더 있어야 해?",
+    "page": "ref/atlas-gap-local-host-input"
+  }
+]

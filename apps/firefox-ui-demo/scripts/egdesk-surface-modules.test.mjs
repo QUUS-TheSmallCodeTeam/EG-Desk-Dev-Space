@@ -19,6 +19,7 @@ const zones = [
 ];
 const forwardedZones = zones.filter(zone => zone.forwarded !== false);
 const zoneInterface = {
+  ontology: ['spawnOntologyMapCard', 'fileConcepts'],
   fileCard: ['spawnFileCard', 'openVerifiedRunFile', 'openVerifiedRunReview', 'openBoardProjectFile', 'openBoardProjectFileAt', 'onWorkflowEvent', 'onBoardProjectChanged'],
   annotation: ['receivePublishedAnnotation', 'annotationChipsForAnswer', 'annotationRecordsForCard', 'restoreCardAnnotations',
     'annotationCanvasRecords', 'restoreCanvasAnnotations', 'acceptAnnotationSet', 'dismissAnnotationSet', 'getAnnotationSet',
@@ -100,7 +101,7 @@ function dependencyList(text, expression, label) {
 const installerDeps = script => dependencyList(script,
   /\bconst deps = Object\.freeze\(\{([\s\S]*?)\}\);/g, 'installer');
 const factoryDeps = source => dependencyList(source,
-  /\bconst\s*\{([\s\S]*?)\}\s*=\s*deps\s*;/g, 'factory');
+  /\bconst\s*\{([^{}]*)\}\s*=\s*deps\s*;/g, 'factory');
 
 function installerSource(script) {
   const start = script.indexOf('  const SURFACE_MODULE_BASE = ');
@@ -141,6 +142,7 @@ async function install(script, namespaces, { transformNamespace = (_, namespace)
   const expectedForwards = forwardedZones.map(zone => [zone.method, zone.key, zone.method]);
   expectedForwards.splice(2, 0, ['openBoardProjectFile', 'fileCard', 'openBoardProjectFile'],
     ['openBoardProjectFileAt', 'fileCard', 'openBoardProjectFileAt'], ['openVerifiedRunFile', 'fileCard', 'openVerifiedRunFile'], ['openVerifiedRunReview', 'fileCard', 'openVerifiedRunReview'], ['followBoardProjectInFileCards', 'fileCard', 'onBoardProjectChanged']);
+  expectedForwards.splice(1, 0, ['fileConcepts', 'ontology', 'fileConcepts']);
   assert.deepEqual(forwards.map(({ binding, zone, method }) => [binding, zone, method]),
     expectedForwards, 'every stage1 forwarding declaration');
   const footer = installerSource(script);
@@ -389,7 +391,8 @@ test('real ESM factories and actual installer use one frozen dependency object w
   const installed = await install(core, await importModules());
   const required = sorted(new Set(zones.flatMap(zone => factoryDeps(read(modulePath(zone))))));
   assert.deepEqual(installerDeps(core), required, 'installer supplies exactly the actual factory dependency union');
-  assert.equal(required.length, 40, 'clearFileOpenNotice and fileOpenAsked (the File zone: a file that opened takes down the words about one that did not, when they stood before it was asked for); Phase 4 adds onOpenVisualBrief (Ontology zone opens a subject Visual Brief in Side-Dock); lane ONTOLINK adds ontologyRecordLinks (the Ontology zone: the way from a MemBrain record back to its answer, flag EGDESK_MEMBRAIN_AUTO); round m dev ports adds bridgePortOverride (Terminal zone) and bridgeUrl (File and Ontology zones) for pref egdesk.bridge.port; c34 adds spawnBrowserCard (the Terminal zone opens a Browser Card for an address its program asked to open); CNV-05 annotation layer (AnnotationState, revealOpenCanvasCard, scheduleDeskSessionSave), stage1 plus explicit project target, Terminal Card callbacks and the CODE-06 result card (RunResult, openBoardProjectFileAt); the Terminal window now takes its frame, drag, resize and close from the shared Desk Window shell');
+  assert.equal(installed.received[1].deps.fileConcepts, installed.forwards.fileConcepts);
+  assert.equal(required.length, 43, 'fileConcepts and deskOntologyCard (open a project file’s concepts in the current memory map); roomShownName (the File zone names the conversation a file goes to); clearFileOpenNotice and fileOpenAsked (the File zone: a file that opened takes down the words about one that did not, when they stood before it was asked for); Phase 4 adds onOpenVisualBrief (Ontology zone opens a subject Visual Brief in Side-Dock); lane ONTOLINK adds ontologyRecordLinks (the Ontology zone: the way from a MemBrain record back to its answer, flag EGDESK_MEMBRAIN_AUTO); round m dev ports adds bridgePortOverride (Terminal zone) and bridgeUrl (File and Ontology zones) for pref egdesk.bridge.port; c34 adds spawnBrowserCard (the Terminal zone opens a Browser Card for an address its program asked to open); CNV-05 annotation layer (AnnotationState, revealOpenCanvasCard, scheduleDeskSessionSave), stage1 plus explicit project target, Terminal Card callbacks and the CODE-06 result card (RunResult, openBoardProjectFileAt); the Terminal window now takes its frame, drag, resize and close from the shared Desk Window shell');
   assert.equal(installed.received[1].deps.getProjectTarget, installed.bindings.getProjectTarget);
   assert.equal(installed.received[1].deps.spawnTerminalCard, installed.forwards.spawnTerminalCard);
   const api = readBootApi(core, installed.forwards);

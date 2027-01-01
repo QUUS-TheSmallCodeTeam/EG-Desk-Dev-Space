@@ -80,9 +80,9 @@ test('rail keyboard: arrows step and stop at the ends, Home/End jump, other keys
 
 test('Board list: with nothing saved and no search it says so and offers 새 Board and 가져오기', () => {
   assert.deepEqual(boardListEmptyState({ total: 0, query: '', filter: 'all', canImport: true }),
-    { kind: 'none-saved', message: '저장한 보드가 없습니다', actions: ['new', 'import'] });
+    { kind: 'none-saved', message: '저장한 보드 없음', actions: ['new', 'import'] });
   assert.deepEqual(boardListEmptyState({ total: 0, query: '  ', filter: 'recent', canImport: false }),
-    { kind: 'none-saved', message: '저장한 보드가 없습니다', actions: ['new'] });
+    { kind: 'none-saved', message: '저장한 보드 없음', actions: ['new'] });
 });
 
 test('Board list: a search or a filter with no match keeps its own words and offers no start buttons', () => {
@@ -94,6 +94,10 @@ test('Board list: a search or a filter with no match keeps its own words and off
     { kind: 'filter-empty', message: '닫은 보드가 없습니다', actions: [] });
   assert.deepEqual(boardListEmptyState({ total: 3, query: '', filter: 'recent', canImport: true }),
     { kind: 'filter-empty', message: '최근에 쓴 보드가 없습니다', actions: [] });
+  assert.deepEqual(boardListEmptyState({ total: 3, query: '', filter: 'archived', canImport: true }),
+    { kind: 'filter-empty', message: '보관한 보드 없음', actions: [] });
+  assert.deepEqual(boardListEmptyState({ total: 3, query: '', filter: 'all', canImport: true }),
+    { kind: 'filter-empty', message: '이 목록에 보드 없음', actions: [] });
 });
 
 // ----------------------------------------------------------- empty Canvas hint
@@ -418,7 +422,7 @@ test('Board list panel: the empty list uses the empty-state words and wires 새 
   const none = make({ agenda: { switcherQuery: '', switcherFilter: 'all' } }, 0);
   assert.match(none.attrs.class, /\begd-agenda-switch-empty\b/);
   assert.equal(none.dataset.kind, 'none-saved');
-  assert.equal(none.byClass('egd-agenda-switch-empty-text')[0].textContent, '저장한 보드가 없습니다');
+  assert.equal(none.byClass('egd-agenda-switch-empty-text')[0].textContent, '저장한 보드 없음');
   const buttons = none.all().filter(node => node.tag === 'button');
   assert.deepEqual(buttons.map(button => button.textContent), ['새 보드', '가져오기']);
   buttons[0].click();
@@ -430,7 +434,7 @@ test('Board list panel: the empty list uses the empty-state words and wires 새 
   assert.equal(search.textContent, '검색 결과가 없습니다');
   assert.equal(search.all().filter(node => node.tag === 'button').length, 0);
   assert.equal(make({ agenda: { switcherQuery: '', switcherFilter: 'closed' } }, 2).textContent, '닫은 보드가 없습니다');
-  assert.match(declaration('renderAgendaSwitcherPanel'), /\.\.\.\(rows\.length \? rows : \[agendaSwitcherEmptyState\(counts\.all\)\]\),/);
+  assert.match(declaration('renderAgendaSwitcherPanel'), /\.\.\.\(rows\.length \? rows : \[agendaSwitcherEmptyState\(counts\.all \|\| counts\.archived\)\]\),/);
 });
 
 test('Board list panel CSS: the two starts keep a button frame above the shared edge-button reset, with hover, press and focus looks', () => {

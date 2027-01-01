@@ -338,8 +338,11 @@ test('P1-1: Background connector pill covered by higher-z foreground card is occ
 
   // Surface wiring triggers syncPillOcclusion on card focus/activation/close/drag
   assert.match(surfaceJs, /syncPillOcclusion:\s*\(\)\s*=>\s*controller\.syncPillOcclusion\?\.\(\)/);
-  assert.match(surfaceJs, /function focusCanvasCard[\s\S]{0,650}state\.canvasConnectors\?\.syncPillOcclusion\?\.\(\)/);
-  assert.match(surfaceJs, /function setActiveEntity[\s\S]{0,1600}state\.canvasConnectors\?\.syncPillOcclusion\?\.\(\)/);
+  for (const name of ['focusCanvasCard', 'setActiveEntity']) {
+    const from = surfaceJs.indexOf(`  function ${name}(`), body = surfaceJs.slice(from, surfaceJs.indexOf('\n  }\n', from));
+    assert.ok(from > 0, name);
+    assert.match(body, /state\.canvasConnectors\?\.syncPillOcclusion\?\.\(\)/, name);
+  }
 });
 
 test('P1-2: Narrow viewport (800x600, 0.72x) clamps #egd-preset-bag retreat so rail never clips off left edge (vpOverflow.left === 0)', () => {

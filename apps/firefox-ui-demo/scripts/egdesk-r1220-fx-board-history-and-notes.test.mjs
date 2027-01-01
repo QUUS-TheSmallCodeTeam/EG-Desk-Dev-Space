@@ -13,7 +13,7 @@ function between(first, last) {
   return source.slice(i, j);
 }
 const setup = between('    const atomicUndoSnapshots = new Map();', '    const undoLayout = () =>');
-const connect = between("    if (op === 'connect') {", "    if (op === 'annotate') {");
+const connect = between("    if (op === 'connect') {", "    if (op === 'annotate' || op === 'annotate_target') {");
 const geometry = between('  function applyPersistentEntityGeometry(', '  function cardKindForPersistence(');
 const edge = (id, from = 'a', to = 'b') => ({ id, from: { kind: 'card', id: from }, to: { kind: 'card', id: to }, label: id });
 function fixture(card = null) {
@@ -23,13 +23,15 @@ function fixture(card = null) {
   const state = { canvasConnectors: store };
   const history = CanvasLayout.createLayoutHistory();
   const { tool, runHistoryStep } = new Function('state', 'history', 'CanvasConnectors', 'CanvasLayout', 'CardMinimize', 'document', `
+    const window = globalThis;
     const cloneJson = structuredClone, stripProtoKeys = structuredClone, sanitizeDeskSafeId = x => x;
     const refreshDeskMinimap = () => {}, scheduleDeskSessionSave = () => {}, scheduleGroupFrames = () => {};
     const isCardFullscreen = () => false, markAgendaDirty = () => {};
     ${geometry}
     ${setup}
     return { runHistoryStep, tool(safePayload, token) {
-      const op = 'connect', activeBoardId = 'board', enforceVpcBoardScope = () => null, safeUndoGroupId = () => token;
+      const op = 'connect', activeBoardId = 'board', rollbackBoardId = 'board', hand = null, isCardHumanLocked = () => false, enforceVpcBoardScope = () => null, safeUndoGroupId = () => token;
+      const isDeskCanvasCard = () => true; // every card joined here is on the desk
       ${connect}
     }};`)(state, history, CanvasConnectors, CanvasLayout, CardMinimize, { getElementById: () => card });
   const apply = (dir, rect) => {

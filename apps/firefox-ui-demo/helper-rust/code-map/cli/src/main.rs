@@ -14,6 +14,7 @@ const USAGE: &str = "usage: code-map [--cwd DIR] [--json] <command>
   search QUERY [--limit N] [--notes-only] [--specific]
   note PATH TEXT [--kind K] [--time T] [--source S] [--replaces ID]
   notes PATH                   live notes on a path, its symbols and its folders (JSON)
+  wiki-note                    write a versioned EG-Desk file memo (JSON on stdin)
   confirm ID                   a stale note still holds: clear stale, re-anchor (JSON)
   refresh PATH [--session S]   after an edit: re-read one file, mark changed symbols' notes stale (JSON)
   export [--out FILE]          notes as deterministic JSONL
@@ -23,10 +24,11 @@ const USAGE: &str = "usage: code-map [--cwd DIR] [--json] <command>
   config stop-check [on|off]   per-repository settings
   codex-config                 Codex config.toml and hooks.json snippets for this binary
   mcp                          MCP server over stdio
+  serve --stdio                JSON-RPC server over stdio (MCP tools and EG-Desk codemap/* methods)
   hook EVENT                   Claude Code / Codex hook (SessionStart, UserPromptSubmit, PreToolUse, PostToolUse, Stop)";
 
 const VALUED: [&str; 8] = ["--cwd", "--limit", "--kind", "--time", "--source", "--replaces", "--session", "--out"];
-const FLAGS: [&str; 3] = ["--json", "--notes-only", "--specific"];
+const FLAGS: [&str; 4] = ["--json", "--notes-only", "--specific", "--stdio"];
 const MAX_HOOK_STDIN_BYTES: u64 = 4 * 1024 * 1024;
 const MAX_IMPORT_FILE_BYTES: u64 = 64 * 1024 * 1024;
 
@@ -58,7 +60,9 @@ fn codex_config_for(exe: &str) -> String {
 }
 
 fn codex_config() -> String {
-    let exe = std::env::current_exe().map(|p| p.to_string_lossy().into_owned()).unwrap_or_else(|_| "code-map".into());
+    let exe = std::env::var("CODE_MAP_LAUNCHER").ok().filter(|s| !s.is_empty())
+        .or_else(|| std::env::current_exe().ok().map(|p| p.to_string_lossy().into_owned()))
+        .unwrap_or_else(|| "code-map".into());
     codex_config_for(&exe)
 }
 
@@ -151,9 +155,16 @@ fn main() -> ExitCode {
     }
     let as_json = flags.contains(&"--json");
     let Some(command) = positional.first().cloned() else { return fail(USAGE, 2) };
-    // These three need no repository of their own: the MCP server and the hooks find it per call.
+    // These four need no repository of their own: the stdio server and the hooks find it per call.
     match command.as_str() {
         "mcp" => {
+            mcp::serve(options.get("--cwd").cloned());
+            return ExitCode::SUCCESS;
+        }
+        "serve" => {
+            if !flags.contains(&"--stdio") || positional.len() > 1 {
+                return fail(&format!("serve requires --stdio\n{USAGE}"), 2);
+            }
             mcp::serve(options.get("--cwd").cloned());
             return ExitCode::SUCCESS;
         }
@@ -197,6 +208,19 @@ fn main() -> ExitCode {
                 ExitCode::SUCCESS
             }
             Err(problem) => fail(&format!("refused: {problem}"), 1),
+        };
+    }
+    if command == "wiki-note" {
+        // Never echo note contents, even when parsing or validation fails.
+        let result = read_bounded_reader(std::io::stdin(), 32 * 1024)
+            .and_then(|input| serde_json::from_str(&input).map_err(|e| e.to_string()))
+            .and_then(|request| store::Store::open(&db)?.write_wiki_note(&request));
+        return match result {
+            Ok(status) => {
+                println!("{}", json!({"result":status}));
+                ExitCode::SUCCESS
+            }
+            Err(_) => fail("code-map: could not write wiki note", 1),
         };
     }
     let mut map = match store::Store::open(&db) {

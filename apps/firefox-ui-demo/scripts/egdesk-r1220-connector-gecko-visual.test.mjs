@@ -423,6 +423,56 @@ test('R1220 Headless Gecko (1280x720): Option 1 hit targets, connector edit + Ko
       assert.ok(scene2.matrixScrollWidth >= scene2.matrixClientWidth, 'matrix wrapper allows horizontal scroll when wider');
       await saveShot('02-connector-and-matrix-widget.png');
 
+      // Scene 2b: names of lines in gaps too low on room for the name and its two controls
+      await send('WebDriver:Navigate', { url: `${baseUrl}/scene.html` });
+      await evalJs(`async () => {
+        const { createCanvasConnectorStore, createCanvasConnectorController } = await import('/overlay/resources/EGDeskCanvasConnectors.sys.mjs');
+        const layer = document.getElementById('egd-canvas-layer'), rects = new Map(), store = createCanvasConnectorStore();
+        const pair = (name, y, gap, label, state = 'idle') => {
+          for (const [side, x] of [['left', 80], ['right', 320 + gap]]) {
+            const card = Object.assign(document.createElement('div'), { id: name + '-' + side, className: 'egd-canvas-card', textContent: '카드' });
+            const rect = { x, y, width: 240, height: 120 };
+            card.style.cssText = 'position:absolute;z-index:9;background:var(--egd-surface-elevated);left:' + rect.x + 'px;top:' + rect.y + 'px;width:240px;height:120px;';
+            rects.set(card.id, rect);
+            layer.append(card);
+          }
+          store.addConnector({ id: name, from: { kind: 'card', id: name + '-left', side: 'right' }, to: { kind: 'card', id: name + '-right', side: 'left' }, label, state });
+        };
+        pair('narrow', 80, 78, '금액을 맞춰 봄');
+        pair('medium', 230, 110, '금액을 다시 맞춰 봄');
+        pair('done', 380, 78, '금액을 맞춰 봄', 'done');
+        pair('short', 530, 78, '합계');
+        createCanvasConnectorController({ document, window, canvasLayer: layer, store, getZoom: () => 1, getTargetRect: (_kind, id) => rects.get(id) || null, listTargets: () => [...rects].map(([id, rect]) => ({ kind: 'card', id, rect })) }).syncAll();
+        window.names = () => Object.fromEntries([...document.querySelectorAll('.egd-desk-connector-pill')].map(pill => {
+          const box = pill.getBoundingClientRect(), name = pill.querySelector('.egd-desk-connector-label-btn'), seen = node => node.getBoundingClientRect().width > 0 && getComputedStyle(node).clipPath === 'none';
+          const under = document.elementFromPoint(box.left + 3, box.top + box.height / 2), words = document.createRange();
+          words.selectNodeContents(name);
+          return [pill.getAttribute('data-connector-id'), { inset: words.getBoundingClientRect().left - box.left, middle: box.left + box.width / 2, top: box.top, width: box.width, room: name.clientWidth, needs: name.scrollWidth, dot: seen(pill.querySelector('.egd-desk-connector-dot')), cross: seen(pill.querySelector('.egd-conn-remove-btn')), onTop: pill.contains(under) }];
+        }));
+      }`);
+      const pointAt = (x, y) => send('WebDriver:PerformActions', { actions: [{ type: 'pointer', id: 'mouse', parameters: { pointerType: 'mouse' }, actions: [{ type: 'pointerMove', x: Math.round(x), y: Math.round(y), duration: 0 }] }] });
+      const names = () => evalJs('() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(() => r(window.names()))))');
+      await pointAt(1200, 690);
+      const rest = await names();
+      await saveShot('02b-narrow-names-rest.png');
+      assert.ok(rest.narrow.width <= 65 && rest.narrow.room >= 50, `at rest a name has the room of the controls that are out of sight: ${JSON.stringify(rest.narrow)}`);
+      assert.ok(rest.narrow.inset >= 4, `and it begins clear of the round end: ${JSON.stringify(rest.narrow)}`);
+      assert.ok(!rest.narrow.dot && !rest.narrow.cross && rest.done.dot && !rest.done.cross, 'an idle line shows no control, one with a state keeps its dot');
+      assert.ok(rest.done.room >= 38 && rest.done.width <= 65, `beside the dot of its state a name still has the room of the other control: ${JSON.stringify(rest.done)}`);
+      assert.ok(rest.medium.room >= rest.medium.needs, `with room for the name alone, all of it is read at rest: ${JSON.stringify(rest.medium)}`);
+      for (const id of ['narrow', 'medium', 'done', 'short']) {
+        await pointAt(rest[id].middle, rest[id].top + 12);
+        const open = (await names())[id];
+        if (id === 'narrow') await saveShot('02c-narrow-name-open.png');
+        assert.ok(open.room >= open.needs && open.dot && open.cross, `${id}: pointed at, the whole name is there with both controls: ${JSON.stringify(open)}`);
+        assert.ok(Math.abs(open.middle - rest[id].middle) < 1 && open.top === rest[id].top && open.onTop, `${id}: it opens around the same middle, over the cards beside it: ${JSON.stringify([rest[id], open])}`);
+      }
+      await pointAt(1200, 690);
+      assert.deepEqual(await names(), rest, 'left alone, every name is as it was');
+      await evalJs(`() => document.querySelector('.egd-desk-connector-pill[data-connector-id="narrow"] .egd-desk-connector-label-btn').focus({ focusVisible: true })`);
+      const focused = (await names()).narrow;
+      assert.ok(focused.room >= focused.needs && focused.dot && focused.cross, `reached with the keys it opens the same way: ${JSON.stringify(focused)}`);
+
       // Scene 3: Scaled canvas chat log (scale(0.55)) scroll anchor restoration in real Gecko
       await send('WebDriver:Navigate', { url: `${baseUrl}/scene.html` });
       const scene3 = await evalJs(`async () => {

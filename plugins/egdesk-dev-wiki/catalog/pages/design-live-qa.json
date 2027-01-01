@@ -1,0 +1,284 @@
+{
+  "version": 15,
+  "about": "끼어드는 실제 작업과 겹침을 보는 화면 검수",
+  "pages": [
+    {
+      "id": "protocol/desk-transient-overlay-lifetime",
+      "kind": "protocol",
+      "area": "canvas",
+      "rankTier": 4,
+      "docStatus": "Locked",
+      "title": "Desk의 임시 팝오버와 투어를 잠시 거두는 조건",
+      "readWhen": "검색·자원·보드 전환 팝오버가 겹치거나, 집중에서 돌아올 때 투어의 기존 단계를 살려야 할 때.",
+      "aliases": [
+        "suspendTour",
+        "resumeTour reframe",
+        "일시 팝오버 상호 배타",
+        "투어 HUD 수명"
+      ],
+      "summary": "마지막으로 연 팝오버를 상주 도구 위에 두고, 집중 중 걷은 투어는 책상에 돌아올 때 같은 단계에서 펼친다.",
+      "body": [
+        "- 사용자가 방금 부른 ⌘K·보드 전환·자원 팝오버가 미니맵, 사이드독, 왼쪽 레일보다 위에 보이게 한다. 임시 팝오버 두 개를 같이 남겨 키보드나 클릭을 가로채지 않게 정리한다.",
+        "- 포커스·분할 보기로 들어갈 때 캔버스 소유 팝오버와 투어 HUD를 걷는다. 채택된 경로는 `suspendTour` 후 책상 복귀에서 `resumeTour({ reframe: true })`다. 중단하고 처음부터 재생하는 대신 직전 투어 단계와 카메라 시야를 복원한다.",
+        "- 열린 사이드독 폭은 하단 독뿐 아니라 투어 HUD와 미니맵도 같이 반영한다. 분할에서 Esc 한 번으로 활성 모드에서 나갈 수 있는지, 숨은 오버레이가 입력을 먹지 않는지 실제 화면에서 본다."
+      ],
+      "sources": [
+        {
+          "path": "apps/firefox-ui-demo/docs/design/EGDESK_INTERLEAVED_CHAOS_VIDEO_QA.md",
+          "headings": [
+            "EG-Desk Realistic Simulation & Video Design Review Philosophy (실사용 맥락 기반 시뮬 · 영상 검수 철학)",
+            "4. 구조적 방어 원칙 (레이어 & 수명 계약)"
+          ],
+          "sha256": "aa07f5b222d10822be1734b30b82546d661bae8231926f210320eb6866f4c2ea"
+        }
+      ],
+      "links": [
+        "protocol/live-qa",
+        "protocol/viewport-layers",
+        "protocol/desk-snap-and-escape"
+      ]
+    },
+    {
+      "id": "rule/chaos-review-scenarios",
+      "kind": "rule",
+      "area": "qa",
+      "rankTier": 4,
+      "docStatus": "Locked",
+      "title": "미완성 작업을 닫지 않고 겹친 상태에서 화면을 검수한다",
+      "readWhen": "팝오버와 드래그, 복구, 테마·보드 전환을 검수할 때 어떤 사용자 동선과 비동기 변화를 조합할지 정할 때",
+      "aliases": [
+        "Interleaved Chaos",
+        "주변부 전체 스캔",
+        "시각 입력 소유권",
+        "깨끗한 실험실 착시"
+      ],
+      "summary": "바뀐 기능과 충돌할 실제 상태를 섞고 막힌 조작의 입력 전후를 남긴다.",
+      "body": [
+        "- 기존 메뉴와 드래그, 편집을 다 정리한 뒤 다음 기능을 시험하지 않는다. 바뀐 기능과 충돌할 가능성이 큰 사이드독·미니맵·팝오버, 좁은 창, 비동기 브리지·Agent 변화를 골라 끼어들게 한다. 예로 든 흐름은 다음 검수의 고정 대본으로 쓰지 않는다.",
+        "- 화면 전체를 3초 훑어 중복된 요소, 가림, 잘림, 읽기 방향과 주요 조작이 눈에 들어오는지 기록한다. 나가려는 사람이 한 번의 Esc로 적절한 층을 닫는지 따로 누른다.",
+        "- 판정에는 무엇을 하려다 무엇이 가로막혔고 어느 프레임에서 달라졌는지 적는다. 겹침 면적과 hit-test는 눈으로 본 이유를 설명하는 보조이고 구현 통과 기록만으로 동작을 판정하지 않는다."
+      ],
+      "sources": [
+        {
+          "path": "apps/firefox-ui-demo/docs/design/EGDESK_INTERLEAVED_CHAOS_VIDEO_QA.md",
+          "headings": [
+            "1. 핵심 철학: 현실의 사용자는 '깨끗한 순서'로 일하지 않는다",
+            "1.5 검수자의 '해커 · 전문가 편향(Expert Blind Spot)' 차단 원칙",
+            "1.7 POV 기반 Blind Visual Auditor 구조적 패치 프로토콜",
+            "2. 검수자가 스스로 질문을 세우는 5가지 사고 렌즈",
+            "3. 리뷰 기록 방식"
+          ],
+          "sha256": "c0a6a704d660a68df71f843b3ba2e9a75312a193f1881784b1bb619de631d11f"
+        }
+      ],
+      "links": [
+        "protocol/live-qa",
+        "rule/visual-audit-readout"
+      ]
+    },
+    {
+      "id": "protocol/gecko-rendered-capture-and-contrast",
+      "kind": "protocol",
+      "area": "qa",
+      "rankTier": 4,
+      "docStatus": "Locked",
+      "title": "Firefox 원격 카드가 포함된 캡처와 대비 확인",
+      "readWhen": "브라우저 카드나 Terminal이 스크린샷에서 비거나, 다크·고대비에서 토큰 색 경계와 낮은 배율 선이 사라질 때",
+      "aliases": [
+        "WebDriver:TakeScreenshot",
+        "drawWindow 원격 카드",
+        "prefersContrastOverride",
+        "0.42x 핀 오픈"
+      ],
+      "summary": "실제 합성 화면을 캡처하고 글자와 조작 경계의 대비를 따로 잰다.",
+      "body": [
+        "- 원격 `<browser>` 카드나 xterm이 있는 Firefox는 크롬 컨텍스트의 `WebDriver:TakeScreenshot`으로 픽셀을 얻는다. `ctx.drawWindow`는 부모 크롬만 그려 원격 내용을 빠뜨릴 수 있다. 고대비는 `window.browsingContext.prefersContrastOverride = 'more'`에서 실제 결과를 본다.",
+        "- 텍스트 4.5:1, 조작·비문자 경계 3.0:1 이상을 각각 잰다. 다크 모드의 완료와 위험은 `--egd-success-ink`와 `--egd-danger-ink`, 모달 뒤는 `--egd-scrim`을 쓴다.",
+        "- 0.42배에서 1px 선이 옅어지는 문제가 있어 펼쳐두기 프레임은 2.5px, 활성 토글은 1px 테두리와 1px 내부 그림자를 사용했다. 선이 보이는지 실제 배율과 가려짐이 있는 창에서 확인하고, 과거 검수 결과를 현재 작업에 그대로 인용하지 않는다."
+      ],
+      "sources": [
+        {
+          "path": "apps/firefox-ui-demo/docs/design/EGDESK_INTERLEAVED_CHAOS_VIDEO_QA.md",
+          "headings": [
+            "6. 2026-12-13 집중 블라인드 시각 · 카오스 · 온톨로지 · Gemini 4 Neon 경화 요약 (`Flows 42-84`)",
+            "7. 2026-12-14 라이트 모드 핵심 기능 · 라이브 Gemini 4 Neon · 온톨로지 · 메뉴/포커스/콜드 재시작 경화 요약 (`Flows 85-114`)"
+          ],
+          "sha256": "f5d9b7df42a1a16558a9bcb7c996c1b5b4f90b107b9465ebdd03e61920701e1a"
+        }
+      ],
+      "links": [
+        "protocol/live-qa",
+        "protocol/design-contrast"
+      ]
+    },
+    {
+      "id": "protocol/first-use-tryout",
+      "kind": "protocol",
+      "area": "qa",
+      "rankTier": 4,
+      "docStatus": "Locked",
+      "title": "처음 온 사람으로 책상을 써 보고 재는 법",
+      "readWhen": "처음 보는 사람 입장에서 책상을 직접 써 보게 하거나, 신입 같은 역할별 시나리오나 시뮬레이션으로 출근부터 퇴근까지 업무 흐름대로 따라가며 막히는 곳, 불편한 곳을 찾거나, 고치기 전과 뒤를 같은 과제로 견줄 때",
+      "aliases": [
+        "처음 온 사람으로",
+        "맞는 첫 누름",
+        "EGDESK_FIRST_USE_TRYOUT",
+        "egdesk-tryout-fresh",
+        "시 뮬 레 이 션 돌 려",
+        "하 루 시 뮬 레 이 션",
+        "사 용 자 시 뮬 레 이 션",
+        "U X 시 뮬 레 이 션",
+        "현 장 시 뮬",
+        "시 뮬 돌 려",
+        "시 뮬 해",
+        "하 루 흐 름 검 수",
+        "하 루 사 이 클",
+        "디자인",
+        "시안",
+        "색과 간격",
+        "모양을 다 듬",
+        "배치를 다 듬"
+      ],
+      "summary": "책상을 처음 보는 AI가 그림만 보고 과제를 하게 하고, 고치기 전과 뒤를 같은 과제로 견준다. 만든 쪽은 써 보거나 판정하지 않는다.",
+      "fileGlobs": [
+        "apps/firefox-ui-demo/docs/design/EGDESK_FIRST_USE_TRYOUT.md",
+        "apps/firefox-ui-demo/scripts/egdesk-try-desk.py",
+        "apps/firefox-ui-demo/scripts/egdesk-blind-desk.mjs",
+        "apps/firefox-ui-demo/scripts/egdesk-blind-desk-fixtures.mjs",
+        "apps/firefox-ui-demo/scripts/egdesk-agent-uiux-metrics.mjs",
+        "apps/firefox-ui-demo/scripts/egdesk-tryout-fresh.mjs",
+        "apps/firefox-ui-demo/docs/design/first-use-tryout/**"
+      ],
+      "pairedTests": [
+        "apps/firefox-ui-demo/scripts/egdesk-try-desk.test.mjs",
+        "apps/firefox-ui-demo/scripts/egdesk-blind-desk.test.mjs",
+        "apps/firefox-ui-demo/scripts/egdesk-agent-uiux-metrics.test.mjs",
+        "apps/firefox-ui-demo/scripts/egdesk-tryout-fresh.test.mjs"
+      ],
+      "body": [
+        "- 새 과제는 vision/interaction-atlas에 적힌 일 가운데서 고른다. 먼저 과제와 성공 기준, 맞는 첫 누름을 `docs/design/first-use-tryout/`의 `tasks.json`과 `prepared.json`에 적는다. 준비, 써 보기, 재기, 판정은 저마다 다른 글을 받는 네 몫이다. 써 보는 쪽은 과제와 그림만 받고 코드, 설계 글, 위키, 지난 결과, 성공 기준은 받지 않는다. 판정하는 쪽은 그림만 보고 답을 다 적은 다음에 숫자와 저장된 책상을 성공 기준과 견준다.",
+        "- 써 보는 몫은 `scripts/egdesk-tryout-fresh.mjs`로 저장소 밖 빈 폴더에서 저마다 새 대화로 띄운다(`--engine antigravity --model gemini-4-neon --effort xhigh` 또는 기본 `claude`). 먼저 `check`로 아무 글도 붙지 않는지 보고(모델을 부르지 않는다), `old`로 고치기 바로 앞 커밋의 사본을 차린 뒤 `try`, `judge`, `why`, `measure`, `after` 차례로 부른다. 고치기 전과 뒤를 같은 크기, 같은 과제로 3번씩 하고 과제 차례는 도구가 섞는다. 짝 시험은 `egdesk-tryout-fresh.test.mjs`다.",
+        "- 저장소 안에서 시작한 대화에는 위키의 훅이 설계 글을 붙여 처음 온 사람이 아니게 된다. T3나 하위 작업자에게 맡겨야 하면 맡기는 글에 ‘위키와 문서는 읽지 마’라고 적는다. 그 말이 있으면 훅이 개발 글을 붙이지 않는다. `try.md`에는 이미 적혀 있다.",
+        "- 책상은 `scripts/egdesk-try-desk.py`로 열고 누르고 닫는다. 한 번에 하나씩 열리고, 좌표와 글자만 받아 그림 경로만 돌려준다. 사람이 켜 둔 스위치는 `EGDESK_TRY_SWITCHES`로 켠다. 판정 파일에 고치기 전과 뒤마다 판정한 폴더와 옮겨 적은 폴더를 적어 `scripts/egdesk-agent-uiux-metrics.mjs`에 주면 둘이 나란히 나온다. 표의 맨 위에 적힌 때(어느 커밋의 책상인지)가 두 묶음에서 같거나 한 묶음에 섞였으면 그 표로 견주지 않는다.",
+        "- UI 작업은 보통 만들기, 그다음 써 보기와 코드 검토를 함께, 마지막에 판정 차례로 간다. 만든 쪽은 써 보거나 판정하지 않는다.",
+        "- 한 점수로 합치지 않는다. 끝냈고 누른 수가 작아도 어디에도 적혀 있지 않은 단축키로 간 걸음, 멈칫한 곳, 끼어든 뒤 달라진 것을 먼저 읽는다. 24px와 44px 말고는 임시 값이라 넘었다는 까닭만으로 결함으로 치지 않는다. 못 잰 것은 0이나 통과가 아니라 ‘못 잼’과 까닭으로 적는다. 일을 못 끝냈거나 틀린 사실을 보였거나 쓰던 글이 사라졌으면 P0다. 이 결과가 실제 사람의 사용성을 증명하지는 않는다.",
+        "- 앞 일이 끝나면 다음 일이 저절로 시작되는 편성표는 만들지 않는다. T3로 맡긴 일은 끝나면 맡긴 대화가 깨어나 결과를 읽고 다음을 정하고, 단계마다 검증을 끼우지 않기로 사람이 정했다.",
+        "- 역할마다 새 대화로, 책상을 한 번만 열고 출근해서 앞의 일을 찾는 것부터 퇴근 전에 치우기까지 한 사이클로 잇는다(문서 9절, 과제 16~18번). 저녁에 닫은 책상은 `next`로 다음 날 아침에 그대로 다시 켠다(과제 20~22번). 사라지거나 글이 달라진 것은 `again.json`에 남고, 있으면 P0다. 카드가 제자리여도 책상이 통째로 밀렸으면 그것도 거기에 남는다. 어제 폴더를 이어 둔 파일 카드가 폴더나 원본을 다시 연결하라고 하는 것은 지금 앱의 동작이라, 멈칫하면 적되 다시 잇는 일을 과제로 내지는 않는다(고르는 창이 뜨지 않는다). 새로 그리기 전에 먼저 적을 것은 protocol/day-before-drawing에 있다. 여러 장을 한꺼번에 옮기고 치우는 일은 손이 간 수를 센다(10절)."
+      ],
+      "links": [
+        "protocol/live-qa",
+        "rule/chaos-review-scenarios",
+        "protocol/day-before-drawing",
+        "vision/interaction-atlas"
+      ],
+      "sources": [
+        {
+          "path": "apps/firefox-ui-demo/docs/design/EGDESK_FIRST_USE_TRYOUT.md",
+          "headings": [
+            "1. 맡는 쪽",
+            "2. 차례",
+            "5. 재는 법",
+            "6. 판정",
+            "9. 역할마다 하루를 이어서 써 보기",
+            "10. 여럿을 한꺼번에"
+          ],
+          "sha256": "275a95649297df371bda43e7ff4ba4dc18fcf834188289bf27378466a3153bac"
+        }
+      ]
+    },
+    {
+      "id": "protocol/day-before-drawing",
+      "kind": "protocol",
+      "area": "qa",
+      "rankTier": 4,
+      "docStatus": "Locked",
+      "title": "새 화면을 만들거나 그리기 전에 쓸 분의 일과 살펴보기",
+      "readWhen": "새 화면, 시안, 초안을 그리거나 화면 흐름을 크게 바꾸기 전에",
+      "aliases": [
+        "와이어프레임",
+        "새 화면 그",
+        "새 화면을 그",
+        "새 화면 만들",
+        "새 화면을 만들",
+        "새 화면 하 나",
+        "새 화면을 하 나",
+        "새 로 운 화면",
+        "화면 새 로 만들",
+        "화면을 새 로 만들",
+        "화면 하 나 새 로",
+        "화면을 디 자 인",
+        "화면을 디 자 인 해",
+        "화면 디 자 인 해",
+        "화면을 설 계",
+        "화면 설 계 해",
+        "화면 다시 설 계",
+        "화면을 다시 설 계",
+        "디자인",
+        "목업",
+        "색과 간격",
+        "모양을 다 듬",
+        "배치를 다 듬"
+      ],
+      "summary": "화면을 그려 달라는 부탁을 받으면 초안보다 먼저, 쓸 분 한 명을 정해 되풀이하는 일, 낯선 말, 돌아왔을 때 놓치는 것을 적는다.",
+      "links": [
+        "protocol/first-use-tryout",
+        "protocol/design-skill"
+      ],
+      "body": [
+        "- 쓸 분 한 명을 정해 아침부터 저녁까지 살피며 아래 세 가지를 적고, 적은 것을 보며 초안을 시작한다.",
+        "- 되풀이하는 일: 잦은 일일수록 손이 덜 가게 한다.",
+        "- 낯선 말: 그분이 평소에 부르는 말로 바꾼다.",
+        "- 돌아왔을 때 놓치는 것: 하던 곳과 그사이에 온 것을 알아보게 한다.",
+        "- 들은 것, 본 것, 짐작한 것을 갈라 적는다. 초안을 써 볼 수 있게 되면 protocol/first-use-tryout의 방법으로 같은 분의 일과를 이어서 써 본다.",
+        "- 겉모양은 protocol/design-skill대로, 자기 목록에 있는 `frontend-design` 같은 디자인 스킬을 불러 그린다.",
+        "- 만든 다음에는 써 보기와 코드 검토를 함께 하고, 마지막에 판정한다. 만든 쪽은 써 보거나 판정하지 않는다."
+      ],
+      "sources": [
+        {
+          "path": "apps/firefox-ui-demo/docs/design/EGDESK_FIRST_USE_TRYOUT.md",
+          "headings": [
+            "8. 그리기 전에"
+          ],
+          "sha256": "618029c5f51d983d4fdc50a4de26072b50b11978d26302c815bb91f483fd449f"
+        }
+      ]
+    },
+    {
+      "id": "protocol/design-skill",
+      "kind": "protocol",
+      "area": "qa",
+      "rankTier": 4,
+      "docStatus": "Locked",
+      "title": "화면의 겉모양을 고치거나 만들 때 디자인 스킬 불러 쓰기",
+      "readWhen": "카드, 단추, 목록, 주소창, 아이콘처럼 화면에 보이는 것의 크기, 두께, 색, 그림자, 여백을 고치거나 보기 좋게 다듬거나 새로 만드는 일을 맡았을 때",
+      "aliases": [
+        "디자인 스킬",
+        "frontend-design",
+        "디자인 스 킬",
+        "보기 좋게 다 듬",
+        "세 련",
+        "촌 스 럽"
+      ],
+      "summary": "화면을 고치기 전에 자기 스킬 목록을 보고, 디자인 스킬이 있으면 불러 쓴다. 책상에 맞는 부분만 가져온다.",
+      "body": [
+        "- 화면을 고치기 전에 자기 스킬 목록을 보고, `frontend-design` 같은 디자인 스킬이 있으면 불러 쓴다. 없으면 없는 대로 한다.",
+        "- 그런 스킬은 소개 페이지와 업무 화면을 기준으로 쓰였다. 책상에 맞는 부분만 가져온다. 무엇을 쓰고 버리는지는 `docs/design/EGDESK_UIUX_PHILOSOPHY.md`의 (e)에 있다.",
+        "- 고친 다음에는 protocol/first-use-tryout의 차례로 써 본다. 만든 쪽은 써 보거나 판정하지 않는다."
+      ],
+      "links": [
+        "protocol/day-before-drawing",
+        "protocol/first-use-tryout",
+        "vision/uiux-philosophy"
+      ],
+      "sources": [
+        {
+          "path": "apps/firefox-ui-demo/docs/design/EGDESK_FIRST_USE_TRYOUT.md",
+          "headings": [
+            "8. 그리기 전에"
+          ],
+          "sha256": "618029c5f51d983d4fdc50a4de26072b50b11978d26302c815bb91f483fd449f"
+        }
+      ]
+    }
+  ]
+}

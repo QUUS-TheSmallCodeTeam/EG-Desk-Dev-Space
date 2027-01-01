@@ -1,0 +1,246 @@
+{
+  "version": 3,
+  "about": "온톨로지 씨앗의 관계 지도, 개념 축과 시점별 작성 규약",
+  "pages": [
+    {
+      "id": "rule/ontology-authoring-handle-map",
+      "kind": "rule",
+      "area": "ontology",
+      "rankTier": 4,
+      "docStatus": "Locked",
+      "title": "일반 사물의 이름과 해당 작업에서의 구성 관계 기록하기",
+      "readWhen": "CPU나 Terminal을 온톨로지에 넣을 때, 하나의 사물에 두 구성이나 뜻이 생길 때",
+      "aliases": [
+        "relation_map",
+        "object_handle",
+        "relation_edges",
+        "Concept Definition Boundary"
+      ],
+      "summary": "얇은 객체 쪽에는 이름과 구분 단서만 두고 일의 구성은 관계 지도에 적는다.",
+      "body": [
+        "- 흔한 사물은 짧은 handle과 aliases, 모호한 abbreviation을 둔다. EG-Desk만의 Desk, Board, Card, Run Bubble은 짧은 실질 정의와 안정적인 관계를 별도로 둔다. 사용 맥락에 따라 바뀌는 관계는 그 작업의 relation_map에서 잇는다.",
+        "- 지도는 relation_edges로 source, relation, target을 선언한다. 예를 들어 채팅 문제에서 데스크는 창을 포함하고 런타임은 터미널을 쓰며 로그는 디스크에 저장한다. 하나의 기본 객체 정의를 바꿔 이 관계를 세계 전체의 정의로 만들지 않는다.",
+        "- 기존 view_cells는 지도·뷰 짝에 속한 authored 위치이고, live 렌즈의 선택과 배치는 snapshot의 ref_id·parent_ref를 따른다. 이름이 같은 대상은 실제 원물과 연결을 확인한다."
+      ],
+      "sources": [
+        {
+          "path": "ontology/schema.md",
+          "headings": [
+            "Object Handle Metadata",
+            "Product Concept Definitions",
+            "Relation Map Notes"
+          ],
+          "sha256": "a5d420c6ce22b02bd168fa8b886085732bc47c1e914dd4759e9a480d816c5367"
+        },
+        {
+          "path": "ontology/index.md",
+          "headings": [
+            "Concept Definition Boundary"
+          ],
+          "sha256": "d90e5dcd13c51bd5e8ddbabe929e32078bf30944297c905db021e6277f5daa98"
+        },
+        {
+          "path": "ontology/maps/local-runtime-inventory.md",
+          "headings": [
+            "Local Runtime Inventory"
+          ],
+          "sha256": "043ba78c6dd15eb3e8623d0604bba09c9d84e3411d4323af1fd4f0dc3a6aafa7"
+        },
+        {
+          "path": "ontology/maps/llm-chat-runtime-assembly.md",
+          "headings": [
+            "LLM Chat Runtime Assembly"
+          ],
+          "sha256": "83ecc1f305bcedef0aa4ff4137d19811469016a006793ac7476de40514e6d7b6"
+        }
+      ],
+      "links": [
+        "concept/ontology",
+        "concept/source-ref-identity-boundary"
+      ]
+    },
+    {
+      "id": "concept/ontology-facets-versus-strata",
+      "kind": "concept",
+      "area": "ontology",
+      "rankTier": 4,
+      "docStatus": "Locked",
+      "title": "온톨로지의 모델링 축과 화면의 두 층을 구별하기",
+      "readWhen": "가상 개념, 물리 장비, 메모리와 저장을 같은 그림에 놓거나 facet별 소속을 설명할 때",
+      "aliases": [
+        "ontology.facet",
+        "runtime_stratum",
+        "facet.storage",
+        "facet.topology",
+        "cross-facet binding"
+      ],
+      "summary": "Space·Time·Virtual은 모델링 축이고 현재 장면의 runtime 층은 virtual·physical 두 개다.",
+      "body": [
+        "- Space는 실물·컴퓨팅 자원·화면과 위치, Time은 기록 및 상태 전이, Virtual은 개념·의도·정체성이다. 저장·토폴로지·의도·행동은 알아보는 관점이나 연결의 종류다. 화면에서는 virtual과 physical만 쓰고 정보와 의미는 virtual의 속성이다.",
+        "- 보이는 위치, 실행 의존, 주소 저장, 목표 분해, 행동 순서는 각 관점의 별개 관계다. 화면에서 어떤 창이 안에 있다고 DB, 권한, 업무 순서까지 포함했다고 적지 않는다.",
+        "- projection 메타데이터로 개념의 관점별 표기를 엮을 수 있다. live 복합 렌즈는 ref_id로 현재 자리의 직계 자식과 관련 엣지만 그리며 기존 identity rail은 별도 제안이다."
+      ],
+      "sources": [
+        {
+          "path": "ontology/schema.md",
+          "headings": [
+            "Faceted Modeling Fields",
+            "Reference-Web Modeling Rule"
+          ],
+          "sha256": "9307d393ca93bb1e64672f683d8b4fd6d3a71e7f0ba698447c78ccf0ddb9cefd"
+        },
+        {
+          "path": "ontology/concepts/facet.md",
+          "headings": [
+            "Facet"
+          ],
+          "sha256": "8560e0761d75a0bc35bdb5fde4a3015e4e68777ed455a0627b8a886a670deee6"
+        },
+        {
+          "path": "ontology/concepts/binding-type.md",
+          "headings": [
+            "Core Binding Types"
+          ],
+          "sha256": "14278d97e3020a0c45d5b719fa7a069ba60d34f6264ff7cf42d71e5ddb5e5812"
+        },
+        {
+          "path": "ontology/views/faceted-concept-model.md",
+          "headings": [
+            "Reading Rule"
+          ],
+          "sha256": "0200a8eedc1e52bf73375d918420b3ae1fcc219a54af979efafe351265093a2e"
+        }
+      ],
+      "links": [
+        "protocol/ontology-coupled-plane-camera",
+        "concept/ontology-render-identities"
+      ]
+    },
+    {
+      "id": "protocol/ontology-snapshot-authoring",
+      "kind": "protocol",
+      "area": "ontology",
+      "rankTier": 4,
+      "docStatus": "Locked",
+      "title": "온톨로지 씨앗에 시점별 스냅샷과 참조 작성하기",
+      "readWhen": "composite_snapshot 파일에 subject_id·root_ref와 시점을 건너는 reference_edges를 쓰거나 생성기 검증을 고칠 때",
+      "aliases": [
+        "composite_snapshot",
+        "continues_from",
+        "root_ref",
+        "reference_edges",
+        "planned snapshot"
+      ],
+      "summary": "같은 실물의 시점별 Markdown은 subject_id를 공유하고 각 snapshot_id와 occurrence 트리를 따로 쓴다.",
+      "body": [
+        "- 같은 실물은 subject_id를 재사용하고 시점별 파일마다 snapshot_id와 자체 root_ref를 쓴다. time_slice는 past/present/future, seed status는 historical/observed/planned다. 각 ref_id는 생성 그래프에서 유일해야 하고 부모·루트 참조는 연결되며 순환이 없어야 한다.",
+        "- 유형이 다른 관계도 로컬에서는 중첩 사각형으로 읽힌다. 시점을 넘는 이음과 가상·물리 실현 관계는 explicit reference_edges로 잇는다. 빈 시점에 자료를 만들거나 이름이 같다는 이유로 상태를 채우지 않는다.",
+        "- seed의 예시 스냅샷은 작성 형식을 보여 준다. 지금 관찰한 기기나 업무의 상태를 물으면 해당 프로필과 시점에서 읽기 권한을 확인한 운영 기록만 사용한다. 원본 Markdown을 바꿔도 초기화된 SQLite에 자동 반영되지 않는다."
+      ],
+      "sources": [
+        {
+          "path": "ontology/schema.md",
+          "headings": [
+            "Composite Snapshot Notes",
+            "Reference-Web Modeling Rule"
+          ],
+          "sha256": "8b2a1534b35c2a68b683e39358abef6952a187f77ce7f76184f9b8d30425c0a7"
+        },
+        {
+          "path": "ontology/views/time-sliced-flat-deck.md",
+          "headings": [
+            "Reference web"
+          ],
+          "sha256": "19564f9cac32d8ea458e0d664787d7271fd6b42accee3f494b0ee118777c2def"
+        }
+      ],
+      "links": [
+        "concept/ontology-render-identities",
+        "protocol/ontology-profile-first-import"
+      ]
+    },
+    {
+      "id": "concept/ontology-execution-time-roles",
+      "kind": "concept",
+      "area": "ontology",
+      "rankTier": 4,
+      "docStatus": "Locked",
+      "title": "과거 근거, 현재 실행과 먼 계획을 나누어 읽기",
+      "readWhen": "Agent와 Tool을 모델링하거나 과거 기록·현재 권한·실행 계획·가정 결과를 이어 붙일 때",
+      "aliases": [
+        "Past Representative",
+        "Present Representative",
+        "Multiverse Representative",
+        "Actor runtime coordinates"
+      ],
+      "summary": "과거는 근거, 현재는 관찰한 실행 상태, 미래는 목표, 가정은 비교 가능한 별도 가지로 둔다.",
+      "body": [
+        "- 과거 발언·명령·git·파일 리비전은 출처와 시점을 고정해 필요한 것만 읽는다. 현재는 열린 Desk와 연결·실행·권한을 관찰한 상태다. 미래 목표나 계획이 현재가 되려면 실행과 완료 근거가 있어야 하고, 가정 가지에서 본 상태는 실측으로 쓰지 않는다.",
+        "- 사람·Agent·도구는 하나의 세계에서 움직이는 actor다. 이름 외에 장치·표면·권한·시점·목표와 결과 계약을 지정한다. 허용된 액션을 실행하고 결과 변경·근거·참조를 구성해 다음 턴에서 필요한 구간을 읽도록 한다.",
+        "- 맥락은 index, 선택 개념, 필요한 관계 이웃, 원문 순으로 좁혀 읽는다. 전체 온톨로지를 매 턴 통째로 붙이거나 배정 목표로 실측을 대신하지 않는다."
+      ],
+      "sources": [
+        {
+          "path": "ontology/schema.md",
+          "headings": [
+            "Context Loading Rule"
+          ],
+          "sha256": "603e2833f79630dc1b709d8d606c49cb360d7806818ef11f1cf3aa9f5b9a9720"
+        },
+        {
+          "path": "ontology/concepts/egdesk-world.md",
+          "headings": [
+            "Design Implication"
+          ],
+          "sha256": "6a37d9439423a16c2a940c4ccbac69e22ecf2285aa89fa6136ef01988dead560"
+        },
+        {
+          "path": "ontology/concepts/time-past.md",
+          "headings": [
+            "Past Representative"
+          ],
+          "sha256": "b7b042a36731d6c8adb3df08aba8c0602ab3c8d1c4878016f60e3ceff9608ade"
+        },
+        {
+          "path": "ontology/concepts/time-present.md",
+          "headings": [
+            "Present Representative"
+          ],
+          "sha256": "ffb390d0ec115abe43b1962f31792e2813f7bccdbda56262cdc3be71f840f655"
+        },
+        {
+          "path": "ontology/concepts/time-future.md",
+          "headings": [
+            "Future Representative"
+          ],
+          "sha256": "305d40e415721df6174e4debf5865d8ee2f0735beb12155b26dad865197f8c31"
+        },
+        {
+          "path": "ontology/concepts/time-multiverse.md",
+          "headings": [
+            "Multiverse Representative"
+          ],
+          "sha256": "6825b44e5620b7d9d6dc6b20a2e6c3fcc864f4ae24846cd454daa208202c3a68"
+        },
+        {
+          "path": "ontology/concepts/actor-runtime.md",
+          "headings": [
+            "Runtime Actors"
+          ],
+          "sha256": "adb38f9b1248abe2ca7e7025f501d2b0a070c68835da748d664b9dd977e8cbbf"
+        },
+        {
+          "path": "ontology/concepts/structured-output.md",
+          "headings": [
+            "Output Contract Shape"
+          ],
+          "sha256": "cee2e9d5dbeee0fcec264021eec5057abbe030f7d500fa47cbe7575d8396d1d5"
+        }
+      ],
+      "links": [
+        "protocol/situated-pov",
+        "protocol/decision-turn-context"
+      ]
+    }
+  ]
+}

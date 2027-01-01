@@ -723,7 +723,7 @@ test('live provenance is cleared when a later explicit file selection changes th
   await card._fileView.openAt({ path: path.join(h.roots[0], 'another.txt') });
   assert.notEqual(card._fileView.snapshot().fileId, previous.fileId);
   assert.equal(card.querySelector('.egd-file-card-notice').hidden, true);
-  assert.equal(card.querySelector('.egd-file-card-state').textContent, '파일');
+  assert.deepEqual(['title', 'state'].map(part => card.querySelector(`.egd-file-card-${part}`).textContent), ['another.txt', 'original'], 'the file and, small behind it, its folder: no longer the run');
   assertReadEffects(h, { drafts: 2 });
 });
 

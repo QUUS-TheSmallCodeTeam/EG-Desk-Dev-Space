@@ -10,6 +10,7 @@ import { runInNewContext } from 'node:vm';
 
 import * as ChatState from '../overlay/resources/EGDeskChatState.sys.mjs';
 import * as RecoveryState from '../overlay/resources/EGDeskRecoveryState.sys.mjs';
+import * as LongPref from '../overlay/resources/EGDeskLongPref.sys.mjs';
 import * as AgentCameraFollow from '../overlay/resources/EGDeskAgentCameraFollow.sys.mjs';
 import * as SpatialTour from '../overlay/resources/EGDeskSpatialTour.sys.mjs';
 import * as CanvasConnectors from '../overlay/resources/EGDeskCanvasConnectors.sys.mjs';
@@ -852,6 +853,8 @@ test('Zone 4A: deskStoreRequest blocks external-origin escape & traversal, sanit
     AbortController,
     window: win,
     RecoveryState,
+    LongPref,
+    DESK_SESSION_PREF: 'egdesk.deskSession.v1',
     bridgeUrl: u => u,
     rawDeskRecord: () => null,
     coerceAgendaStore: () => ({ agendas: {}, meta: {} }),

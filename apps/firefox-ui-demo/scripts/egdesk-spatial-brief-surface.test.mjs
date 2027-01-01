@@ -578,10 +578,14 @@ test('4. EGDeskSurfaceOntology passes focused.mergeNodeId || focused.id to merge
   );
   // Zero inline form/input/select in merge hint markup
   const mergeStart = ontologyJs.indexOf('const mergePeers = Array.isArray(hvm.focusedTopic?.nearDuplicatePeers)');
-  const mergeEnd = ontologyJs.indexOf('const sliceNodes = hvm.focusedTopic.slices.map', mergeStart);
+  const mergeEnd = ontologyJs.indexOf('const withReader = ', mergeStart);
   assert.ok(mergeStart > 0 && mergeEnd > mergeStart);
   const mergeSlice = ontologyJs.slice(mergeStart, mergeEnd);
-  assert.doesNotMatch(mergeSlice, /el\(['"](?:form|input|select)['"]/i, 'zero inline form/input/select in merge bar');
+  assert.ok(mergeSlice.includes("testid: 'ontology-merge-suggestion'") && mergeSlice.includes('createMergeSubjectButton({'), 'slice covers the merge bar');
+  // 단추를 그리는 함수까지 함께 본다
+  for (const src of [mergeSlice, extractFunctionSource(ontologyJs, 'createMergeSubjectButton')]) {
+    assert.doesNotMatch(src, /el\(['"](?:form|input|select)['"]/i, 'zero inline form/input/select in merge bar');
+  }
 });
 
 test('5. Native macOS Spatial Brief CSS inside EGD-DESIGN-VIRTUAL (VISUALBRIEF, L25208+) obeys all token, contrast, and motion invariants', () => {

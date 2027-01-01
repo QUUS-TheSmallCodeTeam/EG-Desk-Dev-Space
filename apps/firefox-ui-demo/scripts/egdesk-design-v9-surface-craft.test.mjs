@@ -1618,7 +1618,7 @@ test('6. Wave 3 & Wave 4 Surface Craft: Drag-Snap, 96x96 Minimize, Zoom-Out Cont
 
         <div class="egd-canvas-card egd-ontology-card" style="position: absolute; left: 620px; top: 200px; width: 460px; height: 280px;">
           <div class="egd-ontology-human">
-            <button id="onto-promote" type="button" class="egd-ontology-human-promote-frame egd-ontology-human-ghost-btn" data-testid="ontology-promote-frame">캔버스에 묶기</button>
+            <button id="onto-promote" type="button" class="egd-ontology-human-promote-frame egd-ontology-human-ghost-btn" data-testid="ontology-promote-frame">관련 카드 묶기</button>
           </div>
         </div>
 

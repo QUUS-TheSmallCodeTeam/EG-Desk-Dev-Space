@@ -58,21 +58,20 @@ test('only the quiet record time and an unmeasured CPU or memory ring rest out o
 test('the states the surface writes: only a good record is "saved"; a failure and "nothing yet" are other states', () => {
   const saved = RecordStatus.nextRecordStatus(RecordStatus.RECORD_STATUS_INITIAL, { saved: true, at: 1_800_000_000_000 });
   assert.equal(RecordStatus.recordStatusView(saved).state, 'saved');
-  assert.match(RecordStatus.recordStatusView(saved).text, /^이 컴퓨터에 기록됨 \d\d:\d\d$/);
+  assert.match(RecordStatus.recordStatusView(saved).text, /^이 컴퓨터에 자동 저장됨 \d\d:\d\d$/);
   const failed = RecordStatus.recordStatusView(RecordStatus.nextRecordStatus(saved, { saved: false }));
-  assert.equal(failed.state, 'failed'); assert.equal(failed.retry, true); assert.equal(failed.text, '기록 실패');
+  assert.equal(failed.state, 'failed'); assert.equal(failed.retry, true); assert.equal(failed.text, '자동 저장 실패');
   assert.equal(RecordStatus.recordStatusView(RecordStatus.RECORD_STATUS_INITIAL).state, 'none');
   assert.match(js, /status\.dataset\.state = view\.state;/);
   // The badge and the retry button are not inside what rests: the badge is in the switcher, the retry shows only when failed.
   assert.match(js, /el\('span', \{ class: 'egd-rail-dirty-badge', hidden: !state\.agenda\.dirty \}, '저장 안 됨'\),\n\s+el\('span', \{ class: 'egd-rail-chevron' \}/);
-  assert.match(js, /status\.querySelector\('\.egd-rail-record-retry'\)\.hidden = !view\.retry;/);
+  assert.match(js, /retry\.hidden = !view\.retry;/);
 });
 
-test('a good record says nothing, also under the pointer; a failed one is not touched by that rule', () => {
-  const polish = css.slice(css.indexOf('/* EGD-DESIGN-V9-R1222-POLISH-BEGIN'), css.indexOf('/* EGD-DESIGN-V9-R1222-POLISH-END */'));
-  const naming = readCssRules(polish).filter(rule => rule.selectors.some(selector => selector.includes('egd-rail-record-status')));
-  assert.deepEqual(naming.map(rule => [rule.selectors, rule.declarations, rule.media]),
-    [[[':root.egd-design-virtual #egd-desk-rail .egd-rail-left > .egd-rail-record-status[data-state="saved"]'], [['display', 'none']], []]]);
+test('the automatic save status belongs to the Board menu; the bar has room only for a save that failed', () => {
+  assert.match(js, /testid: 'desk-autosave-status'/);
+  assert.equal(js.split("class: 'egd-rail-record-status'").length, 2);
+  assert.match(js, /class: 'egd-rail-record-status', hidden: true, data: \{ state: 'failed',/);
 });
 
 test('pointing at the bar, keyboard focus or an open popup brings them back', () => {

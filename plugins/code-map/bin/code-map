@@ -1,0 +1,139 @@
+#!/bin/sh
+# Rust-first launcher for the code-map plugin (R4, AGENT_LLM_WIKI_DESIGN.md 14.5-14.6).
+# Resolution order:
+#   1. CODE_MAP_BIN (explicit override)
+#   2. Repo / main repo apps/firefox-ui-demo/helper-rust/code-map/target/{release,debug}/code-map
+#   3. egdesk-code-map on PATH
+#   4. Fallback: python3 <plugin>/bin/code_map.py
+set -eu
+
+SCRIPT_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd -P)
+PLUGIN_ROOT=$(CDPATH= cd -- "$SCRIPT_DIR/.." && pwd -P)
+SELF_REAL="$SCRIPT_DIR/$(basename -- "$0")"
+
+if [ -z "${CODE_MAP_PLUGIN_ROOT:-}" ]; then
+  export CODE_MAP_PLUGIN_ROOT="$PLUGIN_ROOT"
+fi
+
+subcmd=""
+expect_val=0
+for arg in "$@"; do
+  if [ "$expect_val" -eq 1 ]; then
+    expect_val=0
+    continue
+  fi
+  case "$arg" in
+    --cwd) expect_val=1 ;;
+    --json|--notes-only|--specific|--stdio) ;;
+    --) break ;;
+    -*) ;;
+    *) subcmd="$arg"; break ;;
+  esac
+done
+
+is_hook=0
+if [ "$subcmd" = "hook" ]; then
+  is_hook=1
+elif [ "$subcmd" = "codex-config" ]; then
+  export CODE_MAP_LAUNCHER="$SELF_REAL"
+fi
+
+python_backend() {
+  if [ "$subcmd" = "wiki-note" ]; then
+    exec python3 -I -B "$SCRIPT_DIR/code_map.py" "$@"
+  fi
+  exec python3 "$SCRIPT_DIR/code_map.py" "$@"
+}
+
+run_backend() {
+  backend=$1
+  shift
+  export CODE_MAP_WRAPPER_DEPTH=1
+  if [ "$subcmd" = "wiki-note" ]; then
+    # Older builds predate the conditional write. Probe before sending the
+    # memo, without consuming stdin. A failed write must never be retried.
+    help=$("$backend" --help </dev/null)
+    case "$help" in
+      *"  wiki-note "*) ;;
+      "usage: code-map "*) python_backend "$@" ;;
+    esac
+  fi
+  exec "$backend" "$@"
+}
+
+is_runnable() {
+  [ -n "${1:-}" ] && [ -f "$1" ] && [ -x "$1" ]
+}
+
+same_as_self() {
+  target_dir=$(CDPATH= cd -- "$(dirname -- "$1")" 2>/dev/null && pwd -P || true)
+  [ -n "$target_dir" ] && [ "$target_dir/$(basename -- "$1")" = "$SELF_REAL" ]
+}
+
+# 1. Explicit CODE_MAP_BIN override (skip if pointing to this wrapper itself)
+if [ -n "${CODE_MAP_BIN:-}" ] && [ "${CODE_MAP_WRAPPER_DEPTH:-0}" -eq 0 ]; then
+  if is_runnable "$CODE_MAP_BIN"; then
+    if ! same_as_self "$CODE_MAP_BIN"; then
+      run_backend "$CODE_MAP_BIN" "$@"
+    fi
+  else
+    if [ "$is_hook" -eq 1 ]; then
+      exit 0
+    fi
+    printf 'code-map: CODE_MAP_BIN is not an executable file: %s\n' "$CODE_MAP_BIN" >&2
+    exit 127
+  fi
+fi
+
+# 2. Local repo and main repo (when running from a git worktree) Cargo builds
+REPO_ROOT=$(CDPATH= cd -- "$PLUGIN_ROOT/../.." 2>/dev/null && pwd -P || true)
+if [ -n "$REPO_ROOT" ] && [ "$REPO_ROOT" != "/" ]; then
+  for rel in \
+    "apps/firefox-ui-demo/helper-rust/code-map/target/release/code-map" \
+    "apps/firefox-ui-demo/helper-rust/code-map/target/debug/code-map"
+  do
+    cand="$REPO_ROOT/$rel"
+    if is_runnable "$cand"; then
+      run_backend "$cand" "$@"
+    fi
+  done
+
+  if command -v git >/dev/null 2>&1; then
+    COMMON_DIR=$(git -C "$REPO_ROOT" \
+      -c core.fsmonitor=false \
+      -c core.hooksPath=/dev/null \
+      -c protocol.file.allow=never \
+      rev-parse --path-format=absolute --git-common-dir 2>/dev/null || true)
+    case "$COMMON_DIR" in
+      */.git)
+        MAIN_ROOT=${COMMON_DIR%/.git}
+        if [ -n "$MAIN_ROOT" ] && [ "$MAIN_ROOT" != "$REPO_ROOT" ]; then
+          for rel in \
+            "apps/firefox-ui-demo/helper-rust/code-map/target/release/code-map" \
+            "apps/firefox-ui-demo/helper-rust/code-map/target/debug/code-map"
+          do
+            cand="$MAIN_ROOT/$rel"
+            if is_runnable "$cand"; then
+              run_backend "$cand" "$@"
+            fi
+          done
+        fi
+        ;;
+    esac
+  fi
+fi
+
+# 3. egdesk-code-map on PATH (guard against wrapper self-recursion)
+if [ "${CODE_MAP_WRAPPER_DEPTH:-0}" -eq 0 ]; then
+  PATH_BIN=$(command -v egdesk-code-map 2>/dev/null || true)
+  if is_runnable "$PATH_BIN"; then
+    PATH_DIR=$(CDPATH= cd -- "$(dirname -- "$PATH_BIN")" 2>/dev/null && pwd -P || true)
+    PATH_REAL="$PATH_DIR/$(basename -- "$PATH_BIN")"
+    if [ "$PATH_REAL" != "$SELF_REAL" ]; then
+      run_backend "$PATH_BIN" "$@"
+    fi
+  fi
+fi
+
+# 4. Fallback to Python v0
+python_backend "$@"

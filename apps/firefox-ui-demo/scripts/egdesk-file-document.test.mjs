@@ -280,9 +280,9 @@ test('the part chosen for the chat is the whole document until only this page or
 
 test('clear leaves nothing behind, and touches nothing that is not its own', () => {
   const h = viewerOf()
-  h.viewer.textContent = '트리에서 파일을 선택하세요.'
+  h.viewer.textContent = '목록에서 파일 이름을 누르세요.'
   h.view.clear()
-  assert.deepEqual([h.viewer.textContent, h.view.current(), h.view.selectedRange(), h.view.revealLine(1)], ['트리에서 파일을 선택하세요.', null, null, false])
+  assert.deepEqual([h.viewer.textContent, h.view.current(), h.view.selectedRange(), h.view.revealLine(1)], ['목록에서 파일 이름을 누르세요.', null, null, false])
   h.view.show(book()); h.view.clear()
   assert.deepEqual([h.viewer.children.length, 'document' in h.viewer.dataset, 'docFormat' in h.viewer.dataset, h.view.current()], [0, false, false, null])
 })
@@ -336,7 +336,7 @@ test('File card: a document opens read only, with its place in the folder and wh
   await h.view.openFile('note')
   assert.deepEqual([h.viewer.dataset.document, h.viewer.children.length, h.find('editor').value, h.view.shownDocument(), h.view.documentCaptureRef(), h.view.snapshot().document], [undefined, 0, '메모', null, null, null])
   await h.view.openFile('doc'); await h.view.openRoot({ rootId: 'root2', directoryId: 'dir2', name: '다른 폴더' })
-  assert.deepEqual([h.viewer.dataset.document, h.viewer.textContent, h.view.shownDocument()], [undefined, '트리에서 파일을 선택하세요.', null])
+  assert.deepEqual([h.viewer.dataset.document, h.viewer.textContent, h.view.shownDocument()], [undefined, '목록에서 파일 이름을 누르세요.', null])
 })
 
 test('File card: the attach button is there only when the desk takes documents', async () => {
@@ -432,7 +432,7 @@ test('File card, switch off: every other file goes the old way, and the snapshot
   const h = await fileCard({ app: otherFile, note: plainFile('note', '메모') })
   await h.view.openFile('app'); await settle()
   assert.deepEqual([h.viewer.textContent, h.viewer.children.length, { ...h.viewer.dataset }, h.says()], ['이 형식은 편집할 수 없습니다.', 0, {}, '읽기 전용 파일 정보가 열렸습니다.'])
-  assert.deepEqual(h.view.snapshot(), { rootId: 'root', rootName: '폴더', projectId: null, fileId: 'app', draftId: null, sourceRevision: 'r', sourceConnection: 'connected', bufferRevision: null, savedRevision: null, dirty: false, originalDirty: false, scrollTop: 0, document: null })
+  assert.deepEqual(h.view.snapshot(), { rootId: 'root', rootName: '폴더', projectId: null, fileId: 'app', fileName: '설치.dmg', draftId: null, sourceRevision: 'r', sourceConnection: 'connected', bufferRevision: null, savedRevision: null, dirty: false, originalDirty: false, scrollTop: 0, document: null })
   assert.deepEqual([h.view.shownDocument(), h.view.documentCaptureRef(), h.view.revealLine(1), h.says()], [null, null, false, '읽기 전용 파일 정보가 열렸습니다.'])
   await h.view.openFile('note')
   assert.deepEqual([{ ...h.viewer.dataset }, h.view.snapshot().document, h.view.snapshot().draftId], [{}, null, 'd-note'])

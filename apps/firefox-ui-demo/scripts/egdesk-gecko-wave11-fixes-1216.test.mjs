@@ -467,7 +467,7 @@ function makeFileViewFixture() {
 // =============================================================================
 // 1. W11-01 [P1]: File Card Diff View Toggle, Close Button, Escape + Focus Restore, Scroll-Into-View
 // =============================================================================
-test('W11-01 [P1]: 변경 비교 scrolls diff view into view, toggles cleanly, renders 닫기 button, and closes on non-composing Escape with focus restore', async () => {
+test('W11-01 [P1]: 원본과 비교 scrolls diff view into view, toggles cleanly, renders 닫기 button, and closes on non-composing Escape with focus restore', async () => {
   const { doc, view } = makeFileViewFixture();
   await view.openRoot({ rootId: 'root-w11-1', directoryId: 'dir-w11-1', name: 'wave11-workspace' });
   await view.openFile('file-w11-1');
@@ -480,7 +480,7 @@ test('W11-01 [P1]: 변경 비교 scrolls diff view into view, toggles cleanly, r
   const reviewPanel = view.element.querySelector('.egdesk-file-review');
   assert.equal(reviewBtn.getAttribute('aria-pressed'), 'false', 'aria-pressed starts false');
 
-  // 1) Click 변경 비교 -> opens, aria-pressed=true, scrolls into view, renders 닫기 button & exact heading
+  // 1) Click 원본과 비교 -> opens, aria-pressed=true, scrolls into view, renders 닫기 button & exact heading
   reviewBtn.click();
   await new Promise(r => setTimeout(r, 30));
   assert.equal(reviewPanel.hidden, false, 'diff panel opens on first click');
@@ -489,7 +489,7 @@ test('W11-01 [P1]: 변경 비교 scrolls diff view into view, toggles cleanly, r
   assert.equal(reviewPanel.scrollCalls.at(-1)?.block, 'nearest', 'scrollIntoView uses block: nearest');
   assert.equal(
     reviewPanel.querySelector('.egdesk-file-review-heading')?.textContent,
-    '변경 비교 · 현재 디스크 원본 ↔ 작업사본',
+    '원본과 비교 · 현재 디스크 원본 ↔ 작업사본',
     'heading text stays intact',
   );
   const closeBtn = reviewPanel.querySelector('.egdesk-file-review-close');
@@ -501,21 +501,21 @@ test('W11-01 [P1]: 변경 비교 scrolls diff view into view, toggles cleanly, r
   closeBtn.dispatchEvent({ type: 'keydown', key: 'Escape', isComposing: true, keyCode: 229, bubbles: true, cancelable: true });
   assert.equal(reviewPanel.hidden, false, 'composing Escape does not close diff view');
 
-  // 3) Plain Escape inside diff panel closes it and restores focus to 변경 비교
+  // 3) Plain Escape inside diff panel closes it and restores focus to 원본과 비교
   const escNotPrevented = closeBtn.dispatchEvent({ type: 'keydown', key: 'Escape', isComposing: false, keyCode: 27, bubbles: true, cancelable: true });
   assert.equal(escNotPrevented, false, 'plain Escape calls preventDefault');
   assert.equal(reviewPanel.hidden, true, 'plain Escape hides diff panel');
   assert.equal(reviewBtn.getAttribute('aria-pressed'), 'false', 'aria-pressed resets to false after Escape');
-  assert.equal(doc.activeElement, reviewBtn, 'Escape restores focus to 변경 비교 button');
+  assert.equal(doc.activeElement, reviewBtn, 'Escape restores focus to 원본과 비교 button');
 
-  // 4) Re-open then click 변경 비교 a second time -> toggles closed cleanly
+  // 4) Re-open then click 원본과 비교 a second time -> toggles closed cleanly
   reviewBtn.click();
   await new Promise(r => setTimeout(r, 30));
   assert.equal(reviewPanel.hidden, false, 'diff panel reopens');
   assert.equal(reviewBtn.getAttribute('aria-pressed'), 'true');
   reviewBtn.click();
   await new Promise(r => setTimeout(r, 20));
-  assert.equal(reviewPanel.hidden, true, 'second click on 변경 비교 toggles diff panel closed');
+  assert.equal(reviewPanel.hidden, true, 'second click on 원본과 비교 toggles diff panel closed');
   assert.equal(reviewBtn.getAttribute('aria-pressed'), 'false');
 
   // 5) Re-open then click 닫기 button -> closes and restores focus
@@ -525,7 +525,7 @@ test('W11-01 [P1]: 변경 비교 scrolls diff view into view, toggles cleanly, r
   closeBtn2.click();
   assert.equal(reviewPanel.hidden, true, '닫기 button closes diff panel');
   assert.equal(reviewBtn.getAttribute('aria-pressed'), 'false');
-  assert.equal(doc.activeElement, reviewBtn, '닫기 button restores focus to 변경 비교 button');
+  assert.equal(doc.activeElement, reviewBtn, '닫기 button restores focus to 원본과 비교 button');
 
   view.destroySync();
 });

@@ -95,7 +95,7 @@ Each frame renders inside the canvas frame layer (behind `.egd-canvas-card` node
 
 Inside `EGDeskSurfaceOntology.mjs`, each Human Map topic header renders:
 
-- `button.egd-ontology-human-promote-frame.egd-ontology-human-ghost-btn[data-testid="ontology-promote-frame"][data-subject-id="<subjectId>"]` with label `캔버스에 묶기` positioned directly beside `[브리프로 요약]`.
+- `button.egd-ontology-human-promote-frame.egd-ontology-human-ghost-btn[data-testid="ontology-promote-frame"][data-subject-id="<subjectId>"]` with label `관련 카드 묶기` positioned directly beside `[브리프로 요약]`.
 - Clicking it:
   1. Computes `{ subjectId, label, factCount, summary }` from the focused Human Map topic (preserving `ONTOLOGY_WORLD_LOOP_COPY` exact 18 keys and zero inline forms).
   2. Invokes optional `deps.onPromoteEntityFrame(detail)` or `deps.ontologyRecordLinks.promoteEntityFrame(detail)`.
@@ -137,7 +137,7 @@ Entity frames persist as part of the Board layout snapshot via:
 
 | Direction | Trigger | Payload / Action | Ownership Boundary |
 |---|---|---|---|
-| **Ontology -> Canvas** | User clicks `[캔버스에 묶기]` in Human Map | `ENTITY_FRAME_EVENT_PROMOTE` -> `store.promoteSubjectToFrame({ subjectId, label, factCount, factSummary, cardIds })` | Canvas creates or focuses the live frame; deduplicates by `subjectId`. |
+| **Ontology -> Canvas** | User clicks `[관련 카드 묶기]` in Human Map | `ENTITY_FRAME_EVENT_PROMOTE` -> `store.promoteSubjectToFrame({ subjectId, label, factCount, factSummary, cardIds })` | Canvas creates or focuses the live frame; deduplicates by `subjectId`. |
 | **Ontology -> Canvas** | DREAM commits new facts, renames subject, or resolves conflict | Surface refresh calls `store.updateFrameMetadata(frameId, { label, factCount, factSummary })` + `controller.syncFrame(frameId)` | Never overwrites spatial `bounds` or `cardIds`; updates semantic metadata only. |
 | **Canvas -> Ontology** | Card bound, unbound, or frame promoted/collapsed | `store.buildOntologySyncPayload(frameId)` emits `{ kind: 'entity_frame_sync', version: 1, frameId, subjectId, label, boundCardIds, factCount, collapsed, bounds, updatedAt }` | Bridge records place/object spatial grouping observation as non-destructive context (never fabricates unconfirmed facts in DREAM). |
 | **Canvas -> Ontology** | User clicks `사실 N건` badge on Entity Frame | `onOpenSubject(frame)` focuses `frame.subjectId` in the Ontology card | Opens human provenance view without moving Desk camera unexpectedly. |
@@ -161,12 +161,13 @@ When wiring `EGDeskEntityFrames.sys.mjs` into `eg-desk-surface.uc.js` and `eg-de
 Building on the Entity Frames contract above, the Ontology Card now ships with the Obsidian-style interactive SVG **Visual Graph** as its default face:
 
 1. **Default Visual Graph Face & Single Segmented Switcher**:
-   - Opens directly into `그래프` (`EGDeskOntologyMapV2.sys.mjs` + `overlay/resources/surface/EGDeskSurfaceOntology.mjs`) with a single top segmented switcher: **`그래프 | 목록 | 실물 · 시간축`** (`실물 · 시간축` appears strictly once with zero duplicate secondary pills).
+   - Opens directly into `그래프` (`EGDeskOntologyMapV2.sys.mjs` + `overlay/resources/surface/EGDeskSurfaceOntology.mjs`) with a single top segmented switcher: **`그래프 | 목록 | 기기·사용량`** (`기기·사용량` appears strictly once with zero duplicate secondary pills).
    - Supports full-height SVG constellation pan/zoom/fit/drag, live search highlight (`기억 검색` centers and highlights matching nodes), and WCAG AA contrast across Light and Dark themes.
+   - Published concepts use their Korean name or alias first. The map supplies display names such as `카드` and `원본 참조` for existing stores. The original name appears in the detail and both names work in search.
 2. **Live Physical Machine & Expiring Quota Nodes**:
    - Enriches the constellation via `GET /ontology/graph?includeResources=1` with live `resource-machine` (macOS `vm_stat` active memory) and `resource-quota` (expiring subscription reset windows ordered soonest-first) nodes connected by dashed edges, with race-guarded async updates when switching views rapidly.
    - Clicking a live resource node displays its current status and `[현황 브리프]` action. Editing expiring quota schedules in Settings (`계정` -> `할당량 초기화 일정`) triggers an instant side-by-side refresh of the Visual Graph constellation.
-3. **Floating Node Detail Actions (`캔버스에 묶기`, Merge + Undo, Detail Jump)**:
-   - Selecting any subject node in Visual Graph surfaces a floating detail card with **`캔버스에 묶기`** (promoting straight to a Canvas Entity Frame via `ENTITY_FRAME_EVENT_PROMOTE`), 1-click duplicate **`합치기`** paired with **`되돌리기`** undo, and **`목록에서 자세히`** to drill into the Human Map reading view.
+3. **Floating Node Detail Actions (`관련 카드 묶기`, Merge + Undo, Detail Jump)**:
+   - Selecting any subject node in Visual Graph surfaces a floating detail card with **`관련 카드 묶기`** (promoting straight to a Canvas Entity Frame via `ENTITY_FRAME_EVENT_PROMOTE`), 1-click duplicate **`합치기`** paired with **`되돌리기`** undo, and **`목록에서 자세히`** to drill into the Human Map reading view.
 4. **Entity Frame Jump -> Visual Graph Active-Node Sync (`b8c3bec7`)**:
    - Clicking `사실 N건` on any Canvas Entity Frame synchronizes the focused subject inside the Ontology Card: when Visual Graph is active, it highlights, selects, and centers the corresponding graph node immediately (and when `목록` is active, focuses the subject reading row), closing the bidirectional loop between 2D Canvas Entity Frames and the live Visual Ontology Graph.

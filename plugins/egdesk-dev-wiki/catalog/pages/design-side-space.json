@@ -1,0 +1,112 @@
+{
+  "version": 2,
+  "about": "사이드 공간의 스택, 첫 실행과 휠 계약",
+  "pages": [
+    {
+      "id": "protocol/side-stack-pane-sizing",
+      "kind": "protocol",
+      "area": "canvas",
+      "rankTier": 4,
+      "docStatus": "Locked",
+      "title": "사이드독 스택에서 활성 탭 양옆에 보이는 카드",
+      "readWhen": "스택이 넘쳐 맨 아래 탭을 눌렀을 때 어느 칸이 남는지, 패널 높이 손잡이와 접힌 머리줄을 손볼 때",
+      "aliases": [
+        "stackCollapsedIds",
+        "SIDE_DOCK_STACK_MIN_RATIO",
+        "스택 패널 높이 조절",
+        "activeTabId",
+        "스택 네 장 고정",
+        "네 장 고정"
+      ],
+      "summary": "활성 탭이 들어간 연속 세 장을 유지하고 펼친 패널끼리만 높이를 나눈다.",
+      "body": [
+        "- 탭 모드는 활성 카드 한 장을 보이고 Alt+[ 또는 Alt+], 방향키, Home/End로 탐색한다. 스택은 고정 순서를 유지한다. 세 장을 넘으면 활성 `activeTabId`가 겹치는 연속 세 장을 보여 준다.",
+        "- 접힌 카드는 마운트와 클릭을 유지하며 한 줄 머리로 접고, 남은 높이는 펼친 카드에 나눈다. 펼친 패널의 높이 비율 합은 1.0이고 각 패널은 0.15 이상이다. 인접한 두 패널 사이에서만 높이를 주고받고 방향키 0.05, Shift+방향키 0.10, 더블클릭은 균등 분할이다.",
+        "- `egdesk.sideDock.v1`에는 순서, 모드, 접힘, 높이 비율, 활성 카드와 의미 식별 정보를 저장한다. 재시작에서 DOM 번호가 달라졌으면 `matchSideDockDescriptor`로 원래 고정한 카드를 다시 잇는다. 메뉴는 패널 경계 안에 둔다."
+      ],
+      "sources": [
+        {
+          "path": "apps/firefox-ui-demo/docs/design/EGDESK_SIDE_SPACE_STACK_AND_FIRST_RUN.md",
+          "headings": [
+            "2.1 Dual Layout Modes (`tabs` vs `stack`)",
+            "2.2 Vertical Stack Layout Mechanics"
+          ],
+          "sha256": "e2aa3d3a97ca8ed18a50132efe5eb3fc75712ab4e113f4e624e17e55fe1cd335"
+        }
+      ],
+      "links": [
+        "protocol/side-space"
+      ]
+    },
+    {
+      "id": "protocol/browser-first-desk-reveal",
+      "kind": "protocol",
+      "area": "canvas",
+      "rankTier": 4,
+      "docStatus": "Locked",
+      "title": "브라우저에서 처음 책상으로 나올 때",
+      "readWhen": "첫 실행이 빈 캔버스로 빠지거나, 브라우저 포커스에서 책상으로 나올 때 페이지가 리로드되거나 사이드독이 가릴 때",
+      "aliases": [
+        "buildFirstDeskRevealPlan",
+        "shouldLaunchIntoBrowserFocus",
+        "첫 책상 드러내기",
+        "open-empty-quickstart"
+      ],
+      "summary": "복구가 필요하면 책상으로 가고, 첫 책상 진입에는 보던 브라우저와 카드를 이어 준다.",
+      "body": [
+        "- 새로 설치했거나 저장된 카드·획·보드가 없는 방은 1.0배 브라우저로 시작한다. 손대지 않은 시작 페이지만 있고 책상에 들어간 적이 없는 경우도 같다. 명시적 브라우저 모드를 존중하고, 저장한 책상이나 복구 대기가 있으면 복원 경로를 쓴다.",
+        "- 포커스에서는 위·왼쪽·아래 레일과 빈 캔버스 화살표를 숨기고 URL 칸에 초점을 둔다. 책상으로 나올 때는 보던 페이지가 있는 카드를 그대로 `880×640`까지 사용할 수 있는 영역 중앙에 놓고 0.75배 이상으로 맞춘다.",
+        "- 너비 1024px 이상이며 다른 카드와 고정 탭이 없으면 빈 스택 열기를 제안한다. 고정 탭이 있으면 보존하고, 좁거나 카드가 이미 있으면 접힌 상태를 준비한다. 설계 전환은 220ms, 동작 줄이기에서는 0ms다."
+      ],
+      "sources": [
+        {
+          "path": "apps/firefox-ui-demo/docs/design/EGDESK_SIDE_SPACE_STACK_AND_FIRST_RUN.md",
+          "headings": [
+            "3.1 Launch Decision Rules (`shouldLaunchIntoBrowserFocus`)",
+            "3.2 Browser Focus Launch Plan (`buildBrowserFocusLaunchPlan`)",
+            "3.3 Purposeful Desk Reveal (`buildFirstDeskRevealPlan`)"
+          ],
+          "sha256": "4027ca24816128a1b7ed5c44e705315bb5072cb9b7609f4583a0ec21ac34c3c1"
+        }
+      ],
+      "links": [
+        "protocol/side-space",
+        "rule/desk-experience"
+      ]
+    },
+    {
+      "id": "protocol/side-dock-inactive-wheel",
+      "kind": "protocol",
+      "area": "canvas",
+      "rankTier": 4,
+      "docStatus": "Locked",
+      "title": "비활성 사이드독 카드의 휠이 책상을 움직일 때",
+      "readWhen": "사이드독 브라우저나 접히는 패널 머리에서 휠을 돌렸는데 책상이 팬되거나, 조용히 카드 본문만 스크롤하게 하고 싶을 때",
+      "aliases": [
+        "egdesk.sideDockWheel",
+        "비활성 사이드독 휠",
+        "fullscreenPaneTakesWheel",
+        "driveBrowserCardScroll"
+      ],
+      "summary": "두 휠 프리프가 켜진 경우에만 비활성 고정 카드의 일반 휠을 본문에 보낸다.",
+      "body": [
+        "- `egdesk.sideDockWheel`(기본 꺼짐)과 `egdesk.deskWheelUnified`(기본 켜짐)가 모두 켜져 있고 카드에 Agent 잠금이 없으면 비활성 고정 카드의 본문·머리·크롬과 스택 머리의 일반 휠을 카드가 받는다. 캔버스 팬으로 보내지 않는다.",
+        "- 비활성 브라우저의 클릭 방패에서 받은 `deltaMode`는 픽셀로 환산하고 `driveBrowserCardScroll(card, { mode: 'by', value })`로 원격 브라우저에 전달한다. 사이드독 휠을 끄면 포커스·분할 보기에서도 이 추가 전달을 쓰지 않는다.",
+        "- Firefox 프리프 변경은 즉시 반영하고 창을 닫으면 관찰자를 뗀다. 브리지 capability와 환경변수 미러는 없다. 프리프 이름 확정과 기본 켜짐 전환은 문서에서 결정 대기다."
+      ],
+      "sources": [
+        {
+          "path": "apps/firefox-ui-demo/docs/design/EGDESK_SIDE_SPACE_STACK_AND_FIRST_RUN.md",
+          "headings": [
+            "5. 사이드 독 비활성 카드 일반 휠 자체 스크롤 선택 동작 (2026-12-15)"
+          ],
+          "sha256": "8800690e3943285222f310abcd75d04f79b6dc77fa0d4a5ccda3cf6e915b54ac"
+        }
+      ],
+      "links": [
+        "protocol/viewport-layers",
+        "protocol/side-space"
+      ]
+    }
+  ]
+}

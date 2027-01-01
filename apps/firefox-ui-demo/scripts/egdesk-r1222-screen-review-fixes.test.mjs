@@ -55,6 +55,25 @@ test('an approval receipt claims the approval only: nothing on the Desk starts t
 const engines = (status, extra = {}) => [{ id: 'codex', label: 'Codex', status, ...extra }]
 const signedOut = { isLoggedIn: false }
 
+test('the dot beside the account agrees with the selected engine even on a live bridge', () => {
+  const dot = ChatState.chatConnectionIndicator
+  const missing = ChatState.chatThreadReadiness({ type: 'dm' }, {
+    engines: engines('offline', { installed: false }), authStatus: signedOut, connected: true,
+  })
+  assert.equal(dot('online', missing, 'error', null), 'error')
+  for (const engineId of ['codex', 'claude', 'antigravity']) {
+    const available = { engineId, ready: true }
+    assert.equal(dot('online', available, 'ok', null), 'ok')
+    assert.equal(dot('online', { engineId, ready: false }, null, null), 'error')
+    assert.equal(dot('online', available, 'ok', 'stopped'), 'error')
+    assert.equal(dot('offline', available, 'ok', null), 'error')
+    assert.equal(dot('reconnecting', available, 'ok', null), 'idle')
+  }
+  assert.equal(dot('online', { ready: false }, 'idle', null), 'idle')
+  assert.equal(dot('online', { ready: true }, 'limit', null), 'error')
+  assert.equal(dot('online', { ready: true }, 'error', null), 'error')
+})
+
 test('a missing or stopped Codex program is named instead of asking for a login', () => {
   const room = { type: 'dm' }
   const ready = (rows, auth = signedOut) => ChatState.chatThreadReadiness(room, { engines: rows, authStatus: auth, connected: true })

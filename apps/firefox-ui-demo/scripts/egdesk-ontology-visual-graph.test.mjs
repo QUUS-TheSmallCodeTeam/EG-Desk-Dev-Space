@@ -1,6 +1,6 @@
 // Tests for Obsidian-style interactive Visual Graph as the visual-first default face of Ontology (기억 지도),
-// prominent segmented view switcher (그래프 | 목록 | 실물 · 시간축), node-edge highlighting,
-// floating node detail card ([캔버스에 묶기], [합치기], [목록에서 자세히]), SVG zoom/fit/pan/drag controls,
+// prominent segmented view switcher (그래프 | 목록 | 기기·사용량), node-edge highlighting,
+// floating node detail card ([관련 카드 묶기], [합치기], [목록에서 자세히]), SVG zoom/fit/pan/drag controls,
 // explicit open routes (openResourceTimeline, focusSubjectId, humanMode), and P4/P15 + contract safety.
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -10,7 +10,7 @@ import path from 'node:path';
 import { Readable } from 'node:stream';
 import { fileURLToPath } from 'node:url';
 import { openOntologyStore } from '../helper/egdesk-ontology-store.mjs';
-import { handleOntologyHttp } from '../helper/egdesk-ontology-http.mjs';
+import { handleOntologyHttp, productMapAccess } from '../helper/egdesk-ontology-http.mjs';
 import {
   buildOntologyResourceNodes,
   projectResourceNodesIntoOntologyGraph,
@@ -27,6 +27,7 @@ import {
 import * as MapV2 from '../overlay/resources/EGDeskOntologyMapV2.sys.mjs';
 import * as EntityFrames from '../overlay/resources/EGDeskEntityFrames.sys.mjs';
 import { createOntologyZone } from '../overlay/resources/surface/EGDeskSurfaceOntology.mjs';
+import * as Links from '../overlay/resources/surface/EGDeskSurfaceOntologyLinks.mjs';
 import { geckoSkipReason, launchHeadlessGecko } from './egdesk-headless-gecko.support.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -372,6 +373,150 @@ function makeRichGraph() {
   };
 }
 
+test('제품 개념에 초점을 주면 공개된 양 방향을 한 번씩 보여 주고 요청한 이웃은 한도 안에 남는다', () => {
+  const root = 'egdesk.card', peer = 'source.ref';
+  const nodes = [root, ...Array.from({ length: 32 }, (_, i) => 'item' + i), peer].map(id => ({
+    id, label: id === root ? 'Card' : id === peer ? 'SourceRef' : 'Item ' + id.slice(4),
+    path: 'ontology/concepts/' + id + '.md', type: 'product_concept', layer: 'runtime',
+  }));
+  const edges = nodes.slice(1).map(n => ({ id: 'has-' + n.id, source: root, target: n.id, relation: n.id === peer ? 'binds' : 'uses' }));
+  edges.push({ id: 'back', source: peer, target: root, relation: 'represents' });
+  edges.push({ id: 'again', source: root, target: peer, relation: 'binds' });
+  const graph = { mapV2: true, nodes, edges, productAccess: { nodes: nodes.map(n => n.id), edges: edges.map(e => e.id) } };
+  const view = (a, b) => MapV2.buildOntologyVisualGraphModel(graph, { focusedSubjectId: a, relatedId: b });
+  for (const [a, b] of [[root, peer], [peer, root]]) {
+    const result = view(a, b);
+    assert.equal(result.selectedNodeId, a);
+    assert.ok(result.nodes.length <= 28 && result.nodes.some(n => n.id === b));
+    const both = result.edges.filter(edge => edge.source === root && edge.target === peer);
+    assert.equal(both.length, 1);
+    assert.deepEqual(both[0].relations, [
+      { source: root, target: peer, relation: 'binds' },
+      { source: peer, target: root, relation: 'represents' },
+    ]);
+  }
+  assert.equal(MapV2.productConceptView(graph, peer, 'item1'), null, 'an indirect neighbour is not an edge');
+  graph.productAccess.edges = graph.productAccess.edges.filter(id => !['has-' + peer, 'back', 'again'].includes(id));
+  assert.equal(MapV2.productConceptView(graph, root, peer), null);
+  assert.ok(view(root, peer).nodes.every(n => n.id !== peer));
+  assert.equal(MapV2.productConceptView({ ...graph, readerOnly: true }, root), null);
+  assert.equal(MapV2.productConceptView({ ...graph, productAccess: null }, root), null);
+});
+
+test('한 쌍의 다른 관계는 남기고 같은 뜻을 가진 역방향 기록만 한 줄로 묶는다', () => {
+  const usedBy = { source: 'a', target: 'b', relation: 'used_by' };
+  const uses = { source: 'b', target: 'a', relation: 'uses' };
+  const contains = { source: 'b', target: 'a', relation: 'contains' };
+  const doc = { source: 'a', target: 'b', relation: 'wiki_link' };
+  const pair = [usedBy, uses, contains, doc];
+  for (const input of [pair, [...pair].reverse()]) {
+    const rows = MapV2.productRelationFacts(input, 'a');
+    assert.equal(rows.length, 3);
+    const usage = rows.find(r => r.primary === uses);
+    assert.equal(usage.direction, '←');
+    assert.deepEqual(new Set(usage.links), new Set([uses, usedBy]));
+    assert.equal(rows.at(-1).primary, doc);
+    assert.equal(MapV2.productRelationFacts(input, 'b').find(r => r.primary === uses).direction, '→');
+  }
+  const mutual = MapV2.productRelationFacts([uses, { ...usedBy, relation: 'uses' }], 'a');
+  assert.equal(mutual.length, 1);
+  assert.equal(mutual[0].direction, '↔');
+  assert.equal(MapV2.productRelationFacts([usedBy], 'a')[0].primary, usedBy);
+});
+
+test('주제가 그림에 다 못 들어갈 만큼 많으면 보고 있는 주제와 이어진 주제부터 놓이고, 다 들어가면 차례는 그대로다', () => {
+  const of = (count, ends) => ({ schemaVersion: 3, nodes: Array.from({ length: count }, (_, i) => makeNode(`t${i}`, `주제 ${String(i).padStart(3, '0')}`)),
+    edges: ends.map(i => ({ id: `e${i}`, source: 't0', target: `t${i}`, relation: 'uses' })), snapshots: [], occurrences: [], referenceEdges: [] });
+  const seen = (graph, id) => MapV2.buildOntologyVisualGraphModel(graph, { width: 820, height: 640, focusedSubjectId: id });
+  const subjects = model => model.nodes.filter(node => node.kind === 'subject').map(node => node.id);
+  const many = of(600, [41, 199, 350, 599]), model = seen(many, 't0');
+  assert.deepEqual(subjects(model).slice(0, 5), ['t0', 't41', 't199', 't350', 't599']);
+  assert.equal(subjects(model).length, 28);
+  assert.equal(model.edgeCount, 4, '이어진 선 넷이 다 보인다');
+  assert.ok(subjects(seen(many, 't599')).includes('t0'), '다른 끝에서 열어도 같다');
+  const few = of(20, [15, 17]), order = MapV2.buildOntologyHumanModel(few, { subjectId: 't0' }).topics.map(topic => topic.id);
+  assert.deepEqual(subjects(seen(few, 't0')), order);
+});
+
+test('지도에서 찾은 주제가 그림에 못 들어간 것이면 그 주제를 놓고 센다: 위 줄에 나온 것을 그림이 없다고 말하지 않는다', () => {
+  const nodes = Array.from({ length: 600 }, (_, i) => makeNode(`t${i}`, `주제 ${String(i).padStart(3, '0')}`));
+  const graph = { schemaVersion: 3, nodes, edges: [41, 350].map(i => ({ id: `e${i}`, source: 't0', target: `t${i}`, relation: 'uses' })), snapshots: [], occurrences: [], referenceEdges: [] };
+  const look = query => MapV2.buildOntologyVisualGraphModel(graph, { width: 820, height: 640, focusedSubjectId: 't0', query });
+  const subjects = model => model.nodes.filter(node => node.kind === 'subject').map(node => node.id);
+  const listed = MapV2.buildOntologyHumanModel(graph, { query: '주제 51' }).topics.map(topic => topic.id), found = look('주제 51');
+  assert.equal(listed.length, 16);
+  assert.deepEqual([...found.searchMatchNodeIds].sort(), [...listed].sort(), '위 줄의 주제가 그림에도 다 있다');
+  assert.deepEqual(subjects(found).slice(0, 1), ['t0'], '가운데는 그대로다');
+  assert.ok(subjects(found).includes('t350'), '남은 자리에는 이어진 주제가 먼저다');
+  assert.equal(subjects(found).length, 28);
+  assert.equal(look('주제 599').searchMatchCount, 1);
+  assert.equal(look('없는 것').searchMatchCount, 0);
+  // What is there already is found where it lies: nothing is dealt out again.
+  const still = look(''), seen = look('주제 041');
+  assert.deepEqual(seen.nodes.map(node => [node.id, node.x, node.y]), still.nodes.map(node => [node.id, node.x, node.y]));
+  assert.equal(seen.searchMatchCount, 1);
+});
+
+test('기본 온톨로지의 모든 공개 연결을 어느 끝에서 열어도 같은 원문 방향이 남는다', t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'egdesk-map-pairs-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const store = openOntologyStore({ dbPath: path.join(dir, 'ontology.sqlite') });
+  t.after(() => store.close());
+  const raw = fs.readFileSync(path.join(APP_DIR, 'overlay/resources/ontology/graph.json'));
+  store.importGraph(JSON.parse(raw.toString('utf8')), { rawGraphJson: raw, sourceDocuments: [] });
+  const { graph, checked } = store.readGraphForMap();
+  graph.productAccess = productMapAccess(graph, checked);
+  graph.mapV2 = true;
+  const allowed = new Set(graph.productAccess.edges);
+  const edges = graph.edges.filter(e => allowed.has(e.id));
+  const pairs = Map.groupBy(edges, e => JSON.stringify([e.source, e.target].sort()));
+  assert.ok(pairs.size > 0 && pairs.size < edges.length);
+  const named = new Map();
+  for (const subjectId of graph.productAccess.nodes) {
+    const view = MapV2.productConceptView(graph, subjectId);
+    assert.deepEqual(view.edges.map(e => e.id), edges.filter(e => [e.source, e.target].includes(subjectId)).map(e => e.id));
+    for (const { id, label, originalLabel } of view.nodes) named.set(id, { label, originalLabel });
+  }
+  // The map speaks to someone who never saw the names in the files. What everyone calls so already stays, and the name in the file is still kept beside the Korean one.
+  const own = [...named].filter(([, { label }]) => !/\p{Script=Hangul}/u.test(label)).map(([, { label }]) => label);
+  assert.deepEqual(own.filter(label => !['CPU', 'RAM', 'MacBook', 'macOS', 'Windows OS'].includes(label)), []);
+  assert.deepEqual([...named.values()].map(({ label }) => label).filter(label => [...label].length > 14), [], 'a name is read whole under its dot');
+  assert.equal(named.size, new Set([...named.values()].map(({ label }) => label)).size, 'no two are called the same');
+  assert.deepEqual(named.get('egdesk.run_bubble'), { label: '실행 기록', originalLabel: 'Run Bubble' });
+  for (const [key, records] of pairs) {
+    const [a, b] = JSON.parse(key);
+    for (const [subjectId, relatedId] of [[a, b], [b, a]]) {
+      const hvm = MapV2.buildOntologyHumanModel(graph, { productFocus: true, subjectId, relatedId });
+      const model = MapV2.buildOntologyVisualGraphModel(graph, { hvm, focusedSubjectId: subjectId, relatedId, selectedNodeId: subjectId });
+      assert.equal(model.selectedNodeId, subjectId);
+      const spokes = model.edges.filter(e => [e.source, e.target].includes(relatedId));
+      assert.equal(spokes.length, 1, key);
+      const facts = MapV2.productRelationFacts(spokes[0].relations, subjectId);
+      const triple = e => JSON.stringify([e.source, e.relation, e.target]);
+      const shown = facts.flatMap(f => f.links.map(triple));
+      assert.deepEqual(new Set(shown), new Set(records.map(triple)), key);
+      assert.equal(shown.length, new Set(shown).size);
+      const small = MapV2.buildOntologyVisualGraphModel(graph, {
+        hvm, focusedSubjectId: subjectId, relatedId, selectedNodeId: subjectId, width: 430, height: 260, fitProductDetails: true,
+      });
+      assert.deepEqual(new Set(small.nodes.map(n => n.id)), new Set([subjectId, relatedId]));
+      // A low, wide map lies above its list: the neighbours are in the picture, not only the pair that is read.
+      const low = MapV2.buildOntologyVisualGraphModel(graph, {
+        hvm, focusedSubjectId: subjectId, relatedId, selectedNodeId: subjectId, width: 664, height: 374, fitProductDetails: true,
+      });
+      const known = MapV2.productConceptView(graph, subjectId).nodes.length;
+      assert.equal(low.nodes.length, Math.min(7, known), key);
+      assert.ok(low.nodes.some(n => n.id === relatedId), key);
+      assert.ok(low.contentBounds.minX >= low.viewBox.x && low.contentBounds.maxX <= low.viewBox.x + low.viewBox.width
+        && low.contentBounds.minY >= low.viewBox.y && low.contentBounds.maxY <= low.viewBox.y + low.viewBox.height, key + ' stays inside the map');
+      assert.ok(374 / low.viewBox.height * 14 >= 11, key + ' is still easy to read');
+      const available = (small.productIndex?.edges || small.edges).flatMap(e => e.relations.map(triple));
+      assert.deepEqual(new Set(available), new Set(edges.filter(e => [e.source, e.target].includes(subjectId)).map(triple)));
+    }
+  }
+  t.diagnostic(JSON.stringify({ concepts: graph.productAccess.nodes.length, pairs: pairs.size, directedReads: pairs.size * 2, edges: edges.length }));
+});
+
 test('buildOntologyVisualGraphModel builds P4-safe constellation with connected edge highlights and drag offsets', () => {
   const graph = makeRichGraph();
   const gvm = MapV2.buildOntologyVisualGraphModel(graph, {
@@ -503,13 +648,13 @@ test('Visual Graph is default primary face with 1-click segmented switcher, node
   assert.ok(switcher, 'segmented switcher renders in top bar (never buried in ⋯)');
   assert.equal(cardBody.querySelector('[data-testid="ontology-view-tab-graph"]').textContent, '그래프');
   assert.equal(cardBody.querySelector('[data-testid="ontology-view-tab-list"]').textContent, '목록');
-  assert.equal(cardBody.querySelector('[data-testid="ontology-human-resource-timeline-toggle"]').textContent, '실물 · 시간축');
+  assert.equal(cardBody.querySelector('[data-testid="ontology-human-resource-timeline-toggle"]').textContent, '기기·사용량');
   assert.equal(cardBody.querySelector('[data-testid="ontology-view-tab-graph"]').getAttribute('aria-pressed'), 'true');
 
-  // Deliverable 1: 실물 · 시간축 appears ONCE only (in primary switcher, never duplicated in slice row),
+  // Deliverable 1: 기기·사용량 appears ONCE only (in primary switcher, never duplicated in slice row),
   // and in graph mode the secondary slice filter row + duplicated 3-column list panel are hidden so SVG takes full height
-  const rtButtonsAll = cardBody.querySelectorAll('button').filter((b) => b.textContent.trim() === '실물 · 시간축');
-  assert.equal(rtButtonsAll.length, 1, '실물 · 시간축 button must appear only once (no duplicate in secondary row)');
+  const rtButtonsAll = cardBody.querySelectorAll('button').filter((b) => b.textContent.trim() === '기기·사용량');
+  assert.equal(rtButtonsAll.length, 1, '기기·사용량 button must appear only once (no duplicate in secondary row)');
   const filtersRowInGraph = cardBody.querySelector('[data-testid="ontology-human-filters"]');
   if (filtersRowInGraph) {
     assert.equal(filtersRowInGraph.hidden, true, 'secondary list filter bar is hidden while in graph mode');
@@ -546,7 +691,7 @@ test('Visual Graph is default primary face with 1-click segmented switcher, node
   const hlEdges = cardBody.querySelectorAll('[data-testid="ontology-graph-edge"]').filter((e) => e.dataset.highlighted === 'true');
   assert.ok(hlEdges.length >= 2, 'clicking 오리온-QA highlights its connected edges');
 
-  // 1-click [캔버스에 묶기] from floating node card
+  // 1-click [관련 카드 묶기] from floating node card
   clickEl(cardBody.querySelector('[data-testid="ontology-graph-promote-frame"]'));
   assert.equal(promotedDetails.length, 1);
   assert.equal(promotedDetails[0].subjectId, 'orion-qa');
@@ -604,7 +749,7 @@ test('Visual Graph is default primary face with 1-click segmented switcher, node
   const filtersRowInList = cardBody.querySelector('[data-testid="ontology-human-filters"]');
   if (filtersRowInList) assert.equal(filtersRowInList.hidden, false, '목록 reveals list slice filter bar');
 
-  // 6. 1-click switch to 실물 · 시간축 -> loads and renders 3-band timeline
+  // 6. 1-click switch to 기기·사용량 -> loads and renders 3-band timeline
   clickEl(cardBody.querySelector('[data-testid="ontology-human-resource-timeline-toggle"]'));
   await settled();
   assert.equal(timelineLoads, 1);
@@ -617,7 +762,7 @@ test('Visual Graph is default primary face with 1-click segmented switcher, node
   assert.equal(cardBody.querySelector('[data-testid="ontology-human-map"]').dataset.viewMode, 'graph');
   assert.ok(cardBody.querySelector('[data-testid="ontology-visual-graph-svg"]'));
 
-  // 8. Re-open existing card with openResourceTimeline: true -> jumps straight to 실물 · 시간축
+  // 8. Re-open existing card with openResourceTimeline: true -> jumps straight to 기기·사용량
   zone.spawnOntologyMapCard({ openResourceTimeline: true });
   await settled();
   assert.equal(timelineLoads, 2);
@@ -1765,7 +1910,8 @@ test('Fix 5 & Fix 6: stale card dismissal + clamped search pan, compact card abo
   assert.ok(compactCard);
   assert.equal(compactCard.style.bottom, '56px', 'compact floating card clears bottom zoom controls bar');
   assert.equal(compactCard.style.maxHeight, 'calc(100% - 104px)');
-  assert.equal(compactCard.style.overflowY, 'auto');
+  assert.equal(compactCard.style.overflowY, 'hidden');
+  assert.equal(compactCard.querySelector('[data-testid="ontology-graph-node-card-scroll"]').style.overflowY, 'auto');
 });
 
 test('Responsive polish: 680px-820px Ontology header wraps into 2 tidy rows (>=840px nowrap) and 450px/420px-tall Visual Graph keeps bottom label breathing margin inside viewBox', async (t) => {
@@ -2708,7 +2854,7 @@ test('Sim 16 Fix 2: notifyResourceUtilizationChanged redraws side-by-side Visual
 });
 
 // Run the real SVG handlers, promotion bridge and frame store together. No browser or live helper.
-async function graphJumpHarness(t, { width = 1080, fixture = null, humanMapOn = null, loadBase = null, initialState = null } = {}) {
+async function graphJumpHarness(t, { width = 1080, fixture = null, humanMapOn = null, loadBase = null, initialState = null, product = null } = {}) {
   const { fakeDoc, cardEl, cardBody, identitySlot, el } = makeFakeDomHarness({ width, height: 720 });
   const graph = fixture || makeRichGraph();
   if (!fixture) {
@@ -2759,18 +2905,32 @@ async function graphJumpHarness(t, { width = 1080, fixture = null, humanMapOn = 
   const zone = createOntologyZone({
     ONTOLOGY_GRAPH_URL: 'http://127.0.0.1:39218/ontology/graph', allocCardSeq: () => 1, el, svgEl: el,
     focusCanvasCard() {}, focusOpenSourceCard: () => null, onLoadResourceTimeline: async () => ({ nodes: [] }),
-    ontologyRecordLinks: { mapV2Module: () => MapV2, designOn: () => true, humanMapOn: () => true,
+    ontologyRecordLinks: { mapV2Module: () => MapV2, linksModule: () => Links, designOn: () => true, humanMapOn: () => true,
       ...(humanMapOn ? { humanMapOn } : {}), syncGraphFrameLinks, promoteEntityFrame(detail) { details.push(detail); promote(detail); promote(detail); } },
     raiseCardZ: () => 1, resolveCanvasCardPlacement: () => obstacles[0], revealPlacedCanvasCard() {},
     singletonSourceRef: () => ({ kind: 'ontology-map' }), syncOntologyPresentationState() {},
     spawnDeskWindowShell: () => ({ root: cardEl, slots: { identity: identitySlot, content: cardBody },
       onResize() {}, registerCleanup: fn => cleanups.push(fn) }),
   });
-  zone.spawnOntologyMapCard(initialState ?? { subjectId: fixture ? 'share' : 'company-server' });
+  if (product) {
+    const open = await zone.spawnOntologyMapCard.prepareProduct(product);
+    assert.ok(open);
+    open();
+  } else {
+    zone.spawnOntologyMapCard(initialState ?? { subjectId: fixture ? 'share' : 'company-server' });
+  }
   await settled();
   const node = id => cardBody.querySelectorAll('[data-testid="ontology-graph-node"]').find(n => n.dataset.nodeId === id);
   const jump = id => { clickEl(node(id)); const next = node(id); clickEl(next); next.dispatchEvent({ type: 'dblclick' }); };
-  return { node, jump, store, controller, layer, obstacles, details, flights, pulses, cardBody, fakeDoc, cardEl };
+  const reopen = async () => {
+    const saved = JSON.parse(JSON.stringify(cardEl._ontologyState));
+    for (const cleanup of cleanups.splice(1)) cleanup();
+    cardBody.textContent = '';
+    zone.spawnOntologyMapCard(saved);
+    await settled();
+  };
+  return { node, jump, store, controller, layer, obstacles, details, flights, pulses, cardBody, fakeDoc, cardEl, reopen,
+    prepareProduct: zone.spawnOntologyMapCard.prepareProduct };
 }
 
 test('Graph jump: a nonselected subject stays under the pointer through click one and promotes exactly once', async t => {
@@ -2790,6 +2950,572 @@ test('Graph jump: a nonselected subject stays under the pointer through click on
   next.dispatchEvent({ type: 'dblclick' });
   assert.deepEqual(pulses, [store.getFrameBySubject('orion-qa').frameId]);
   assert.equal(flights.length, 1);
+});
+
+test('카드에서 원본을 짚고 주제 이름으로 돌아와도 공개 지도에 머문다', async t => {
+  const fixture = makeRichGraph();
+  const card = 'egdesk.card', source = 'source.ref', architecture = 'architecture.runtime', board = 'egdesk.agenda';
+  const published = [
+    { id: card, label: 'Card' },
+    { id: source, label: 'SourceRef' },
+    { id: board, label: 'Board' },
+    { id: architecture, label: 'Architecture Runtime', aliases: ['한국어 환경 이름'] },
+  ].map(row => ({ ...row, path: 'ontology/concepts/public.md', type: 'product_concept', layer: 'runtime' }));
+  const edges = [
+    { id: 'card-source', source: card, target: source, relation: 'binds' },
+    { id: 'card-board', source: card, target: board, relation: 'used_by' },
+    { id: 'card-visualizes-board', source: card, target: board, relation: 'visualizes' },
+    { id: 'source-environment', source, target: architecture, relation: 'binds' },
+  ];
+  fixture.nodes.push(...published);
+  fixture.edges.push(...edges);
+  fixture.productAccess = { nodes: published.map(n => n.id), edges: edges.map(e => e.id) };
+  const pendingReads = [];
+  let slow = false;
+  const { node, cardBody, cardEl, reopen, prepareProduct } = await graphJumpHarness(t, {
+    fixture,
+    product: { subjectId: card, relatedId: source },
+    loadBase: () => slow ? new Promise(resolve => pendingReads.push(resolve)) : okJson(fixture),
+  });
+  const view = name => cardBody.querySelector(`[data-testid="ontology-${name}"]`);
+  const tab = id => cardBody.querySelectorAll('[data-testid="ontology-human-topic"]').find(n => n.dataset.subjectId === id);
+  const expectPublicFocus = id => {
+    assert.equal(view('visual-graph')?.dataset.productView, 'true');
+    assert.equal(view('visual-graph').dataset.selectedNodeId, id);
+    assert.equal(tab(id)?.getAttribute('aria-selected'), 'true');
+    assert.equal(node('company-server'), undefined);
+  };
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: 10000 });
+  expectPublicFocus(card);
+  assert.equal(view('graph-node-card-meta').textContent, '화면·기록 속 대상');
+  assert.equal(view('graph-node-card-scroll')?.style.overflowY, 'auto');
+  assert.ok(view('graph-node-card-scroll').querySelector('[data-testid="ontology-graph-relation"]'));
+  assert.equal(view('graph-node-card-scroll').querySelector('[data-testid="ontology-graph-open-list"]'), null);
+  assert.ok(view('graph-node-card-actions').querySelector('[data-testid="ontology-graph-open-list"]'));
+  assert.ok(view('graph-node-card-actions').querySelector('[data-testid="ontology-graph-promote-frame"]'));
+  const menu = view('human-more-menu');
+  assert.equal(menu.hidden, true);
+  assert.ok(menu.querySelector('[data-testid="ontology-human-quick-add"]'));
+  assert.equal(menu.querySelector('[data-testid="ontology-human-resource-timeline-toggle"]')?.textContent, '기기·사용량');
+  assert.match(view('graph-relation-heading')?.textContent || '', /^카드 → 원본 참조/);
+  assert.equal(view('human-map').children[0]?.dataset?.testid, 'ontology-graph-relation-heading');
+  assert.equal(view('graph-edge-label')?.textContent, '원본 참조 연결');
+  assert.equal(view('graph-edge-label')?.dataset.source, card);
+  assert.equal(view('graph-edge-label')?.dataset.target, source);
+  const relationRow = id => cardBody.querySelectorAll('[data-testid="ontology-graph-relation"]')
+    .find(row => row.dataset.peer === id);
+  const activeEdge = () => cardBody.querySelectorAll('[data-testid="ontology-graph-edge"]')
+    .filter(edge => edge.dataset.relationActive === 'true');
+  const otherRow = relationRow(board);
+  otherRow.dispatchEvent({ type: 'mouseenter' });
+  otherRow.dispatchEvent({ type: 'pointermove', movementX: 0, movementY: 0 });
+  assert.equal(otherRow.dataset.relationPreview, undefined);
+  assert.equal(activeEdge().length, 1);
+  assert.equal(view('graph-edge-label').dataset.target, source);
+  otherRow.dispatchEvent({ type: 'pointermove', movementX: 1, movementY: 0 });
+  assert.equal(otherRow.dataset.relationPreview, 'true');
+  otherRow.dispatchEvent({ type: 'focus' });
+  assert.equal(otherRow.dataset.relationActive, undefined);
+  assert.equal(relationRow(source).getAttribute('aria-pressed'), 'true');
+  assert.equal(view('graph-edge-label').dataset.target, source);
+  otherRow.dispatchEvent({ type: 'pointerleave' });
+  assert.equal(otherRow.dataset.relationPreview, undefined);
+  const meaning = () => view('graph-relation-meaning');
+  const expectMeaning = () => assert.equal(meaning()?.textContent, '카드를 원본 참조로 실제 자료에 연결합니다.');
+  expectMeaning();
+  for (const press of [() => activeEdge()[0], () => view('graph-edge-label'), () => relationRow(source)]) {
+    clickEl(press());
+    expectMeaning();
+  }
+  const visualizes = cardBody.querySelectorAll('[data-testid="ontology-graph-relation"]')
+    .find(row => row.dataset.peer === board && row.dataset.relation === 'visualizes');
+  assert.ok(visualizes, 'each relation to the same topic can be read on its own');
+  clickEl(visualizes);
+  assert.equal(view('graph-relation-heading').querySelector('h2').textContent, '카드 → 보드 · 시각화');
+  assert.equal(view('graph-edge-label').textContent, '시각화');
+  assert.equal(meaning().textContent, '앞의 화면이 뒤의 개념이나 관계를 그림으로 보여 줍니다.');
+  clickEl(relationRow(source));
+  expectMeaning();
+  const tabs = () => view('view-switch').children.map(el => el.dataset.viewMode);
+  assert.deepEqual(tabs(), ['graph', 'list', 'wiki']);
+  clickEl(view('graph-open-list'));
+  assert.deepEqual(tabs(), ['graph', 'list', 'wiki']);
+  assert.equal(view('human-more').getAttribute('aria-label'), '기억 지도 도구 더 보기');
+  assert.ok(view('human-more-menu').querySelector('[data-testid="ontology-human-resource-timeline-toggle"]'));
+  assert.match(view('graph-relation-heading')?.textContent || '', /^카드 → 원본 참조 · 원본 참조 연결/);
+  const linkedSource = cardBody.querySelectorAll('[data-testid="ontology-human-related-chip"]')
+    .find(chip => chip.dataset.subjectId === source);
+  assert.match(linkedSource?.textContent || '', /원본 참조.*→ 원본 참조 연결/);
+  assert.equal(linkedSource.getAttribute('aria-current'), 'true');
+  expectMeaning();
+  assert.equal(view('human-topic-empty-add'), null);
+  clickEl(view('view-tab-graph'));
+  assert.equal(relationRow(source).getAttribute('aria-pressed'), 'true');
+  const before = node(source).getAttribute('transform');
+  clickEl(node(source));
+  expectPublicFocus(source);
+  assert.equal(node(source).getAttribute('transform'), before);
+  // From the other end, the list still opens on the relation being read.
+  clickEl(view('graph-open-list'));
+  const chips = cardBody.querySelectorAll('[data-testid="ontology-human-related-chip"]');
+  assert.deepEqual([chips[0].dataset.subjectId, chips.filter(chip => chip.getAttribute('aria-current')).length], [card, 1]);
+  assert.match(view('graph-relation-heading')?.textContent || '', /^카드 → 원본 참조 · 원본 참조 연결/);
+  clickEl(view('view-tab-graph'));
+  clickEl(tab(card));
+  clickEl(node(board));
+  expectPublicFocus(board);
+  t.mock.timers.tick(1000);
+  expectPublicFocus(board);
+  clickEl(tab(card));
+  clickEl(node(source));
+  t.mock.timers.tick(1000);
+  expectPublicFocus(source);
+  clickEl(tab(card));
+  expectPublicFocus(card);
+  t.mock.timers.reset();
+  slow = true;
+  const refresh = cardEl._ontologyReload();
+  await settled();
+  expectPublicFocus(card);
+  pendingReads.shift()({ ok: false });
+  await refresh;
+  expectPublicFocus(card);
+  const loadError = cardBody.querySelector('.egd-ontology-error');
+  assert.match(loadError?.textContent || '', /기억 지도를 새로 불러오지 못했습니다/);
+  assert.equal(loadError.querySelector('button')?.textContent, '다시 시도');
+  const older = cardEl._ontologyReload();
+  await settled(1);
+  clickEl(tab(source));
+  const newer = cardEl._ontologyReload();
+  await settled(1);
+  expectPublicFocus(source);
+  pendingReads[1](okJson(fixture));
+  await newer;
+  expectPublicFocus(source);
+  pendingReads[0](okJson(makeRichGraph()));
+  await older;
+  expectPublicFocus(source);
+  assert.equal(Boolean(cardBody.querySelector('.egd-ontology-error')), false);
+  const collapse = view('graph-node-card-close');
+  assert.equal(collapse.textContent, '상세 접기');
+  assert.equal(collapse.getAttribute('aria-label'), '상세 접기');
+  clickEl(collapse);
+  expectPublicFocus(source);
+  assert.equal(view('graph-node-card-title'), null);
+  slow = false;
+  const old = cardEl._ontologyNavigation();
+  const next = await prepareProduct({ subjectId: card, relatedId: board }, cardEl);
+  assert.ok(next);
+  next();
+  assert.equal(cardEl._ontologyProductFocus().relatedId, board);
+  assert.equal(cardEl._restoreOntologyNavigation(old), true);
+  const heading = view('graph-relation-heading').textContent;
+  const edge = { ...view('graph-edge-label').dataset };
+  await reopen();
+  expectPublicFocus(source);
+  assert.equal(view('graph-relation-heading').textContent, heading);
+  assert.deepEqual(view('graph-edge-label').dataset, edge);
+  assert.equal(view('graph-node-card-title'), null);
+  const find = query => {
+    const input = view('human-search');
+    input.value = query;
+    input.dispatchEvent({ type: 'input', target: input });
+  };
+  find('SourceRef');
+  assert.equal(view('graph-relation-heading'), null);
+  assert.equal(activeEdge().length, 0);
+  find('');
+  assert.equal(view('graph-relation-heading').textContent, heading);
+  assert.deepEqual(view('graph-edge-label').dataset, edge);
+});
+
+// The page would tell the map where the pointer and the keyboard are; here the test does.
+function pointer(cardBody) {
+  const all = name => cardBody.querySelectorAll(`[data-testid="ontology-${name}"]`);
+  const move = (target, by = 1) => target.dispatchEventWithPropagation({ type: 'pointermove', movementX: by, movementY: 0, buttons: 0 });
+  return {
+    all, move,
+    map: () => all('visual-graph')[0],
+    words: () => all('graph-link-word').map(word => word.textContent),
+    joined: () => Object.fromEntries(all('graph-node').filter(n => n.dataset.link).map(n => [n.dataset.nodeId, n.dataset.link])),
+    places: () => Object.fromEntries(all('graph-node').map(n => [n.dataset.nodeId, n.getAttribute('transform')])),
+    ground: () => cardBody.querySelectorAll('.egd-ontology-graph-bg')[0],
+    line: (a, b) => all('graph-edge').find(e => [e.dataset.source, e.dataset.target].sort().join() === [a, b].sort().join()),
+  };
+}
+
+function publicMapFixture() {
+  const [card, source, board, chat] = ['egdesk.card', 'source.ref', 'egdesk.agenda', 'chat.session'];
+  const published = [[card, 'Card'], [source, 'SourceRef'], [board, 'Board'], [chat, 'Chat Session']]
+    .map(([id, label]) => ({ id, label, path: 'ontology/concepts/public.md', type: 'product_concept', layer: 'runtime' }));
+  const edges = [
+    { id: 'card-source', source: card, target: source, relation: 'binds' },
+    { id: 'card-board', source: card, target: board, relation: 'used_by' },
+    { id: 'board-shows-card', source: board, target: card, relation: 'contains' },
+    { id: 'card-chat', source: card, target: chat, relation: 'uses' },
+    { id: 'board-source', source: board, target: source, relation: 'contains' },
+  ];
+  const fixture = makeRichGraph();
+  fixture.nodes.push(...published);
+  fixture.edges.push(...edges);
+  fixture.productAccess = { nodes: published.map(n => n.id), edges: edges.map(e => e.id) };
+  return { fixture, card, source, board, chat };
+}
+
+test('지도의 점에 마우스를 올리면 이어진 점과 선이 앞으로 나오고 뜻이 선 위에 적히며, 떼면 보던 관계로 돌아온다', async t => {
+  const { fixture, card, source, board, chat } = publicMapFixture();
+  const { node, cardBody } = await graphJumpHarness(t, { fixture, product: { subjectId: card, relatedId: source } });
+  const at = pointer(cardBody);
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: 10000 });
+  assert.equal(at.map().dataset.linkOn, 'held', 'the relation being read is forward from the start');
+  assert.deepEqual(at.joined(), { [card]: 'with', [source]: 'with' });
+  const places = at.places();
+  at.move(node(board), 0);
+  assert.equal(at.map().dataset.linkOn, 'held', 'a map drawn again under a mouse that never moved asks nothing');
+  at.move(node(board));
+  assert.equal(at.map().dataset.linkOn, 'point');
+  assert.deepEqual(at.joined(), { [board]: 'self', [card]: 'with', [source]: 'with' });
+  assert.equal(node(chat).dataset.link, undefined);
+  assert.equal(at.line(card, board).dataset.link, 'with');
+  assert.equal(at.line(card, source).dataset.link, undefined);
+  const kept = at.all('graph-edge-label')[0];
+  assert.deepEqual([kept.textContent, kept.style.opacity], ['원본 참조 연결', '0'], 'the word of the relation being read makes room');
+  assert.deepEqual(at.words().filter(word => word === '사용 주체' || word === '포함'), ['사용 주체', '포함', '포함'], 'both meanings of one line are written out: ' + at.words());
+  const said = at.all('graph-link-word').filter(word => [word.dataset.source, word.dataset.target].sort().join() === [board, card].sort().join());
+  const ways = cardBody.querySelectorAll('.egd-ontology-graph-link-way').map(head => head.getAttribute('transform').match(/translate\(([-\d.]+) ([-\d.]+)\) rotate\(([-\d.]+)\)/).slice(1).map(Number));
+  assert.deepEqual(said.map(word => [word.getAttribute('text-anchor'), word.getAttribute('x')]), Array(2).fill(['start', said[0].getAttribute('x')]), 'rows that show their way begin at one edge');
+  assert.deepEqual(ways.map(([x, y]) => [Math.round(Number(said[0].getAttribute('x')) - x), y]), said.map(word => [9, Number(word.getAttribute('y'))]), 'and each head stands right before its own word');
+  assert.equal(Math.abs(ways[0][2] - ways[1][2]), 180, 'one goes each way');
+  assert.deepEqual(cardBody.querySelectorAll('.egd-ontology-graph-link-way').map(head => head.getAttribute('stroke-width')), said.map(word => word.getAttribute('stroke-width')), 'the line stops as far from a head as from its word');
+  assert.ok(at.words().includes('포함'), 'the neighbours say their own relation: ' + at.words());
+  assert.equal(at.all('graph-link-between').length, 1);
+  const rows = peer => at.all('graph-relation').filter(row => row.dataset.peer === peer);
+  assert.ok(rows(board).length === 2 && rows(board).every(row => row.dataset.relationPreview === 'true'), 'the same subject answers in the list');
+  assert.ok(rows(chat).every(row => !row.dataset.relationPreview));
+  at.move(at.ground());
+  assert.equal(at.map().dataset.linkOn, 'point', 'it waits a moment before it goes');
+  t.mock.timers.tick(Links.LINK_WAIT_MS);
+  assert.equal(at.map().dataset.linkOn, 'held');
+  assert.equal(kept.style.opacity, '');
+  t.mock.timers.tick(Links.LINK_FADE_MS);
+  assert.deepEqual(at.words(), []);
+  assert.equal(at.all('graph-link-between').length, 0);
+  assert.ok(rows(board).every(row => !row.dataset.relationPreview));
+  assert.deepEqual(at.places(), places, 'pointing moves no dot');
+});
+
+test('선과 목록의 줄은 어느 쪽을 짚어도 같은 관계를 보이고, 누르면 머물고, 빈 곳을 누르면 점의 자리는 그대로 두고 풀린다', async t => {
+  const { fixture, card, source, board } = publicMapFixture();
+  const { node, cardBody, fakeDoc } = await graphJumpHarness(t, { fixture, product: { subjectId: card, relatedId: source } });
+  const at = pointer(cardBody);
+  const row = (peer, relation) => at.all('graph-relation').find(item => item.dataset.peer === peer && item.dataset.relation === relation);
+  const places = at.places();
+  at.move(at.line(card, board));
+  const spelled = at.words();
+  assert.equal(spelled.length, 2, 'a line that is pointed at says everything it means: ' + spelled);
+  assert.ok(['used_by', 'contains'].every(relation => row(board, relation).dataset.relationPreview === 'true'));
+  at.move(row(board, 'contains'));
+  assert.deepEqual(at.words(), ['포함'], 'a row says its own meaning only');
+  assert.deepEqual(at.joined(), { [card]: 'with', [board]: 'with' });
+  clickEl(at.line(card, board));
+  assert.equal(at.all('graph-relation-heading').length, 1);
+  assert.deepEqual(at.places(), places, 'reading another relation leaves every dot where it was');
+  assert.equal(at.map().dataset.linkOn, 'held');
+  clickEl(at.ground());
+  assert.equal(at.map().dataset.linkOn, undefined);
+  assert.equal(at.all('graph-edge').filter(edge => edge.dataset.relationActive).length, 0);
+  assert.equal(at.all('graph-relation-heading').length, 0);
+  assert.match(at.all('graph-subject-heading')[0]?.textContent || '', /^카드이웃 3개$/);
+  assert.equal(at.all('graph-meta').length, 0, 'the row above the map does not come back and push it down');
+  assert.ok(at.all('graph-relation').length > 0, 'the list stays open');
+  assert.deepEqual(at.places(), places);
+  assert.equal(node(card).dataset.selected, 'true');
+  const hand = (type, clientX, svg = at.map().querySelector('svg')) => (type === 'pointerdown' ? svg.dispatchEvent({ type, button: 0, clientX, clientY: 90, target: svg }) : fakeDoc.dispatchDocEvent({ type, clientX, clientY: 90 }));
+  const pull = () => { hand('pointerdown', 90); hand('pointermove', 180); hand('pointerup', 180); }, held = () => at.map().dataset.linkOn;
+  clickEl(at.line(card, board));
+  pull();
+  clickEl(at.ground());
+  assert.equal(held(), 'held', 'moving the map is not a press on its ground');
+  pull(); // let go of outside the map: no click reaches the ground
+  hand('pointerdown', 90);
+  hand('pointerup', 90);
+  clickEl(at.ground());
+  assert.equal(held(), undefined, 'the next press on the ground is heard the first time');
+  clickEl(at.line(card, board));
+  assert.equal(held(), 'held');
+  const stage = cardBody.querySelector('.egd-ontology-stage'); // a press on the drawing leaves the keyboard here
+  stage.dispatchEventWithPropagation({ type: 'keydown', key: 'Escape', isComposing: true });
+  assert.equal(held(), 'held', 'a key that only ends a syllable lets nothing go');
+  stage.dispatchEventWithPropagation({ type: 'keydown', key: 'Escape' });
+  assert.equal(held(), undefined, 'Escape lets go of a line that was pressed with the mouse');
+});
+
+test('자판으로 점에 서면 마우스와 같은 것이 드러나고, Enter로 머물고 Escape로 풀며 서 있던 점을 잃지 않는다', async t => {
+  const { fixture, card, source, board } = publicMapFixture();
+  const { node, cardBody, fakeDoc } = await graphJumpHarness(t, { fixture, product: { subjectId: card, relatedId: source } });
+  const at = pointer(cardBody);
+  const stand = target => { target.focus(); target.dispatchEventWithPropagation({ type: 'focusin' }); };
+  const press = (target, key) => target.dispatchEventWithPropagation({ type: 'keydown', key });
+  stand(node(board));
+  assert.equal(at.map().dataset.linkOn, 'point');
+  assert.deepEqual(at.joined(), { [board]: 'self', [card]: 'with', [source]: 'with' });
+  press(node(board), 'Enter');
+  assert.equal(at.map().dataset.selectedNodeId, board);
+  assert.equal(at.map().dataset.linkOn, 'held');
+  assert.equal(at.joined()[board], 'self');
+  assert.equal(fakeDoc.activeElement, node(board), 'the dot is drawn again and keeps the keyboard');
+  press(node(board), 'Escape');
+  assert.equal(at.map().dataset.linkOn, undefined, 'the first Escape lets go');
+  assert.ok(at.all('graph-relation').length > 0, 'and leaves the list open');
+  assert.equal(fakeDoc.activeElement, node(board));
+});
+
+test('책상에서 카드를 짚으면 지도의 점이 드러나고, 포인터가 지도를 떠났다는 말이 그 뒤에 와도 지워지지 않는다', async t => {
+  const { node, cardBody } = await graphJumpHarness(t);
+  const at = pointer(cardBody), leave = () => node('orion-qa').dispatchEventWithPropagation({ type: 'pointerleave' });
+  const map = at.map()._egdMap;
+  assert.ok(map.dots().some(dot => dot.id === 'orion-qa'));
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: 10000 });
+  at.move(node('company-server'));
+  map.point(['orion-qa']);
+  leave();
+  t.mock.timers.tick(Links.LINK_WAIT_MS);
+  assert.equal(at.map().dataset.linkOn, 'point');
+  assert.deepEqual(at.joined(), { 'orion-qa': 'with' }, 'the dot that is joined to the card, and no other');
+  assert.deepEqual(at.words(), [], 'what joins them lies outside the map');
+  map.point(null);
+  assert.equal(at.map().dataset.linkOn, 'point', 'it waits a moment before it goes');
+  t.mock.timers.tick(Links.LINK_WAIT_MS);
+  assert.equal(at.map().dataset.linkOn, undefined);
+  assert.deepEqual(at.joined(), {});
+});
+
+test('책상의 선이 멈출 수 있게 점은 가운데와 함께 제 바깥 고리까지의 크기를 알려 준다', async t => {
+  const { node, cardBody } = await graphJumpHarness(t);
+  const map = pointer(cardBody).map()._egdMap;
+  const lies = (el, size) => { el.getBoundingClientRect = () => ({ left: 100 - size / 2, right: 100 + size / 2, top: 60 - size / 2, bottom: 60 + size / 2, width: size, height: size }); };
+  const hub = node('company-server'), peer = node('orion-qa');
+  lies(hub.querySelector('.egd-ontology-graph-node-dot'), 30);
+  lies(hub.querySelector('.egd-ontology-graph-node-halo'), 46);
+  lies(peer.querySelector('.egd-ontology-graph-node-dot'), 20);
+  assert.equal(peer.querySelector('.egd-ontology-graph-node-halo'), null);
+  assert.deepEqual(map.at('company-server'), { x: 100, y: 60, reach: 23 });
+  assert.deepEqual(map.at('orion-qa'), { x: 100, y: 60, reach: 10 });
+});
+
+test('바닥에 선 것의 이름과 사용량은 가만히 있을 때도, 다른 것을 짚어 물러났을 때도 4.5 대 1로 읽힌다', () => {
+  const css = fs.readFileSync(path.join(APP_DIR, 'overlay/CSS/eg-desk-surface.uc.css'), 'utf8').replace(/\r\n/g, '\n');
+  const rules = readCssRules(css), map = ':root.egd-design-virtual .egd-ontology-visual-graph', behind = '*|*:is(.egd-ontology-graph-edge, .egd-ontology-graph-node):not([data-link])';
+  const tokens = selector => Object.fromEntries(rules.filter(r => !r.media.length && r.selectors.includes(selector)).flatMap(r => r.declarations).filter(([name]) => name.startsWith('--')));
+  for (const scheme of ['light', 'dark']) {
+    const rest = { ...readRootProperties(css, { scheme }), ...tokens(':root.egd-design-virtual'), ...tokens(map) };
+    const held = { ...rest, ...tokens(`${map}[data-link-on] ${behind}`) }, point = { ...held, ...tokens(`${map}[data-link-on="point"] ${behind}`) };
+    assert.ok(held['--egdv-link-back-name'] > point['--egdv-link-back-name'], 'a press lets the rest fall back less far');
+    for (const [state, props] of Object.entries({ rest, held, point })) {
+      const ground = resolveColor('var(--egdv-onto-ground)', props);
+      for (const ink of ['--egd-on-surface', '--egdv-onto-graph-machine-ink', '--egdv-onto-graph-quota-ink']) {
+        // A computer that is measured live is drawn at nine tenths.
+        const seen = compositeOver({ ...resolveColor(`var(${ink})`, props), a: 0.9 * (props['--egdv-link-back-name'] || 1) }, ground), ratio = contrastRatio(seen, ground);
+        assert.ok(ratio >= 4.5, `${scheme} ${state} ${ink}: ${ratio.toFixed(2)}`);
+      }
+    }
+  }
+});
+
+// The records the app is shipped with, as the map reads them.
+function shippedGraph(t) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'egdesk-map-layers-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const store = openOntologyStore({ dbPath: path.join(dir, 'ontology.sqlite') });
+  t.after(() => store.close());
+  const raw = fs.readFileSync(path.join(APP_DIR, 'overlay/resources/ontology/graph.json'));
+  store.importGraph(JSON.parse(raw.toString('utf8')), { rawGraphJson: raw, sourceDocuments: [] });
+  return store.readGraphForMap().graph;
+}
+
+test('가운데에서 내려가는 선의 뜻은 가운데 이름에 붙지 않고, 이름과 아래 점 사이에 선다', async t => {
+  const { node, cardBody } = await graphJumpHarness(t, { fixture: { ...shippedGraph(t), mapV2: true }, initialState: { subjectId: 'company-server' } });
+  const at = pointer(cardBody), hub = node('company-server'), first = node('sat:part:present.server.computer');
+  const top = n => Number(n.getAttribute('transform').match(/-?[\d.]+/g)[1]);
+  const sheet = hub.querySelector('.egd-ontology-graph-label-bg'), name = top(hub) + Number(sheet.getAttribute('y')) + Number(sheet.getAttribute('height'));
+  const dot = top(first) - Number(first.querySelector('.egd-ontology-graph-node-dot').getAttribute('r'));
+  for (const pointed of [hub, first]) {
+    at.move(pointed);
+    const word = at.all('graph-link-word').find(n => n.textContent === '실행 환경'), y = Number(word.getAttribute('y')), half = Number(word.getAttribute('font-size')) / 2;
+    assert.ok(y - half - name >= 12 && dot - y - half >= 12, `${name} ${y} ${dot}`);
+  }
+});
+
+test('몸이 있는 것은 바닥선 아래, 없는 것은 위에 놓이고, 부품의 선은 기록된 위쪽 부품에서 나온다', t => {
+  const graph = shippedGraph(t);
+  const { nodes: resources } = buildOntologyResourceNodes({ nowMs: Date.UTC(2026, 11, 30), telemetry: { cpuPct: 17, memUsedRatio: 0.74 } });
+  for (const [width, height] of [[1270, 590], [648, 354]]) {
+    const map = MapV2.buildOntologyVisualGraphModel(graph, { focusedSubjectId: 'present.server', width, height, resourceGraph: { nodes: resources } });
+    const at = new Map(map.nodes.map(n => [n.label, n]));
+    const under = map.nodes.filter(n => n.y > map.ground).map(n => n.label).sort();
+    assert.deepEqual(under, ['CPU', 'Disk', 'MacBook', 'RAM', '로컬 컴퓨터', '컴퓨터'], 'only what has a body is under the line');
+    assert.ok(['회사 서버', 'macOS'].every(label => at.get(label).y + at.get(label).radius < map.ground));
+    const upper = label => map.edges.filter(e => e.target === at.get(label).id).map(e => map.nodes.find(n => n.id === e.source).label);
+    assert.deepEqual(['컴퓨터', 'MacBook', 'macOS', 'CPU', 'RAM', 'Disk'].map(upper).flat(),
+      ['회사 서버', '컴퓨터', 'MacBook', 'MacBook', 'MacBook', 'MacBook'], 'every line starts where the record has it');
+    assert.deepEqual(map.between, []);
+    // A thing that others hang from has its name beside it: the lines down from it, and the words on them, are clear of it.
+    for (const label of ['컴퓨터', 'MacBook']) assert.deepEqual([at.get(label).labelAnchor, at.get(label).labelDx > at.get(label).radius], ['start', true], label);
+    for (const label of ['CPU', 'RAM', 'Disk']) assert.deepEqual([at.get(label).labelAnchor, at.get(label).labelDx], ['middle', 0], label);
+    assert.equal(at.get('컴퓨터').x, at.get('회사 서버').x, 'one alone stands right under the thing it hangs from');
+    assert.ok(at.get('MacBook').y - at.get('컴퓨터').y >= 50, 'with room for a word between them');
+    const hub = at.get('회사 서버'), first = at.get('컴퓨터'), seen = first.y - first.radius - hub.y - MapV2.resolveOntologyGraphLabelY(hub);
+    if (height > 440) assert.ok(seen >= 50, `a word on the line down from the middle has room under its name: ${seen}`);
+    for (const a of map.nodes) for (const b of map.nodes) {
+      if (a.id < b.id) assert.ok(Math.hypot(a.x - b.x, a.y - b.y) >= a.radius + b.radius + 20, `${a.label} and ${b.label} stand apart`);
+    }
+  }
+  const rich = makeRichGraph();
+  const physical = MapV2.buildOntologyVisualGraphModel(rich, { focusedSubjectId: 'company-server', width: 920, height: 480 });
+  for (const n of physical.nodes) {
+    const about = n.kind === 'fact' ? 'company-server' : n.id;
+    assert.equal(n.y > physical.ground, about.startsWith('company-server'), `${n.label} stays with what it is about`);
+  }
+  assert.equal(MapV2.buildOntologyVisualGraphModel(rich, { focusedSubjectId: 'company-server', width: 920, height: 480 }).ground, physical.ground, 'the map drawn again keeps the line');
+  const { fixture, card } = publicMapFixture();
+  assert.equal(MapV2.buildOntologyVisualGraphModel(MapV2.productConceptView(fixture, card), { focusedSubjectId: card }).ground, undefined, 'one layer needs no line');
+});
+
+test('점과 선은 종류가 달라도 한 가지로 그려지고, 고른 점만 다른 색이며 바닥선에는 두 층의 이름만 적힌다', async t => {
+  const { cardBody } = await graphJumpHarness(t);
+  const at = pointer(cardBody);
+  const nodes = at.all('graph-node');
+  assert.ok(new Set(nodes.map(n => n.dataset.nodeKind)).size > 1 && new Set(nodes.map(n => n.dataset.layer)).size > 1);
+  const fills = nodes.filter(n => n.dataset.selected !== 'true').map(n => n.querySelector('.egd-ontology-graph-node-dot').getAttribute('fill'));
+  assert.equal(new Set(fills).size, 1, 'neither the kind nor the layer picks a colour: ' + [...new Set(fills)]);
+  const chosen = nodes.find(n => n.dataset.selected === 'true').querySelector('.egd-ontology-graph-node-dot').getAttribute('fill');
+  assert.notEqual(chosen, fills[0]);
+  assert.equal(new Set(at.all('graph-edge').map(line => line.getAttribute('stroke'))).size, 1);
+  const ground = at.all('graph-ground');
+  assert.equal(ground.length, 1);
+  assert.equal(ground[0].textContent, '가상물리');
+  assert.equal(ground[0].getAttribute('pointer-events'), 'none');
+  assert.ok(nodes.some(n => n.dataset.onGround === 'true') && nodes.some(n => !n.dataset.onGround));
+  // The sheet is painted by names: what lies on the element itself is stronger than the style sheet of the Desk.
+  for (const n of nodes) {
+    assert.match(n.querySelector('.egd-ontology-graph-label-bg').getAttribute('fill'), /^var\(--egdv-onto-graph-back, /);
+    if (!n.dataset.liveResource) assert.match(n.getAttribute('opacity'), n.dataset.dimmed === 'true' ? /^var\(--egdv-onto-graph-rest, / : /^1$/);
+  }
+});
+
+test('바닥선의 층 이름을 짚으면 그 층에 놓인 점만 앞으로 나오고, 떼면 돌아온다. 누르는 것은 빈 바닥을 누르는 것과 같다', async t => {
+  const { node, cardBody } = await graphJumpHarness(t);
+  const at = pointer(cardBody);
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: 10000 });
+  assert.deepEqual(at.all('graph-layer').map(n => [n.dataset.layer, n.textContent, n.getAttribute('pointer-events')]), [['virtual', '가상', 'all'], ['physical', '물리', 'all']]);
+  const places = at.places();
+  for (const name of at.all('graph-layer')) {
+    at.move(name);
+    assert.equal(at.map().dataset.linkOn, 'point');
+    const there = at.all('graph-node').filter(n => (n.dataset.onGround === 'true') === (name.dataset.layer === 'physical')).map(n => n.dataset.nodeId);
+    assert.ok(there.length);
+    assert.deepEqual(at.joined(), Object.fromEntries(there.map(id => [id, 'with'])), name.textContent);
+    assert.deepEqual(at.words(), [], 'where they lie needs no word');
+    at.move(at.ground());
+    t.mock.timers.tick(Links.LINK_WAIT_MS + Links.LINK_FADE_MS + 10);
+    assert.equal(at.map().dataset.linkOn, undefined);
+  }
+  clickEl(at.line('company-server', 'orion-qa'));
+  at.move(at.ground());
+  t.mock.timers.tick(Links.LINK_WAIT_MS + 10);
+  assert.equal(at.map().dataset.linkOn, 'held');
+  clickEl(at.all('graph-layer')[1]);
+  assert.equal(at.map().dataset.linkOn, undefined, 'a press there lets go');
+  assert.deepEqual(at.places(), places);
+  assert.ok(node('company-server'));
+});
+
+test('내 기억의 지도에서도 점을 짚으면 기록에 적힌 이름이 선 위에 나온다', async t => {
+  const { node, cardBody } = await graphJumpHarness(t);
+  const at = pointer(cardBody);
+  assert.equal(at.map().dataset.linkOn, undefined);
+  at.move(node('orion-qa'));
+  assert.equal(at.map().dataset.linkOn, 'point');
+  assert.equal(at.joined()['orion-qa'], 'self');
+  assert.ok(at.words().includes('안건 전달'), 'the name written with the relation: ' + at.words());
+  assert.match(node('orion-qa').getAttribute('aria-description'), /안건 전달/, 'and it is told to someone who hears the map');
+  const memory = at.all('graph-node').find(n => n.dataset.nodeKind === 'fact');
+  at.move(memory);
+  assert.deepEqual(at.words(), ['기억'], 'a memory says what it is to the subject');
+  at.move(node('company-server'));
+  assert.ok(!at.words().includes('기억'), 'the subject does not say it of every memory');
+  clickEl(at.line('company-server', 'orion-qa'));
+  assert.equal(at.map().dataset.linkOn, 'point');
+  at.move(at.ground());
+  await new Promise(resolve => setTimeout(resolve, Links.LINK_WAIT_MS + 30));
+  assert.equal(at.map().dataset.linkOn, 'held', 'a pressed line stays');
+  clickEl(at.ground());
+  assert.equal(at.map().dataset.linkOn, undefined);
+});
+
+for (const listed of [false, true]) test(`${listed ? '목록' : '지도'}에서 보던 개념이나 관계가 기억에서 빠지면 그 초점만 풀고 지도는 그대로 남는다`, async t => {
+  const card = 'egdesk.card', source = 'source.ref', board = 'egdesk.agenda';
+  const memory = (...gone) => {
+    const graph = makeRichGraph(), kept = id => !gone.includes(id);
+    const nodes = [card, source, board].filter(kept)
+      .map(id => ({ id, label: id, path: 'ontology/concepts/public.md', type: 'product_concept', layer: 'runtime' }));
+    const edges = [{ id: 'card-source', source: card, target: source, relation: 'binds' },
+      { id: 'card-board', source: card, target: board, relation: 'used_by' }].filter(e => kept(e.source) && kept(e.target));
+    graph.nodes.push(...nodes);
+    graph.edges.push(...edges);
+    return Object.assign(graph, { productAccess: { nodes: nodes.map(n => n.id), edges: edges.map(e => e.id) } });
+  };
+  let now = memory();
+  const { node, cardBody, cardEl, prepareProduct } = await graphJumpHarness(t, {
+    fixture: now, product: { subjectId: card, relatedId: source }, loadBase: () => okJson(now),
+  });
+  const view = name => cardBody.querySelector(`[data-testid="ontology-${name}"]`);
+  const read = async graph => {
+    if (listed) clickEl(view('view-tab-list'));
+    now = graph;
+    await cardEl._ontologyReload();
+    if (listed) clickEl(view('view-tab-graph'));
+    assert.equal(cardBody.querySelector('.egd-ontology-error'), null);
+    assert.equal(cardEl._ontologyGraph.nodes.length, graph.nodes.length, 'the map is the one just read');
+  };
+  assert.equal(cardEl._ontologyProductFocus()?.relatedId, source);
+  await read(memory(source));
+  assert.deepEqual([view('visual-graph').dataset.productView, view('visual-graph').dataset.selectedNodeId], ['true', card], 'the concept is still open');
+  assert.equal(cardEl._ontologyProductFocus().relatedId, undefined);
+  assert.equal(view('graph-relation-heading'), null);
+  await read(memory(card, source));
+  assert.equal(view('visual-graph').dataset.productView, undefined, 'the whole map');
+  assert.ok(node('company-server'));
+  // An Agent that asks for the concept that has gone is still told no, and the map does not change.
+  assert.equal(await prepareProduct({ subjectId: card }, cardEl), null);
+  assert.ok(node('company-server'));
+  now = memory();
+  (await prepareProduct({ subjectId: card, relatedId: board }, cardEl))();
+  assert.equal(cardEl._ontologyProductFocus().relatedId, board);
+});
+
+test('공개 지도는 한국어 이름을 앞에 두고 두 이름으로 찾는다', () => {
+  const nodes = [
+    { id: 'egdesk.card', label: 'Card' },
+    { id: 'source.ref', label: 'SourceRef' },
+    { id: 'architecture.runtime', label: 'Architecture Runtime', aliases: ['/' + ['Users', 'fixture', '숨김'].join('/'), '시스템 환경'] },
+  ].map(row => ({ ...row, path: 'ontology/concepts/public.md', type: 'product_concept', layer: 'runtime' }));
+  const edges = nodes.slice(1).map(({ id }) => ({ id: 'link-' + id, source: 'egdesk.card', target: id, relation: 'binds' }));
+  const graph = { nodes, edges, productAccess: { nodes: nodes.map(n => n.id), edges: edges.map(e => e.id) } };
+  const projected = MapV2.productConceptView(graph, 'egdesk.card');
+  assert.deepEqual(projected.nodes.map(n => n.label), ['카드', '원본 참조', '시스템 환경']);
+  for (const query of ['원본 참조', 'SourceRef']) {
+    const result = MapV2.buildOntologyVisualGraphModel(graph, { focusedSubjectId: 'egdesk.card', query });
+    assert.deepEqual(result.searchMatchNodeIds, ['source.ref']);
+    assert.equal(result.nodes.find(n => n.id === 'source.ref').originalLabel, 'SourceRef');
+    const human = MapV2.buildOntologyHumanModel(graph, { subjectId: 'egdesk.card', query });
+    assert.deepEqual(human.topics.map(n => n.id), ['source.ref']);
+  }
+  assert.equal(graph.nodes[1].label, 'SourceRef');
+  nodes[2] = { ...nodes[2], label: '실행 환경', aliases: ['Architecture Runtime'] };
+  assert.equal(MapV2.productConceptView(graph, 'architecture.runtime').nodes[0].originalLabel, 'Architecture Runtime');
+  assert.equal(MapV2.ONTOLOGY_AGENCY_TEXT.productRelationMeaning({ relation: 'wiki_link' }), '앞의 문서나 개념이 뒤의 개념을 참고합니다.');
+  assert.equal(MapV2.ONTOLOGY_AGENCY_TEXT.productRelationMeaning({ relation: 'unknown_internal_relation' }), undefined);
 });
 
 test('Graph jump: landing clears map, neighboring card and prior frames without moving a folded destination', async t => {
@@ -2975,7 +3701,7 @@ test('Graph jump: reload replaces the entire authorized projection without a sec
 });
 
 test('Graph jump: restoring or losing authority cannot reveal a cached edge; only a current response can reauthorize', async t => {
-  const { store, controller, jump, cardEl, layer, details } = await graphJumpHarness(t);
+  const { node, store, controller, jump, cardBody, cardEl, layer, details } = await graphJumpHarness(t);
   jump('orion-qa'); jump('deploy-rule');
   const link = store.listConceptLinks()[0];
   assert.equal(link.label, '안건 전달');
@@ -2994,15 +3720,33 @@ test('Graph jump: restoring or losing authority cannot reveal a cached edge; onl
   const pending = cardEl._ontologyReload();
   assert.deepEqual(store.listConceptLinks(), [manual]);
   assert.equal(layer.querySelectorAll('.egd-entity-frame-flow-path').length, 1);
+  const stale = node('deploy-rule');
   resolve({ ok: false }); await pending;
   const count = details.length;
-  jump('deploy-rule');
+  // The grant is gone, and the graph with it. A node kept from the old stage
+  // has nothing left to open.
+  assertGraphRevoked(cardEl, cardBody);
+  clickEl(stale); clickEl(stale); stale.dispatchEvent({ type: 'dblclick' });
   assert.equal(details.length, count);
   assert.deepEqual(store.listConceptLinks(), [manual]);
   globalThis.fetch = valid;
   await cardEl._ontologyReload();
   assert.deepEqual(store.listConceptLinks(), [manual, link]);
+  jump('deploy-rule');
+  assert.equal(details.length, count + 1, 'the restored graph opens again');
 });
+
+// Losing the profile takes every trace of the graph off the card.
+function assertGraphRevoked(cardEl, cardBody) {
+  assert.equal(cardEl._ontologyGraph, null);
+  for (const id of ['ontology-graph-node', 'ontology-visual-graph', 'ontology-human-map']) {
+    assert.equal(cardBody.querySelectorAll(`[data-testid="${id}"]`).length, 0, id);
+  }
+  const [stage] = cardBody.querySelectorAll('.egd-ontology-stage');
+  assert.equal(stage.textContent, '');
+  assert.ok(stage.hidden && stage.inert);
+  assert.match(cardBody.querySelector('.egd-ontology-error').textContent, /다시 시도/);
+}
 
 for (const action of ['close', 'switch', 'Enter then click', 'Enter twice', 'click then Enter', 'Space twice', 'zero detail']) {
   test(`Graph jump: ${action} does not pair unrelated activations`, async t => {
@@ -3025,8 +3769,9 @@ for (const action of ['close', 'switch', 'Enter then click', 'Enter twice', 'cli
 }
 
 test('Graph jump: stale success cannot override a newer denial, a rejected click cannot consume the next valid pair', async t => {
-  const { store, cardEl, jump, details, layer } = await graphJumpHarness(t);
+  const { node, store, cardBody, cardEl, jump, details, layer } = await graphJumpHarness(t);
   jump('orion-qa'); jump('deploy-rule');
+  const old = node('company-server');
   const valid = globalThis.fetch;
   let finish;
   globalThis.fetch = async url => String(url).endsWith('egdesk-ontology-binding.json')
@@ -3039,11 +3784,14 @@ test('Graph jump: stale success cannot override a newer denial, a rejected click
   finish(okJson(makeRichGraph())); await stale;
   assert.deepEqual(store.listConceptLinks(), []);
   assert.equal(layer.querySelectorAll('.egd-entity-frame-flow-path').length, 0);
-  jump('company-server');
+  assertGraphRevoked(cardEl, cardBody);
+  clickEl(old);
   assert.equal(details.length, 2);
   assert.equal(store.getFrameBySubject('company-server'), null);
   globalThis.fetch = valid;
   await cardEl._ontologyReload();
+  assert.equal(cardBody.querySelector('[data-testid="ontology-human-map"]').dataset.viewMode, 'graph');
+  assert.notEqual(node('company-server'), old);
   jump('company-server');
   assert.equal(details.length, 3);
   assert.equal(store.listConceptLinks().length, 2);
@@ -3353,7 +4101,8 @@ test('Graph authority: startup OFF failure shows the existing retry action, with
   assert.equal(reads, 2);
   assert.equal(cardEl._ontologyReloading, false);
   assert.ok(!cardEl._ontologyGraph);
-  assert.ok(cardBody.querySelector('.egd-ontology-error'));
+  const startupError = cardBody.querySelector('.egd-ontology-error');
+  assert.match(startupError?.textContent || '', /기억 지도 저장소를 불러오지 못했습니다/);
   assert.deepEqual(store.listConceptLinks(), []);
   assert.equal(details.length, 0);
   toggle(true); await settled();
@@ -3477,6 +4226,52 @@ for (const action of ['omitted drag click', 'native', 'ordinary', 'expired', 'ot
     assert.deepEqual([details.length, pulses.length, flights.length], [expected, expected, expected]);
   });
 }
+
+// The conversation is the chosen card when the hand goes to the map, so its first press also has the memory read again.
+for (const what of ['topic', 'pair', 'drag', 'view', 'search']) test(`Graph press that has the memory read again: ${what}`, async t => {
+  let reads = 0, memory = makeRichGraph();
+  const { node, cardEl, cardBody, fakeDoc, details } = await graphJumpHarness(t, { loadBase: () => { reads++; return okJson(structuredClone(memory)); } });
+  const view = name => cardBody.querySelector(`[data-testid="ontology-${name}"]`);
+  const point = { button: 0, pointerId: 7, pointerType: 'mouse', isPrimary: true, clientX: 430, clientY: 240 };
+  const press = async target => { target.dispatchEventWithPropagation({ type: 'pointerdown', ...point }); await settled(3); };
+  const letGo = at => fakeDoc.dispatchDocEvent({ type: 'pointerup', ...point, ...at });
+  // The browser gives the click to what was pressed, if that is still there.
+  const tap = async (find, detail = 1) => { const pressed = find(); await press(pressed); letGo(); if (find() === pressed) pressed.dispatchEvent({ type: 'click', ...point, detail }); };
+  const readAgain = async () => { for (let i = 0; i < 100 && reads < 2; i++) await settled(1); await settled(2); assert.equal(reads, 2); };
+  const v2 = cardEl._ontologyState._mapV2, middle = node('company-server').getAttribute('transform');
+  v2.lastAutoReloadAt = 0;
+  if (what === 'topic') {
+    await tap(() => node('orion-qa'));
+    await readAgain();
+    assert.equal(node('orion-qa').getAttribute('transform'), middle, 'the map turns to the topic that was pressed');
+    assert.equal(view('graph-promote-frame').disabled, false, 'its cards can be put together');
+    return;
+  }
+  if (what === 'pair') {
+    await tap(() => node('orion-qa')); await tap(() => node('orion-qa'), 2);
+    assert.deepEqual(details.map(d => d.subjectId), ['orion-qa']);
+    return readAgain();
+  }
+  memory = makeRichGraph();
+  memory.nodes.push(makeFact('f-new', 'company-server', '점검표는 금요일에 낸다'));
+  if (what === 'drag') {
+    const dot = node('orion-qa'), before = dot.getAttribute('transform');
+    await press(dot);
+    fakeDoc.dispatchDocEvent({ type: 'pointermove', ...point, clientX: 480 }); letGo({ clientX: 480 });
+    assert.equal(node('orion-qa'), dot, 'nothing is drawn anew under the hand');
+    assert.notEqual(dot.getAttribute('transform'), before);
+    await readAgain();
+    assert.ok(v2.graphNodeOffsets['orion-qa'].dx > 0, 'the dot stays where it was put');
+  } else if (what === 'view') {
+    await tap(() => view('view-tab-list'));
+    assert.equal(v2.viewMode, 'list');
+    await readAgain();
+    assert.match(cardBody.textContent, /점검표는 금요일에 낸다/);
+  } else {
+    await press(view('human-search'));
+    assert.equal(reads, 2, 'a field is written in at once, so nothing waits for it');
+  }
+});
 
 for (const action of ['forgotten release', 'unmatched release', 'delayed first click', 'missing first press',
   'missing first click', 'new press', 'other release position', 'other click pointer', 'blur after up', 'close after up']) {

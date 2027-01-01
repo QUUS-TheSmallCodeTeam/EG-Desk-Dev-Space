@@ -1,0 +1,22 @@
+[
+  {
+    "query": "판단만 켜는 advisory에서도 골라낸 파일 원문을 답변 모델에 넣어?",
+    "page": "protocol/decision-turn-context"
+  },
+  {
+    "query": "같은 DM에서 지난 정정이 최근 대화 열두 줄 밖으로 밀렸어. 다시 꺼낼 수 있어?",
+    "page": "protocol/decision-session-topic-history"
+  },
+  {
+    "query": "Gemini 일일 한도에 닿으면 아까 허용한 DM 발언까지 OpenAI로 보내?",
+    "page": "protocol/decision-provider-fallback-scope"
+  },
+  {
+    "query": "전에 붙인 파일의 특정 줄을 같은 담당자가 다음 답에서도 근거로 쓰게 할 수 있어?",
+    "page": "protocol/dm-evidence-line-binding"
+  },
+  {
+    "query": "같은 채팅에서 다른 얘기를 하고 나면 앞 주제의 조건을 다시 찾아 쓸 수 있어?",
+    "page": "protocol/decision-session-topic-history"
+  }
+]

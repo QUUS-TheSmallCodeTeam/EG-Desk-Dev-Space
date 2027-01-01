@@ -1,0 +1,46 @@
+[
+  {
+    "query": "책상을 축소하니 보드 세 개가 보여. 상단에 어느 보드 이름이 먼저 나와?",
+    "page": "protocol/viewport-board-ranking"
+  },
+  {
+    "query": "미니맵에서 검색한 파일 하나 누르면 보드 선택이나 확대율도 바뀌어?",
+    "page": "protocol/desk-minimap-navigation"
+  },
+  {
+    "query": "HUD를 열었더니 자리가 좁아졌어. 원래 두었던 창도 다시 밀어내야 돼?",
+    "page": "protocol/viewport-safe-area"
+  },
+  {
+    "query": "카드의 연결 재시도가 길어지면 책상 상단에도 경고를 띄워야 돼?",
+    "page": "protocol/desk-feature-health"
+  },
+  {
+    "query": "카드가 옆 카드에 스냅되는데 Option 눌러서 한 픽셀만 옮길 수 있어?",
+    "page": "protocol/canvas-snap-and-nudge"
+  },
+  {
+    "query": "줌아웃하면 닫기가 사라졌다가 다시 나와. 카드 머리줄을 몇 픽셀마다 접어?",
+    "page": "protocol/chrome-bar-width-modes"
+  },
+  {
+    "query": "카메라를 움직일 때 제목줄이 한 프레임 뒤따라 와. 어느 사각형을 재야 돼?",
+    "page": "protocol/chrome-camera-same-frame"
+  },
+  {
+    "query": "초록 버튼으로 키웠다가 나왔는데 원래 창 크기와 줌을 어떻게 복구해?",
+    "page": "protocol/camera-only-focus-session"
+  },
+  {
+    "query": "집중 보기에서 보조 브라우저 위로 휠을 돌리면 Desk 대신 웹페이지가 돌아야 하지?",
+    "page": "protocol/desk-wheel-content-owner"
+  },
+  {
+    "query": "미니맵 상자를 끌면 화면만 이동해야 해, 멀리 놓인 카드 자리도 다시 정렬해?",
+    "page": "protocol/desk-minimap-navigation"
+  },
+  {
+    "query": "미니맵에서 겹친 창을 고르면 보드도 선택돼? 결과가 많을 때는?",
+    "page": "protocol/desk-minimap-navigation"
+  }
+]

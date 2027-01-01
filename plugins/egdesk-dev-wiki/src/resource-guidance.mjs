@@ -3,6 +3,10 @@
 import { isNoise, spoken } from './selector.mjs'
 import { splitSpeechPieces } from './speech-pieces.mjs'
 
+/** 대화를 열 때 한 번, 다음 행동을 고르는 기준이 어디 있는지만 알린다. 글 전체는 그 쪽에 있다. */
+export const RESOURCE_PAGE = 'protocol/resource-use'
+export const resourcePointer = `시험을 더 돌릴지, 몇 개를 나란히 돌릴지, 다음에 무엇을 할지 고를 때의 기준은 위키의 ${RESOURCE_PAGE}에 있어요.`
+
 export const workingPrinciple = '최신 지시에서 바뀐 조건만 갱신하세요. 관측과 가정, 예고와 적용을 구분하세요. 조사·구현·검증 중 무엇이 사용자가 원하는 결과와 현재 상태의 차이를 가장 줄일까요? 품질 향상, 사용자의 기다림과 재작업, 미뤄질 일, 서버·기기 여력과 비용, API 사용료와 구독 주기별 잔량을 견주세요. 오판의 손실이 크면 근거를 더 모으고, 되돌릴 수 있으면 작게 실행해 결과를 확인하세요. 새 근거가 없으면 접근을 바꾸고, 목표와 필수 검증을 충족하면 남은 자원만으로 일을 늘리지 마세요.'
 
 const reconcile = '같은 대상·시점에 유효한 명시적 합의와 이번 말이 충돌할 때만 실행 전에 사용자에게 두 조건을 짚어 주세요. 명확한 변경은 그 부분만 반영하고, 모호하면 먼저 사용자와 확정하세요.'
@@ -491,7 +495,7 @@ function decisionGuidance(text, parallelWork, canRefocus) {
 }
 
 // 별도 모델을 호출하지 않는다. 이미 평가한 정정도 활용한다.
-// 말에 단서가 없어도 세션과 작업자 시작 때 판단 원칙은 항상 전달한다.
+// 말에 단서가 없으면 아무것도 돌려주지 않는다. 시험, 커밋처럼 되풀이하는 일 앞에 붙는 일반 충고는 두지 않는다.
 export function questionGuidance(prompt, feedback, { skipWorkerLimit = false } = {}) {
   const { text, direct, canRefocus } = questionParts(prompt)
   if (!text) return ''
@@ -513,19 +517,4 @@ export function questionGuidance(prompt, feedback, { skipWorkerLimit = false } =
   if (parallelWork) return parallel
   if (correction && !direct && canRefocus) return '이번 말이 정정이라면 최신 지시에서 바뀐 부분만 고치고 실제 장애물이 해소됐는지 확인하세요.'
   return ''
-}
-
-export function actionGuidance(kind) {
-  switch (kind) {
-    case 'test':
-    case 'build':
-      return '어떤 결과가 나오면 다음 행동이 달라질까요? 필수 검증은 지키고, 예상과 다르면 가설을 재검토하세요. 원인이 드러나면 허용된 범위에서 작은 수정으로 넘어갈지 판단하세요.'
-    case 'commit':
-      return '변경이 최신 지시의 범위와 목표에 맞는지 확인하세요. 예고한 검사, 실행한 검사, 통과한 검사와 아직 확인하지 못한 동작을 구분하세요.'
-    case 'install':
-    case 'push':
-    case 'pr':
-      return '최신 지시의 적용 대상과 권한, 필수 검증, 다른 사람에게 미칠 영향과 되돌릴 비용을 확인하세요. 실행 예고와 실제 적용을 구분하고 대상에서 결과를 검증하세요.'
-    default: return ''
-  }
 }

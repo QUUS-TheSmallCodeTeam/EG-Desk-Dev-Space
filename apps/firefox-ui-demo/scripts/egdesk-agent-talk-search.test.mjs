@@ -231,6 +231,21 @@ test('what the helper would refuse is not put on', () => {
   assert.equal(quotes.add('room', { ...row, attachable: null }), 'added', 'not looked up yet: the helper looks before it sends')
 })
 
+test('the real helper can page past a saved user message to an unloaded AI answer', async t => {
+  const r = await multiRig(t), room = r.plainRoom('saved')
+  r.write(room, 'reply', 'assistant', '도장 견적입니다.')
+  r.write(room, 'request', 'user', '도장 견적 부탁해요.')
+  const { search, view } = rig({ agentId: r.jian, limit: 1, fetchPage: request => r.chat.searchAgentTalk(request) })
+  search.type('도장', { speaker: 'assistant' })
+  search.submit()
+  while (view().status === 'searching') await new Promise(resolve => setImmediate(resolve))
+  assert.deepEqual([ids(view().rows), view().hasMore, search.more()], [[], true, true])
+  while (view().loadingMore) await new Promise(resolve => setImmediate(resolve))
+  assert.deepEqual([ids(view().rows), view().hasMore, view().rows[0].attachable], [['reply'], false, true])
+  search.type('도장', { speaker: 'user' })
+  assert.deepEqual(ids(view().rows), ['request'])
+})
+
 test('with the real helper: found, put on, sent, and read by the Agent', async t => {
   const r = await multiRig(t), { room, projectId } = await r.projectRoom('panel', '하늘테크 제어반'), plain = r.plainRoom('plain')
   r.write(room, 'p-1', 'assistant', '제어반 견적은 삼백만 원입니다.'); r.write(plain, 'w-1', 'user', '배선 견적은 구리로'); r.write(plain, 'w-2', 'user', '견적은 부가세 별도')
@@ -253,7 +268,8 @@ test('the field: a syllable on its way keeps Enter and Esc, and what is typed sa
   const [input] = all(bar).filter(node => node.tag === 'input'), on = (name, more = {}) => { const ev = event({ currentTarget: { value: more.value ?? '' }, ...more }); input.props[`on${name}`](ev); return ev.done }
   assert.deepEqual([bar.props.role, input.props.value, input.props.maxlength, input.props['aria-label']], ['search', '견적', '200', text.field])
   assert.deepEqual([input.props.type, input.props.role, input.props.inputmode], ['text', 'searchbox', 'search'], 'in type="search" Gecko draws a second button that clears it, beside the one that closes')
-  assert.equal(buttons(bar).length, 1)
+  assert.deepEqual(buttons(bar).map(spoken), ['첨부가 있는 말만 찾기', '찾기 닫기', '날짜 해제', '전체', '내가 쓴 말', 'AI 답변'])
+  const [close] = byTestId(bar, 'chat-talk-search-close')
   on('compositionstart', { timeStamp: 900 }); on('input', { value: '겨', isComposing: true })
   assert.deepEqual(on('keydown', { key: 'Enter', isComposing: true, timeStamp: 950 }), { prevented: false, stopped: false })
   on('keydown', { key: 'Escape', timeStamp: 960 }) // a composition that Gecko does not mark on the key
@@ -264,9 +280,9 @@ test('the field: a syllable on its way keeps Enter and Esc, and what is typed sa
   assert.deepEqual(on('keydown', { key: 'Enter', timeStamp: 1200 }), { prevented: true, stopped: true })
   on('keydown', { key: 'Enter', keyCode: 229, timeStamp: 1300 }); on('keydown', { key: 'a', timeStamp: 1400 })
   assert.deepEqual(on('keydown', { key: 'Escape', timeStamp: 1500 }), { prevented: true, stopped: true })
-  press(buttons(bar)[0])
+  press(close)
   assert.deepEqual(log.slice(3), ['enter', 'close', 'close'])
-  assert.equal(spoken(buttons(bar)[0]), '찾기 닫기')
+  assert.equal(spoken(close), '찾기 닫기')
   assertPressable(bar)
 })
 
@@ -278,6 +294,270 @@ const drawn = (view, more = {}) => {
   return { node, log, quotes }
 }
 const said = node => byTestId(node, 'chat-talk-search-state').map(words).join()
+
+test('speaker alone filters before the local limit and never implies unseen history was searched', () => {
+  const rooms = [talk('here', [
+    ...Array.from({ length: 60 }, (_, i) => message('me' + i, '요청', NOW + i)),
+    ...Array.from({ length: 52 }, (_, i) => message('ai' + i, '답변', NOW - i, { role: 'assistant' })),
+    message('note', '진행 중', NOW + 1, { role: 'assistant', phase: 'commentary' }),
+  ])]
+  const r = rig({ rooms })
+  r.search.type('', { speaker: 'assistant' })
+  const first = r.view(), node = drawn(first, { onMore: r.search.more }).node
+  assert.deepEqual([first.status, first.rows.length, ids(first.rows)[0], first.hasMore], ['speaker', 50, 'ai0', true])
+  assert.match(said(node), /불러온 대화.*최근 50개/)
+  press(byTestId(node, 'chat-talk-search-more')[0])
+  assert.deepEqual([r.view().rows.length, ids(r.view().rows).at(-1), r.view().hasMore], [52, 'ai51', false])
+  r.search.type('', { speaker: 'user' })
+  assert.deepEqual([r.view().rows.length, ids(r.view().rows)[0]], [50, 'me59'])
+  r.search.type('', { speaker: 'all' })
+  assert.deepEqual([r.view().status, r.rest(), r.asked.length], ['idle', 0, 0])
+  const empty = rig()
+  empty.search.type('', { speaker: 'assistant' })
+  assert.match(said(drawn(empty.view()).node), /불러온 대화.*없습니다/)
+})
+
+test('offline text search pages only loaded messages and retry keeps the selected speaker', async () => {
+  const r = rig({ rooms: [talk('here', Array.from({ length: 52 }, (_, i) => message('u' + i, '견적', NOW - i)))] })
+  r.search.type('견적', { speaker: 'user' }); r.rest(); await r.fail(0)
+  const node = drawn(r.view(), { onMore: r.search.more }).node
+  assert.equal(said(node), text.onlyLoaded)
+  const [more] = byTestId(node, 'chat-talk-search-more')
+  assert.match(words(more), /불러온 대화/)
+  press(more)
+  assert.deepEqual([r.view().rows.length, r.view().hasMore, r.asked.length], [52, false, 1])
+  r.search.type('견적', { speaker: 'assistant' })
+  assert.deepEqual([r.view().status, ids(r.view().rows), r.search.retry()], ['local', [], true])
+  await r.reply(1, page([answer('far', 'reply', NOW, { role: 'assistant' }), answer('far', 'request', NOW)]))
+  assert.deepEqual(ids(r.view().rows), ['reply'])
+})
+
+test('a pending page and an older page follow the current speaker and date without losing the unfiltered results', async () => {
+  const day = '2026-12-26', ai = { role: 'assistant' }, r = rig({ rooms: [talk('here', [message('mine', '견적', NOW)])] })
+  r.search.type('견적'); r.rest()
+  r.search.type('견적', { speaker: 'assistant', day })
+  assert.deepEqual(ids(r.view().rows), [])
+  await r.reply(0, page([answer('far', 'me', NOW + 1), answer('far', 'old', NOW - DAY, ai)], 'next'))
+  const node = drawn(r.view(), { onMore: r.search.more }).node
+  assert.match(said(node), /지금까지/)
+  press(byTestId(node, 'chat-talk-search-more')[0])
+  assert.deepEqual(r.asked[1].request, { agentId: JIAN, query: '견적', cursor: 'next', limit: 30 })
+  r.search.type('견적', { speaker: 'user', day })
+  assert.match(said(drawn(r.view()).node), /지금까지.*2개/)
+  await r.reply(1, page([answer('far', 'reply', NOW - 1, ai), answer('far', 'older', NOW - 2)]))
+  assert.deepEqual(ids(r.view().rows), ['me', 'mine', 'older'])
+  r.search.type('견적', { speaker: 'assistant', day })
+  assert.deepEqual(ids(r.view().rows), ['reply'])
+  r.search.type('견적', { speaker: 'assistant' })
+  assert.deepEqual(ids(r.view().rows), ['reply', 'old'])
+  r.search.type('견적')
+  assert.deepEqual([ids(r.view().rows), r.rest(), r.asked.length], [['me', 'mine', 'reply', 'older', 'old'], 0, 2])
+})
+
+test('speaker, date and attachment name combine during Korean input and reject a late text response', async () => {
+  const day = '2026-12-26', file = { inputReferences: [{ localSource: { label: '제어반 사진' } }] }
+  const ai = { ...file, role: 'assistant' }
+  const r = rig({ rooms: [talk('here', [message('ai', '확인', NOW, ai), message('me', '요청', NOW, file),
+    message('then', '확인', NOW - DAY, ai), message('plain', '제어반 사진', NOW, { role: 'assistant' })])] })
+  const scope = { speaker: 'assistant', day, attachments: true }
+  r.search.type('제어반', { speaker: 'assistant' }); r.rest()
+  r.search.type('제어반', scope)
+  await r.reply(0, page([answer('far', 'late', NOW, ai)], 'older'))
+  assert.deepEqual([ids(r.view().rows), r.view().hasMore], [['ai'], false])
+  r.search.type('제어반ㅅ', { ...scope, composing: true })
+  r.search.type('제어반사', scope)
+  assert.deepEqual([ids(r.view().rows), r.view().rows[0].attachable, r.rest(), r.asked.length], [['ai'], false, 0, 1])
+  r.search.type('제어반사', { ...scope, speaker: 'user' })
+  assert.deepEqual(ids(r.view().rows), ['me'])
+  r.search.type('제어반사', { ...scope, speaker: 'all' })
+  assert.deepEqual(ids(r.view().rows), ['ai', 'me'])
+})
+
+test('ending composition after leaving attachments immediately restores the spoken text for that speaker', () => {
+  const r = rig({ rooms: [talk('here', [message('file', '', NOW, { pictures: [{ name: '견적.png' }] }), message('plain', '견적', NOW)])] })
+  r.search.type('견적', { speaker: 'user', attachments: true })
+  assert.deepEqual(ids(r.view().rows), ['file'])
+  r.search.type('견적', { speaker: 'user', composing: true })
+  r.search.type('견적', { speaker: 'user' })
+  assert.deepEqual([r.view().status, ids(r.view().rows), r.rest(), r.asked.length], ['searching', ['plain'], 1, 1])
+})
+
+test('a day on its own follows local midnight, omits undated or empty words and opens the exact original', () => {
+  const day = '2026-03-08', start = new Date(2026, 2, 8).getTime(), next = new Date(2026, 2, 9).getTime()
+  const room = talk('here', [message('before', '어제', start - 1), message('first', '첫 말', start),
+    message('last', '마지막 말', next - 1, { role: 'assistant' }), message('after', '내일', next),
+    message('empty', '  ', start + 1), message('pic', '', start + 2, { pictures: [{ name: '현장.png' }] }),
+    ...[undefined, null, NaN, 0, -1, Infinity, String(start)].map((at, i) => message(`bad${i}`, '날짜 모름', at))])
+  const r = rig({ rooms: [room] })
+  r.search.type('  ', { day })
+  const { rows, status } = r.view(), { node, log } = drawn(r.view())
+  assert.deepEqual([status, ids(rows), r.rest(), r.asked.length], ['day', ['last', 'pic', 'first'], 0, 0])
+  assert.deepEqual(rows.map(row => row.match), [null, null, null])
+  assert.equal(said(node), text.dayFound(3, false))
+  assert.equal(rows[1].attachment.snippet, '현장.png')
+  assert.equal(createQuotedTalk().add('here', rows[1]), 'unavailable')
+  for (const open of byTestId(node, 'chat-talk-search-open')) press(open)
+  assert.deepEqual(log, [['open', 'last'], ['open', 'pic'], ['open', 'first']])
+  r.search.type('', { day: '1970-01-01' })
+  assert.equal(said(drawn(r.view()).node), text.dayNone)
+  r.search.type('')
+  assert.deepEqual([r.view().status, r.view().rows, r.rest(), r.asked.length], ['idle', [], 0, 0])
+})
+
+test('the date is checked before the local limit, including when paging through attachments', () => {
+  const day = '2026-12-26'
+  const pictures = Array.from({ length: 110 }, (_, i) => message(`m${i}`, '조립', NOW + (i < 53 ? 0 : DAY) + i, { pictures: [{ name: '제어반 사진.png' }] }))
+  for (const attachments of [false, true]) {
+    const r = rig({ rooms: [talk('here', pictures)] })
+    r.search.type(attachments ? '제어반ㅅ' : '', { day, attachments })
+    const first = r.view(), [more] = byTestId(drawn(first, { onMore: r.search.more }).node, 'chat-talk-search-more')
+    assert.deepEqual([first.hasMore, first.rows.length, ids(first.rows)[0], words(more)], [true, 50, 'm52', attachments ? text.attachmentMore : text.dayMore])
+    press(more)
+    assert.deepEqual([r.view().query === first.query, r.view().rows.length, ids(r.view().rows).at(-1), r.search.more(), r.asked.length], [true, 53, 'm0', false, 0])
+  }
+})
+
+test('changing the day filters pending and older text results, clearing restores them without losing the cursor', async () => {
+  const day = '2026-12-26', other = '2026-12-25'
+  const r = rig({ rooms: [talk('here', [message('here', '견적', NOW), message('undated', '견적', undefined)])] })
+  r.search.type('견적'); r.rest()
+  r.search.type('견적', { day })
+  assert.deepEqual([ids(r.view().rows), r.asked.length], [['here'], 1])
+  await r.reply(0, page([answer('far', 'yesterday', NOW - DAY), answer('far', 'unknown', 0)], 'older'))
+  assert.deepEqual([ids(r.view().rows), r.view().hasMore, r.search.more()], [['here'], true, true])
+  assert.deepEqual(r.asked[1].request, { agentId: JIAN, query: '견적', limit: 30, cursor: 'older' })
+  r.search.type('견적', { day: other })
+  await r.reply(1, page([answer('far', 'today', NOW + 1), answer('far', 'also', NOW - DAY - 1)]))
+  assert.deepEqual(ids(r.view().rows), ['yesterday', 'also'])
+  r.search.type('견적')
+  assert.deepEqual([r.view().query, ids(r.view().rows), r.rest(), r.asked.length], ['견적', ['today', 'here', 'yesterday', 'also', 'unknown', 'undated'], 0, 2])
+  r.search.type('견적', { day })
+  assert.deepEqual(ids(r.view().rows), ['today', 'here'])
+  r.search.type('도면', { day }); r.rest()
+  r.search.type('', { day })
+  await r.reply(2, page([answer('far', 'late', NOW)]))
+  assert.deepEqual([r.view().status, ids(r.view().rows)], ['day', ['here']])
+})
+
+test('a date chosen before typing survives a retry and a whole page of other days', async () => {
+  const day = '2026-12-26', r = rig({ rooms: [talk('here', [message('before', '견적', NOW - DAY)])] })
+  r.search.type('', { day }); r.search.type('견ㅈ', { day, composing: true }); r.search.type('견적', { day })
+  assert.deepEqual([r.view().status, ids(r.view().rows), r.rest(), r.asked[0].request.query], ['searching', [], 1, '견적'])
+  await r.fail(0)
+  assert.equal(said(drawn(r.view()).node), text.noneLoaded)
+  r.search.retry()
+  await r.reply(1, page([answer('far', 'other', NOW + DAY)], 'older'))
+  const { node } = drawn(r.view(), { onMore: r.search.more })
+  assert.equal(said(node), text.dayNoneYet)
+  press(byTestId(node, 'chat-talk-search-more')[0])
+  await r.reply(2, page([answer('far', 'right', NOW), answer('far', 'wrong', NOW - DAY)]))
+  assert.deepEqual(ids(r.view().rows), ['right'])
+  r.search.close()
+  r.search.type('견적')
+  assert.deepEqual(ids(r.view().rows), ['before'])
+})
+
+test('the date field keeps the attachment switch and Korean input, and clearing just the date returns focus', () => {
+  const day = '2026-12-26', file = { pictures: [{ name: '견적서.png' }] }
+  const r = rig({ rooms: [talk('here', [message('today', '', NOW, file), message('then', '', NOW - DAY, file), message('plain', '본문', NOW)])] })
+  let focused
+  const bar = talkSearchBar({ el, icon }, { onType: r.search.type })
+  const get = name => byTestId(bar, `chat-talk-search-${name}`)[0]
+  const field = get('input'), date = get('date'), clear = get('date-clear'), toggle = get('attachments')
+  Object.assign(field, { value: '', focus() { focused = field }, setAttribute() {} })
+  Object.assign(toggle, { style: {}, setAttribute() {} })
+  assert.deepEqual([date.props.type, spoken(date), clear.props.hidden], ['date', '날짜', true])
+  date.value = day; date.props.oninput(); date.props.onchange()
+  assert.deepEqual([clear.hidden, r.changes(), ids(r.view().rows)], [false, 1, ['today', 'plain']])
+  press(toggle)
+  assert.deepEqual(ids(r.view().rows), ['today'])
+  field.props.oncompositionstart()
+  field.value = '견ㅈ'; field.props.oninput(event({ currentTarget: field }))
+  assert.equal(r.timers.size, 1)
+  field.value = '견적'; field.props.oncompositionend(event({ currentTarget: field }))
+  assert.deepEqual([ids(r.view().rows), r.rest(), r.asked.length], [['today'], 0, 0])
+  focused = null
+  press(clear)
+  assert.deepEqual([date.value, clear.hidden, focused === field, field.value, r.view().status, ids(r.view().rows)], ['', true, true, '견적', 'attachments', ['today', 'then']])
+})
+
+test('attachments: only sent names and the accompanying words in this talk, never the path, bytes or draft', () => {
+  const source = { localSource: { label: '도면.pdf', sourceRef: { path: '숨은경로' } }, snapshotId: '숨은번호' }
+  const image = { pictureId: '그림번호', name: '제어반 사진.PNG'.normalize('NFD'), data: '그림내용' }
+  const both = { inputReferences: [source], pictures: [image] }
+  const room = talk('here', [
+    message('both', '조립 순서 알려 줘', 2, both), message('image', '', 3, { pictures: [image] }),
+    message('brief', '확인해 줘', 1, { inputReferences: [{ snapshotId: 'brief' }] }),
+    message('plain', '도면.pdf', 4), message('fail', '실패', 5, { ...both, status: 'failed' }),
+    message('gone', '알림', 6, { ...both, presentation: 'notice' }), message('skip', '', 7, both),
+    message('malformed', '', 8, { inputReferences: [null, {}], pictures: '그림' }),
+  ], { inputSources: [{ label: '작성 중' }] })
+  const other = talk('other', [message('foreign', '', 9, both)], { agentProfileId: 'other' })
+  const rooms = [room, other, talk('branch', other.messages, { forkedFrom: 'here' })]
+  const find = query => local(rooms, { attachments: true, query }, { skip: row => row.id === 'skip' })
+  assert.deepEqual(ids(find('')), ['image', 'both', 'brief'])
+  assert.deepEqual(find('').map(row => row.attachment.snippet), ['제어반 사진.PNG', '도면.pdf 외 1개', '브리핑 근거'])
+  for (const word of ['숨은경로', '숨은번호', '그림번호', '그림내용', '작성 중']) assert.deepEqual(find(word), [])
+  assert.deepEqual(ids(local([room], '도면.pdf')), ['plain'], 'ordinary text search still looks only at words')
+  assert.deepEqual(ids(find('조립순서')), ['both'])
+  assert.deepEqual(ids(find('제어반ㅅ')), ['image', 'both'])
+  const rows = find('사진.png'), { node, log } = drawn({ status: 'attachments', rows })
+  assert.deepEqual(all(node).filter(one => one.tag === 'mark').map(words), ['사진.PNG', '사진.PNG'])
+  assert.equal(said(node), text.attachmentFound(2))
+  assert.match(spoken(buttons(node)[1]), /제어반 사진.PNG 외 1개, 조립 순서 알려 줘/)
+  assert.equal(byTestId(node, 'chat-talk-search-quote').length, 0)
+  assert.equal(createQuotedTalk().add('here', rows[1]), 'unavailable')
+  press(buttons(node)[1])
+  assert.deepEqual(log, [['open', 'both']])
+  assert.equal(said(drawn({ status: 'attachments', rows: [] }).node), text.attachmentNone)
+  assertPressable(node)
+})
+
+test('a display reference supplied for a live card is used only for the attachment filter', () => {
+  const rooms = [talk('room', [message('sent', '여기 봐 줘', 1)])]
+  const referencesOf = () => [{ localSource: { label: '주문 내역', sourceRef: { viewId: 'view-id' } } }]
+  assert.deepEqual(local(rooms, '주문', { referencesOf }), [])
+  const [row] = local(rooms, { attachments: true, query: '주문' }, { referencesOf })
+  assert.deepEqual([row.threadId, row.messageId, row.attachment.snippet], ['room', 'sent', '주문 내역'])
+})
+
+test('changing scope cancels text search, ignores late answers and keeps the same words when switching back', async () => {
+  const r = rig({ rooms: [talk('room', [message('pic', '도면', 2, { pictures: [{ name: '정면.png' }] }), message('plain', '도면', 1)])] })
+  r.search.type('도면'); r.rest()
+  r.search.type('도면', { attachments: true })
+  await r.reply(0, page([answer('far', 'late', 9)], 'more'))
+  assert.deepEqual([r.view().status, ids(r.view().rows), r.search.more(), r.rest()], ['attachments', ['pic'], false, 0])
+  r.search.type('정ㅁ', { attachments: true, composing: true })
+  assert.equal(r.timers.size, 1)
+  r.search.type('정면', { attachments: true, composing: true })
+  r.search.type('정면', { attachments: true })
+  assert.deepEqual([r.rest(), r.asked.length, ids(r.view().rows)], [0, 1, ['pic']])
+  r.search.type('도ㅁ', { attachments: true, composing: true })
+  assert.deepEqual([r.rest(), r.asked.length, ids(r.view().rows)], [1, 1, ['pic']])
+  r.search.type('도면')
+  assert.deepEqual(ids(r.view().rows), ['pic', 'plain'])
+  r.search.type('', { attachments: true })
+  assert.deepEqual([r.rest(), r.asked.length, ids(r.view().rows)], [0, 1, ['pic']])
+  r.search.type('도면')
+  r.rest()
+  assert.equal(r.asked[1].request.query, '도면')
+  r.search.close()
+  await r.reply(1, page([]))
+  assert.equal(r.view().status, 'idle')
+})
+
+test('older attachments are reachable locally beyond the first fifty without sending a search', () => {
+  const rooms = [talk('room', Array.from({ length: 53 }, (_, i) => message(`m${i}`, '', i, { pictures: [{ name: `${i}.png` }] })))]
+  const r = rig({ rooms })
+  r.search.type('', { attachments: true })
+  const view = r.view(), { node } = drawn(view, { onMore: r.search.more })
+  assert.deepEqual([view.rows.length, view.hasMore, ids(view.rows)[0]], [50, true, 'm52'])
+  assert.equal(said(node), text.attachmentFound(50, true))
+  const [more] = byTestId(node, 'chat-talk-search-more')
+  assert.equal(spoken(more), text.attachmentMore)
+  press(more)
+  assert.deepEqual([r.view().rows.length, ids(r.view().rows).at(-1), r.view().hasMore, r.search.more(), r.rest(), r.asked.length], [53, 'm0', false, false, 0, 0])
+})
 
 test('a row: the project, the day and the time, who said it, the words with what was looked for marked, and the way there', () => {
   const rows = mergeTalkResults({ stored: [answer('t', 'a', NOW - DAY, { role: 'assistant', snippet: '…제어반 견적은 삼백만 원', match: { start: 5, end: 7 }, project: { projectId: 'p', title: '하늘테크 제어반' } }), answer('t', 'b', NOW - 40 * DAY)] })
@@ -305,6 +585,36 @@ test("'이번 말에 붙이기': once, not a fourth, and why not where it cannot
   assert.deepEqual(withClass(node, 'egd-codex-talk-search-who').map(words), ['나', '나', '나', '다른 Agent', '나'])
   assertPressable(node)
   assert.equal(byTestId(drawn({ rows: mergeTalkResults({ loaded: local([talk('t', [message('m', '견적', 1, { localMessageId: null })])], '견적') }) }).node, 'chat-talk-search-quote').length, 0)
+})
+
+test('arrows and Home/End focus results without opening, quoting or taking editing keys', () => {
+  const rows = mergeTalkResults({ stored: [answer('t', 'a', 9), answer('t', 'b', 8), answer('t', 'c', 7)] })
+  const { node, log } = drawn({ rows, hasMore: true })
+  const opens = byTestId(node, 'chat-talk-search-open')
+  let focused
+  opens.forEach((button, i) => { button.focus = () => { focused = i } })
+  const move = (target, key, more = {}) => {
+    focused = null
+    const ev = event({ key, target, currentTarget: { querySelectorAll: selector => withClass(node, selector.slice(1)) }, ...more })
+    node.props.onkeydown(ev)
+    return [focused, ev.done.prevented, ev.done.stopped]
+  }
+  for (const [from, key, to] of [[0, 'ArrowDown', 1], [2, 'ArrowUp', 1], [1, 'Home', 0], [1, 'End', 2], [0, 'ArrowUp', 2], [2, 'ArrowDown', 0]]) {
+    assert.deepEqual(move(opens[from], key), [to, true, true])
+  }
+  for (const more of [{ isComposing: true }, { keyCode: 229 }, { shiftKey: true }, { metaKey: true }]) {
+    assert.deepEqual(move(opens[0], 'ArrowDown', more), [null, false, false])
+  }
+  assert.deepEqual(move(byTestId(node, 'chat-talk-search-more')[0], 'Home'), [null, false, false])
+  assert.deepEqual(move(opens[0], 'Tab'), [null, false, false])
+  for (const input of all(talkSearchBar({ el, icon }, {})).filter(n => n.tag === 'input')) {
+    for (const key of ['ArrowDown', 'ArrowUp', 'Home', 'End']) {
+      const ev = event({ key, currentTarget: input, target: input })
+      input.props.onkeydown(ev)
+      assert.deepEqual(ev.done, { prevented: false, stopped: false })
+    }
+  }
+  assert.deepEqual(log, [])
 })
 
 test('what the list says while it looks, when there is nothing, and when it could not look everywhere', () => {

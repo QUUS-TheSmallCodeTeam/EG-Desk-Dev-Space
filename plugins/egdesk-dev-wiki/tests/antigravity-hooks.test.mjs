@@ -15,6 +15,14 @@ const PAIRED = `${APP_DIR}/scripts/egdesk-state-table-doc.test.mjs`
 const TOPIC = 'semantic zoom 문턱값을 알려줘'
 const ONTOLOGY_TASK = '온톨로지 md를 고쳐라. 따로 맡긴 작업이다.'
 const tool = (name, args) => ({ toolCall: { name, args, id: 'tool-1' }, stepIdx: 5 })
+const clientRequestId = 'fixture-1' // 없으면 붙는 안내는 handed-work.test.mjs가 따로 본다.
+const t3Delegate = (task, args = {}) => tool('mcp_t3-code_delegate_task', { task, clientRequestId, mode: 'async', role: 'worker', target: 'codex', toolSummary: '맡기기', ...args })
+const t3Call = (name, args) => tool('mcp_t3-code_tool_call', { name, arguments: args, toolSummary: '부르기' })
+const t3Followup = (message, threadId = 'thread:delegated-task:fixture') => t3Call('t3_thread_send', { threadId, message, clientRequestId, mode: 'queue' })
+const t3Direct = (message, threadId = 'thread:delegated-task:fixture') => tool('mcp_t3-code_t3_thread_send', { threadId, message, clientRequestId, mode: 'queue', toolSummary: '이어 시키기' })
+/** 새 대화를 열어 시키는 두 도구. 직접 부른 것과 감싸 부른 것. */
+const t3Opened = text => Object.entries({ create_threads: { threads: [{ title: '새 대화', prompt: text }], clientRequestId }, t3_thread_launch: { title: '새 대화', message: text, clientRequestId } })
+  .flatMap(([name, args]) => [tool('mcp_t3-code_' + name, { ...args, toolSummary: '새 대화 열기' }), t3Call(name, args)])
 
 function inStore({ env }, action) {
   const store = openDevWikiStore({ env })
@@ -63,8 +71,8 @@ test('등록 파일과 antigravity-config는 다섯 시점의 배열, 명령, �
     const handler = (event, timeout = 10) => [{ type: 'command', command: `"${wrapper}" hook-agy ${event}`, timeout }]
     return { 'egdesk-dev-wiki': {
       SessionStart: handler('SessionStart'), PreInvocation: handler('PreInvocation'), Stop: handler('Stop'),
-      PreToolUse: [{ matcher: 'read_file|edit_file|write_file|run_command|invoke_subagent', hooks: handler('PreToolUse', 5) }],
-      PostToolUse: [{ matcher: 'edit_file|write_file', hooks: handler('PostToolUse') }],
+      PreToolUse: [{ matcher: 'read_file|edit_file|write_file|run_command|invoke_subagent|mcp_t3-code_delegate_task|mcp_t3-code_t3_thread_send|mcp_t3-code_create_threads|mcp_t3-code_t3_thread_launch|mcp_t3-code_pull_request_merge|mcp_t3-code_pull_request_create|mcp_t3-code_pull_request_update|mcp_t3-code_tool_call|mcp_t3-code_request_user_input|ask_question', hooks: handler('PreToolUse', 5) }],
+      PostToolUse: [{ matcher: 'edit_file|write_file|run_command|todo_write|update_plan|mcp_t3-code_pull_request_merge|mcp_t3-code_pull_request_create|mcp_t3-code_pull_request_update|mcp_t3-code_tool_call', hooks: handler('PostToolUse') }],
     } }
   }
   const template = JSON.parse(fs.readFileSync(path.join(PLUGIN_ROOT, 'hooks/antigravity-hooks.json'), 'utf8'))
@@ -86,14 +94,13 @@ test('등록 파일과 antigravity-config는 다섯 시점의 배열, 명령, �
   assert.match(message('SessionStart', stdout), /활성 구현 경로/)
 })
 
-test('세션 기준과 매 턴 첫 질문만 붙이고 같은 판, 잡담, 비밀값은 건너뛴다', () => {
+test('세션 기준과 매 턴 첫 질문만 붙이고 같은 판, 잡담은 건너뛴다', () => {
   const repo = fixtureRepo()
   const hook = runner(repo)
   const ask = (invocationNum, lastUserInput) => hook('PreInvocation', { invocationNum, lastUserInput })
   assert.match(hook('SessionStart', { cwd: undefined }), /활성 구현 경로/)
   assert.equal(ask(2, TOPIC), '')
   assert.equal(ask(0, '고마워'), '')
-  assert.equal(ask(0, TOPIC + fakeSecrets().openai), '')
   assert.match(ask(0, TOPIC), /protocol\/semantic-zoom/)
   assert.equal(ask(1, TOPIC), '')
   assert.equal(hook('SessionStart'), '')
@@ -273,8 +280,80 @@ test('첫 호출에서 당긴 마감을 자정 뒤 후속 차수의 상대 날�
   assert.match(await ask('마감이 언제야?'), earlierDeadline)
   t.mock.timers.setTime(Date.parse('2026-12-27T22:01:00.000Z'))
   const expired = await ask('진행 상황을 알려 줘')
-  assert.match(expired, /마감이 지났습니다/)
-  assert.match(expired, /새 작업.*(?:마세요|금지|않)/)
+  assert.match(expired, /마감 시각이 지났습니다\. 마감 경과는 중단 지시가 아닙니다\./)
+  assert.doesNotMatch(expired, /새 작업이나 위임을 시작하지|진행분을 정리/)
+})
+
+test('마감을 모델을 부를 때마다 되풀이하지 않고 시험을 돌렸거나 마감이 지났을 때 한 번 알린다', async t => {
+  t.mock.timers.enable({ apis: ['Date'], now: Date.parse('2026-12-27T08:00:00.000Z') })
+  const { ask, queue, next } = feedbackFixture(fixtureRepo(), 'deadline-once')
+  const nineKst = /작업 마감 · 2026-12-28 09:00 KST/
+  assert.match(await ask(deadlineOrder), nineKst)
+  const call = invocationNum => next({ invocationNum, lastUserInput: deadlineOrder })
+  for (const n of [1, 2, 3]) assert.equal(await call(n), '')
+  await queue()
+  assert.match(await call(4), nineKst)
+  await queue()
+  assert.doesNotMatch(await call(5), nineKst)
+  t.mock.timers.setTime(Date.parse('2026-12-28T00:30:00.000Z'))
+  assert.match(await call(6), /마감 시각이 지났습니다/)
+  for (const n of [7, 8]) assert.equal(await call(n), '')
+  assert.match(await ask('진행 상황을 알려 줘'), /마감 시각이 지났습니다/)
+})
+
+test('끝을 정해 잠깐 시킨 일은 그때가 지난 뒤 모델을 부를 때 한 번만 돌아갈 때라고 알린다', async t => {
+  t.mock.timers.enable({ apis: ['Date'], now: Date.parse('2026-12-27T08:00:00.000Z') })
+  const { ask, next } = feedbackFixture(fixtureRepo(), 'detour')
+  const order = '이거 먼저 두 시간 하고 하던 거 계속해'
+  await ask(order)
+  const call = invocationNum => next({ invocationNum, lastUserInput: order })
+  assert.equal(await call(1), '')
+  t.mock.timers.setTime(Date.parse('2026-12-27T10:01:00.000Z'))
+  assert.match(await call(2), /잠깐 먼저 시킨 일의 끝\(2026-12-27 19:00 KST\)이 지났습니다/)
+  assert.equal(await call(3), '')
+})
+
+test('마감이 지나도 예약한 시험 안내와 자식의 작업자 조건은 그대로 이어진다', async t => {
+  t.mock.timers.enable({ apis: ['Date'], now: Date.parse('2026-12-27T08:00:00.000Z') })
+  const repo = fixtureRepo()
+  const parent = feedbackFixture(repo, 'late-owner')
+  await parent.ask(deadlineOrder)
+  await parent.ask(heavyOrder)
+  await parent.ask('작업자 최소 4명으로 해')
+  t.mock.timers.setTime(Date.parse('2026-12-28T03:00:00.000Z'))
+  await parent.ask('걍 해')
+  await parent.queue()
+  const test = await parent.next({ lastUserInput: '걍 해' })
+  assert.match(test, /마감 시각이 지났습니다/)
+  assert.match(test, heavyHint)
+  await parent.queue(tool('invoke_subagent', { Prompt: ONTOLOGY_TASK }))
+  assert.match(await parent.next({ invocationNum: 2, lastUserInput: '걍 해' }), /최소 4개/)
+  const child = await feedbackFixture(repo, 'late-child').invoke('SessionStart', { rootConversationId: 'late-owner' })
+  assert.match(child, /최소 4개/)
+  assert.match(child, /마감 시각이 지났습니다/)
+})
+
+test('지난 마감 다음이든 처음이든 끝내 달라는 날짜와 시각을 새 마감으로 저장하고 자식과 후속 차수에 알린다', async t => {
+  t.mock.timers.enable({ apis: ['Date'], now: Date.parse('2026-12-27T08:00:00.000Z') })
+  const repo = fixtureRepo()
+  const late = feedbackFixture(repo, 'finish-late')
+  await late.ask(deadlineOrder)
+  t.mock.timers.setTime(Date.parse('2026-12-28T04:00:00.000Z')) // 한국 시각 28일 오후 1시
+  assert.match(await late.ask('진행 상황을 알려 줘'), /마감 시각이 지났습니다/)
+  const order = '오늘 오후 6시까지 끝내줘'
+  for (const [id, { ask, queue, next }] of [['finish-late', late], ['finish-first', feedbackFixture(repo, 'finish-first')]]) {
+    const saved = await ask(order)
+    await queue()
+    const later = await next({ lastUserInput: order })
+    const child = await feedbackFixture(repo, id + '-child').invoke('SessionStart', { rootConversationId: id })
+    for (const text of [saved, later, child, await ask('마감이 언제야?')]) {
+      assert.match(text, /작업 마감 · 2026-12-28 18:00 KST/, id)
+      assert.doesNotMatch(text, /확인 필요|지났습니다|잔량 42%/, id)
+    }
+    const unclear = await ask('7시까지 끝내줘')
+    assert.match(unclear, /마감 시각 확인 필요/, id)
+    assert.match(unclear, /작업 마감 · 2026-12-28 18:00 KST/, id)
+  }
 })
 
 test('위임 뒤 바뀐 마감과 속도는 시작 시 같은 부모에서만 읽고 기존 소진 후 조건을 유지한다', async t => {
@@ -586,7 +665,8 @@ test('위임과 미등록 도구, 잘못된 입력, 세션이나 프로필이 �
   const { repo, invoke, channels } = preToolFixture()
   const read = tool('read_file', { Path: repo.css })
   for (const call of [
-    tool('invoke_subagent', { Prompt: ONTOLOGY_TASK }),
+    tool('invoke_subagent', { Prompt: ONTOLOGY_TASK }), t3Delegate(ONTOLOGY_TASK), t3Followup(ONTOLOGY_TASK), t3Direct(ONTOLOGY_TASK),
+    t3Delegate(ONTOLOGY_TASK, { Path: repo.css, CommandLine: 'git status' }),
     tool('unknown_tool', { Path: repo.css, CommandLine: 'git status' }),
     tool('edit_file', { Path: null }), tool('run_command', { CommandLine: 1 }),
     { ...read, conversationId: undefined }, { ...read, conversationId: 'x'.repeat(201) },
@@ -636,6 +716,155 @@ test('사용자가 작업을 중단하면 대기하던 위임과 중단 중 시�
   const next = start('next')
   assert.match(next, /활성 구현 경로/)
   assert.doesNotMatch(next, /concept\/ontology|protocol\/semantic-zoom/)
+})
+
+const pendingKeys = (repo, id, root = repo.root) => inStore(repo, store => store.deliveries(id, '#agy-pending:' + rootKeyOf(root)).map(item => item.key))
+const maxRule = '동시 에이전트는 최대 3개입니다. 상한까지 채울 의무는 없습니다.'
+const compareNote = '위임할 인원과 전체 동시 인원 기준을 대조하세요. 하위 과제 수는 별도로 확인하세요.'
+const clash = '위임 내용의 최대 1개가 최소 3개 기준과 충돌할 수 있습니다. 실행 전에 같은 범위인지 확인하세요.'
+const small = 'Codex 에이전트 1명만 해'
+
+/** 고정 프로필을 지정한 저장소에서 Antigravity가 준비한 안내의 횟수까지 본다. */
+function delegationFixture(id = 'delegation') {
+  const repo = fixtureRepo({ extraEnv: { EGDESK_DEV_WIKI_ONTOLOGY_PROFILE: 'c'.repeat(64) } })
+  const counts = () => inStore(repo, store => {
+    const { guidancePrepared, ...rest } = store.localDecisionSummary(capabilityDeliveryScope(repo.env, repo.root, { pinnedOnly: true }))?.channels.antigravity ?? {}
+    return rest
+  })
+  return { repo, counts, pending: () => pendingKeys(repo, id), ...feedbackFixture(repo, id) }
+}
+
+test('위임문의 인원이 사용자가 정한 기준과 어긋나면 다음 모델 호출에 경고를 한 번 전하고 대조와 충돌을 센다', async () => {
+  for (const [i, call] of [tool('invoke_subagent', { Prompt: small }), t3Delegate(small), t3Followup(small), t3Direct(small), t3Call('delegate_task', { task: small, clientRequestId }), ...t3Opened(small)].entries()) {
+    const label = call.toolCall.name + i
+    const { repo, counts, pending, ask, queue, next } = delegationFixture()
+    await ask('Codex 에이전트 최소 3명으로 해')
+    const before = counts()
+    assert.deepEqual([before.delegationChecked, before.delegationConflict], [undefined, undefined], label)
+    // 도구 시점의 표준 출력은 그대로 비어 있고, 안내만 대기열에 남는다.
+    await queue(call)
+    const keys = pending()
+    assert.equal(keys.length, 1, label)
+    assert.ok(keys[0].startsWith('choice:worker:') && keys[0].endsWith(clash), label)
+    const after = counts()
+    assert.deepEqual([after.delegationChecked, after.delegationConflict, after.rulePrepared], [1, 1, before.rulePrepared + 1], label)
+    const text = await next()
+    assert.equal(text.split(clash).length, 2, label)
+    assert.match(text, /최소 3개입니다/)
+    assert.deepEqual(pending(), [], label)
+    assert.deepEqual(counts(), after, '안내를 전할 때 다시 세지 않는다')
+    assert.doesNotMatch(await next({ invocationNum: 2 }), /충돌/, label)
+    assert.equal(bytesContain(repo.env.EGDESK_DATA_DIR, small), false, '맡긴 글은 저장하지 않는다')
+  }
+})
+
+test('위임 경고는 새 질문에도 이어 전하되 그 사이 인원 기준이 바뀌었거나 중단했거나 다른 대화이면 전하지 않는다', async () => {
+  const { repo, counts, pending, ask, queue, next } = delegationFixture()
+  const order = 'Codex 에이전트 최소 3명으로 해'
+  await ask(order)
+  await queue(t3Delegate(small))
+  assert.equal(await feedbackFixture(repo, 'neighbor').next(), '')
+  assert.ok((await ask(TOPIC)).includes(clash), '모델 호출 없이 다음 질문이 와도 남아 있다')
+  await queue(t3Delegate(small))
+  assert.doesNotMatch(await ask('Codex 에이전트 최소 5명으로 해'), /최소 3개|충돌/, '바뀐 기준에는 옛 대조를 붙이지 않는다')
+  assert.deepEqual(pending(), [])
+  await ask(order)
+  await queue(t3Delegate(small))
+  assert.doesNotMatch(await ask('잠시 중단'), /충돌/)
+  const paused = counts()
+  await queue(t3Delegate(small))
+  assert.deepEqual([pending(), counts()], [[], paused], '중단 중의 위임은 적재하지도 세지도 않는다')
+  await ask('이제 재개해')
+  // 상한이 겹치지만 충돌은 아닌 위임은 대조만 세고, 사용자 지시인지 되묻는다.
+  const resumed = counts()
+  await queue(t3Delegate('전체 동시 Codex 에이전트 최대 3명으로 제한해'))
+  assert.match(await next(), /최소 3개[^\n]*상한으로 삼지[^\n]*추가 상한이 실제 사용자 지시인지/)
+  assert.deepEqual([counts().delegationChecked, counts().delegationConflict], [resumed.delegationChecked + 1, resumed.delegationConflict])
+  // 두 번 어긋난 위임을 한 번에 전할 때 같은 기준은 되풀이하지 않는다.
+  await queue(t3Delegate(small))
+  await queue(t3Direct('Codex 에이전트 2명만 해'))
+  const both = await next()
+  assert.match(both, /최대 1개가 최소 3개/)
+  assert.match(both, /최대 2개가 최소 3개/)
+  assert.equal(both.match(/동시 Codex 에이전트는 최소 3개입니다/g).length, 1)
+})
+
+test('읽기 전용 요청 중의 위임은 어긋난 인원만 알리고 인원 기준이 없으면 아무것도 적재하거나 세지 않는다', async () => {
+  const { counts, pending, ask, queue, next } = delegationFixture()
+  await queue(t3Delegate(small))
+  assert.deepEqual([pending(), counts()], [[], {}])
+  await ask('Codex 에이전트 최소 3명으로 해')
+  await ask('이번 요청은 읽기 전용')
+  const before = counts()
+  await queue(t3Delegate(ONTOLOGY_TASK))
+  assert.deepEqual([pending(), counts()], [[], before])
+  await queue(t3Delegate(small))
+  assert.deepEqual([counts().delegationChecked, counts().delegationConflict], [1, 1])
+  const text = await next()
+  assert.match(text, /읽기 전용입니다/)
+  assert.ok(text.includes(clash))
+})
+
+test('T3 Code에 맡기거나 이어 시키는 호출은 invoke_subagent와 같은 위임 교정을 예약하고 관련 없는 호출은 무시한다', async () => {
+  const repo = fixtureRepo()
+  const guide = beforeActionGuidance('refocus', 'delegate')
+  assert.ok(guide)
+  const queued = id => pendingKeys(repo, id)
+  const calls = [tool('invoke_subagent', { Prompt: ONTOLOGY_TASK }), t3Delegate(ONTOLOGY_TASK), t3Followup(ONTOLOGY_TASK), t3Direct(ONTOLOGY_TASK),
+    t3Call('delegate_task', { task: ONTOLOGY_TASK, clientRequestId }), ...t3Opened(ONTOLOGY_TASK)]
+  for (const [i, call] of calls.entries()) {
+    const id = 'delegating-' + i
+    const { ask, queue, next } = feedbackFixture(repo, id)
+    assert.match(await ask('작업자 최대 3명으로 해'), /최대 3개/)
+    await ask(refocusPrompt)
+    await queue(call)
+    assert.deepEqual(queued(id), ['choice:feedback:delegate', 'choice:worker:' + maxRule + '\n' + compareNote], call.toolCall.name)
+    assert.ok((await next()).includes(guide), call.toolCall.name)
+    await queue(call)
+    assert.doesNotMatch(await next({ invocationNum: 2 }), new RegExp(guide.slice(0, 20)), '같은 요청에서는 한 번만 알린다')
+    for (const [prompt, warning, resumed] of [['잠시 중단', /작업을 중단했습니다/, /중단이 해제/], ['이번 요청은 읽기 전용', /읽기 전용입니다/, /읽기 전용 조건이 끝/]]) {
+      assert.match(await ask(prompt), warning)
+      await queue(call)
+      assert.deepEqual(queued(id), [], call.toolCall.name + prompt)
+      assert.match(await ask('이제 재개해'), resumed)
+    }
+  }
+  const { ask, queue } = feedbackFixture(repo, 'unrelated')
+  await ask(refocusPrompt)
+  for (const call of [
+    t3Delegate(''), t3Delegate(' \n'), t3Delegate(undefined), t3Delegate(7), t3Delegate({ text: ONTOLOGY_TASK }),
+    t3Followup(''), t3Followup(' '), t3Followup(7), t3Followup(ONTOLOGY_TASK, 'thread:ordinary'), t3Followup(ONTOLOGY_TASK, 'thread:delegated-task:'),
+    t3Followup(ONTOLOGY_TASK, 'thread:delegated-task-copy:fixture'), t3Followup(ONTOLOGY_TASK, null), t3Followup(ONTOLOGY_TASK, ['thread:delegated-task:fixture']),
+    t3Call('t3_thread_list', { limit: 5 }), t3Call('task_cancel', { taskId: 'node:delegated-task:fixture', message: ONTOLOGY_TASK, threadId: 'thread:delegated-task:fixture' }),
+    t3Direct(''), t3Direct(' '), t3Direct(7), t3Direct(ONTOLOGY_TASK, 'thread:ordinary'), t3Direct(ONTOLOGY_TASK, 'thread:delegated-task:'),
+    t3Direct(ONTOLOGY_TASK, ['thread:delegated-task:fixture']), t3Call('delegate_task', { task: ' ' }), t3Call('delegate_task', ONTOLOGY_TASK),
+    t3Call('tool_call', { name: 'delegate_task', arguments: { task: ONTOLOGY_TASK } }), t3Call('constructor', { task: ONTOLOGY_TASK }), t3Call(['delegate_task'], { task: ONTOLOGY_TASK }),
+    t3Call('t3_thread_send', undefined), t3Call('t3_thread_send', null), t3Call('t3_thread_send', [ONTOLOGY_TASK]), t3Call(undefined, { message: ONTOLOGY_TASK, threadId: 'thread:delegated-task:fixture' }),
+    ...t3Opened(' '), ...t3Opened(undefined), t3Call('create_threads', { threads: [] }), t3Call('create_threads', { threads: ONTOLOGY_TASK }), t3Call('create_threads', [ONTOLOGY_TASK]),
+    tool('mcp_t3-code_task_status', { taskId: 'x', task: ONTOLOGY_TASK }), tool('mcp_other_delegate_task', { task: ONTOLOGY_TASK }),
+    tool('mcp_t3-code_t3_thread_send_copy', { threadId: 'thread:delegated-task:fixture', message: ONTOLOGY_TASK }),
+  ]) {
+    await queue(call)
+    assert.deepEqual(queued('unrelated'), [], JSON.stringify(call.toolCall))
+  }
+  const untouched = fixtureRepo()
+  await feedbackFixture(untouched, 'idle').queue(t3Call('t3_thread_list', {}))
+  assert.equal(fs.existsSync(untouched.env.EGDESK_DATA_DIR), false, '관련 없는 호출로 데이터 폴더를 만들지 않는다')
+  assert.equal(bytesContain(repo.env.EGDESK_DATA_DIR, ONTOLOGY_TASK), false)
+})
+
+test('T3 Code의 독립 작업은 같은 대화의 다음 하위 작업자가 받을 글을 남기거나 가져가지 않는다', () => {
+  const repo = fixtureRepo()
+  const parent = runner(repo, 'parent')
+  const start = id => runner(repo, id)('SessionStart', { rootConversationId: 'parent' })
+  for (const call of [t3Delegate(ONTOLOGY_TASK), t3Followup(ONTOLOGY_TASK), t3Direct(ONTOLOGY_TASK), ...t3Opened(ONTOLOGY_TASK)]) assert.equal(parent('PreToolUse', call), '')
+  assert.doesNotMatch(start('before'), /concept\/ontology/)
+  assert.equal(parent('PreToolUse', tool('invoke_subagent', { Prompt: TOPIC })), '')
+  assert.equal(parent('PreToolUse', t3Delegate(ONTOLOGY_TASK)), '')
+  const child = start('child')
+  assert.match(child, /protocol\/semantic-zoom/)
+  assert.doesNotMatch(child, /concept\/ontology/)
+  assert.doesNotMatch(start('after'), /concept\/ontology|protocol\/semantic-zoom/)
 })
 
 test('부모 세션 번호가 같아도 다른 채널이나 작업 폴더의 위임을 가져오거나 중단으로 지우지 않는다', () => {
@@ -699,7 +928,7 @@ test('예약한 뒤 닫힌 대기 정정은 보내지 않고 예약을 비운다
   assert.deepEqual(inStore(repo, store => store.deliveries('s1', '#agy-pending:' + rootKeyOf(repo.root))), [])
 })
 
-test('사람이 적용한 긴 쪽이 생략돼도 한 번만 알리고 본문은 다음 질문에서 받을 수 있다', () => {
+test('사람이 적용한 긴 쪽은 요지로 한 번만 알리고 본문은 다음 질문에서 받을 수 있다', () => {
   const repo = fixtureRepo()
   const hook = runner(repo)
   hook('SessionStart')
@@ -710,7 +939,9 @@ test('사람이 적용한 긴 쪽이 생략돼도 한 번만 알리고 본문은
     store.applyCorrections({ targetId: 'rule/surface-css', baseRev: 1, applies: [fix.id], body, note: '추가 위치를 명시했다.', why: '기존 구간을 보존한다.' })
   })
   assert.equal(hook('PreToolUse', tool('read_file', { Path: repo.css })), '')
-  assert.match(hook('PreInvocation', { invocationNum: 1 }), /생략 1쪽.*rule\/surface-css/)
+  const brief = hook('PreInvocation', { invocationNum: 1 })
+  assert.match(brief, /\[rule\/surface-css, 2판\]\n요지 · .+\n전문은 wiki_get으로 확인할 수 있어요\./)
+  assert.ok(!brief.includes(body) && brief.length <= 4000)
   for (const invocationNum of [2, 3, 0]) assert.equal(hook('PreInvocation', { invocationNum }), '')
   assert.deepEqual(inStore(repo, store => store.deliveries('s1', '#agy-pending:' + rootKeyOf(repo.root))), [])
   assert.ok(hook('PreInvocation', { invocationNum: 0, lastUserInput: 'CSS 동결 구간이 어디까지야?' }).includes(body))
@@ -921,10 +1152,10 @@ test('전체 시험 요청은 개별 파일의 실행을 보장하지 않고 해
 test('시험 명령에 이어 쓴 커밋 메시지나 공백과 줄바꿈이 있는 인자는 시험 요청에 남지 않는다', () => {
   const repo = fixtureRepo()
   const hook = runner(repo)
-  const CommandLine = 'node --test --test-concurrency=1 a.test.mjs "한 줄 b.test.mjs" "여러\n줄.test.mjs" && git commit -m "문구 foo.test.mjs" -m "bar.test.mjs"'
+  const CommandLine = 'node --test --test-concurrency=1 a.test.mjs "한 줄 b.test.mjs" "여러\n줄.test.mjs" && git commit -m "문구 foo.test.mjs" -m "madeup-bar.test.mjs"'
   assert.equal(hook('PreToolUse', tool('run_command', { CommandLine })), '')
   assert.deepEqual(activity(repo).requests.map(row => row.file), ['a.test.mjs'])
-  for (const value of ['문구 foo.test.mjs', 'bar.test.mjs', '한 줄 b.test.mjs']) assert.equal(bytesContain(repo.env.EGDESK_DATA_DIR, value), false)
+  for (const value of ['문구 foo.test.mjs', 'madeup-bar.test.mjs', '한 줄 b.test.mjs']) assert.equal(bytesContain(repo.env.EGDESK_DATA_DIR, value), false)
 })
 
 test('공백이 든 실행 경로와 Python 짝 시험의 요청은 상대 경로만 남기고 명령 원문과 비밀값은 저장하지 않는다', () => {
@@ -1080,7 +1311,7 @@ test('복합 조건 첫 호출에서 인원·마감·속도를 함께 정하고 
   assert.equal(saved.resources.codexTier.mode, 'standard')
   assert.equal(saved.resources.entitlement, null)
   t.mock.timers.setTime(Date.parse('2026-12-27T15:01:00.000Z'))
-  assert.match(await next({ lastUserInput: input }), earlierDeadline)
+  assert.equal(await next({ lastUserInput: input }), '')
   assert.deepEqual(state(), saved)
   await next({ invocationNum: 2, lastUserInput: '코덱스 fast로 바꿔\n마감은 내일 오전 9시로 바꿔\n작업자 최소 7명으로 해' })
   assert.deepEqual(state(), saved)
@@ -1165,7 +1396,7 @@ test('복합 조건 크레딧 금지와 속도·인원·마감은 같은 부모�
   assert.deepEqual(parent.state(), saved)
 })
 
-test('복합 조건 중단 중에는 재개·유료 전환·불완전한 조건을 섞어도 기존 제한을 풀지 않는다', async t => {
+test('복합 조건 중단 중에는 유료 전환·불완전한 조건을 섞어도 기존 제한을 풀지 않고, 이어 하라는 말이 있으면 중단만 푼다', async t => {
   const { ask, state } = compoundFixture(t)('compound-rejected')
   await ask(cancelCredit)
   await ask('이번 요청은 읽기 전용')
@@ -1175,8 +1406,7 @@ test('복합 조건 중단 중에는 재개·유료 전환·불완전한 조건�
   assert.equal(held.action.readOnly, true)
   assert.ok(held.resources.creditHold)
   for (const input of [
-    '재개해. 코덱스 fast로 바꿔', creditOrder + '\n마감은 내일 오전 9시로 바꿔',
-    '수정 권한을 허용해. 코덱스 fast로 바꿔', '잠시 중단. 재개해. 코덱스 fast로 바꿔',
+    creditOrder + '\n마감은 내일 오전 9시로 바꿔', '수정 권한을 허용해. 코덱스 fast로 바꿔',
     '크레딧 사용 금지를 철회해. 코덱스 fast로 바꿔', '마감을 바꿔. 코덱스 fast로 바꿔',
     '코덱스 fast로 바꿔. 코덱스 standard로 바꿔', '마감은 내일 오전 9시로 바꿔. 코덱스 fast로 바꿀까?',
     '“재개해. 코덱스 fast로 바꿔”', '승인되면 재개해. 코덱스 fast로 바꿔', '어제 재개했어. 코덱스 fast로 바꿔',
@@ -1184,4 +1414,8 @@ test('복합 조건 중단 중에는 재개·유료 전환·불완전한 조건�
     assert.doesNotMatch(await ask(input), /중단이 해제|금지를 해제|보유 크레딧.*Standard/, input)
     assert.deepEqual(state(), held, input)
   }
+  assert.doesNotMatch(await ask('재개해. 코덱스 fast로 바꿔'), /작업을 중단했습니다|금지를 해제/)
+  const resumed = state()
+  assert.deepEqual([resumed.action.paused, resumed.action.readOnly], [false, true])
+  for (const key of ['worker', 'resources', 'current']) assert.deepEqual(resumed[key], held[key], key)
 })

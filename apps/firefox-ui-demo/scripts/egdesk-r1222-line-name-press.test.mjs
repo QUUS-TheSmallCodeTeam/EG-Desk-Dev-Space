@@ -30,13 +30,18 @@ test('카드 사이가 좁아도 이름표를 누르면 이름표가 눌리고, 
       const kind = (px, py) => { const hit = document.elementFromPoint(px, py); return hit?.closest('.egd-desk-connector-pill') ? 'name' : hit?.closest('.egd-card-chrome-resize') ? 'edge' : 'other'; };
       const move = (px, py, buttons = 0) => { document.elementFromPoint(px, py).dispatchEvent(new MouseEvent('mousemove', { bubbles: true, clientX: px, clientY: py, buttons })); return kind(px, py); };
       const far = [box.right + 60, y];
-      const out = { covered: kind(x, y), inHand: move(x, y, 1), on: move(x, y), stays: move(x, box.bottom - 2) };
+      const out = { covered: kind(x, y), inHand: move(x, y, 1), on: move(x, y), pressed: move(x + 1, y, 1), stays: move(x, box.bottom - 2) };
       move(...far);
       out.off = kind(...far); out.back = kind(x, y);
+      // An edge that lies over the name's end only: it steps aside before the hand gets there, so the name stays open on the way to its cross.
+      const end = box.right - 2;
+      for (const edge of document.querySelectorAll('.egd-card-chrome-resize')) edge.style.cssText = `left:${end - 4}px;top:0;width:8px;height:600px`;
+      out.end = kind(end, y); out.toward = move(x, y); out.ahead = kind(end, y); move(...far); out.after = kind(end, y);
+      for (const edge of document.querySelectorAll('.egd-card-chrome-resize')) edge.style.cssText = 'left:0;top:200px;width:900px;height:32px';
       pill.setAttribute('data-connector-occluded', 'true');
       out.hidden = move(x, y);
       return out;
     });
   });
-  assert.deepEqual(seen, { covered: 'edge', inHand: 'edge', on: 'name', stays: 'name', off: 'edge', back: 'edge', hidden: 'edge' });
+  assert.deepEqual(seen, { covered: 'edge', inHand: 'edge', on: 'name', pressed: 'name', stays: 'name', off: 'edge', back: 'edge', end: 'edge', toward: 'name', ahead: 'name', after: 'edge', hidden: 'edge' });
 });

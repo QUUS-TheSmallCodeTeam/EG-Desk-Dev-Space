@@ -1,0 +1,6 @@
+[
+  {
+    "query": "Agent가 화면 녹화를 시작하면 내 마이크나 카메라가 자동으로 켜져?",
+    "page": "protocol/desk-recording-user-media"
+  }
+]

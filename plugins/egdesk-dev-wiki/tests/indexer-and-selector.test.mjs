@@ -6,10 +6,10 @@ import path from 'node:path'
 import { DEV_KINDS, SAFE_ID } from '../src/schema.mjs'
 import { containsSecret, scrubPersonal } from '../src/sanitizer.mjs'
 import { openDevWikiStore } from '../src/store.mjs'
-import { indexRepo, loadCatalog, readSections, stampCatalog } from '../src/indexer.mjs'
+import { catalogFiles, indexRepo, loadCatalog, readSections, stampCatalog } from '../src/indexer.mjs'
 import { findRepo, locateFile } from '../src/readers.mjs'
-import { isNoise, matchFiles, selectAssignmentPages, selectPages } from '../src/selector.mjs'
-import { fitExtras, fitJson, fitList, labelOf, renderAssignment, renderContext, renderPage, testCommands } from '../src/formatter.mjs'
+import { isNoise, matchFiles, passageFor, selectAssignmentPages, selectPages } from '../src/selector.mjs'
+import { fitExtras, fitJson, fitList, labelOf, renderAssignment, renderContext, renderPage, sayOnce, testCommands } from '../src/formatter.mjs'
 import { APP_DIR, PLUGIN_ROOT, REPO_ROOT, fixtureRepo, isolatedEnv, tempDir } from './helpers.mjs'
 
 const catalog = loadCatalog()
@@ -26,8 +26,8 @@ function realWiki(t) {
 
 // ---- 씨앗 목록 ----
 
-test('씨앗은 30~40쪽이고, 모든 원문 경로와 절 제목이 이 저장소에 실제로 있다', () => {
-  assert.ok(catalog.pages.length >= 30 && catalog.pages.length <= 40, `${catalog.pages.length}쪽`)
+test('씨앗은 30쪽이 넘고, 모든 원문 경로와 절 제목이 이 저장소에 실제로 있다', () => {
+  assert.ok(catalog.pages.length >= 30, `${catalog.pages.length}쪽`)
   assert.equal(new Set(ids(catalog.pages)).size, catalog.pages.length)
   for (const page of catalog.pages) {
     assert.match(page.id, SAFE_ID)
@@ -51,10 +51,32 @@ test('씨앗은 30~40쪽이고, 모든 원문 경로와 절 제목이 이 저장
 })
 
 test('씨앗 글에는 비밀값, 개인 흔적, 긴 대시가 없다', () => {
-  const text = fs.readFileSync(path.join(PLUGIN_ROOT, 'catalog', 'egdesk-seed.json'), 'utf8')
-  assert.equal(containsSecret(JSON.parse(text)), false)
-  assert.equal(scrubPersonal(text), text)
-  assert.doesNotMatch(text, /[\u2013\u2014]/)
+  for (const file of catalogFiles()) {
+    const text = fs.readFileSync(file, 'utf8')
+    assert.equal(containsSecret(JSON.parse(text)), false, file)
+    assert.equal(scrubPersonal(text), text, file)
+    assert.doesNotMatch(text, /[\u2013\u2014]/, file)
+  }
+})
+
+test('주제별 씨앗 파일을 이름 차례로 함께 읽고, 판은 파일마다 올려도 목록 전체가 새 판이 된다', () => {
+  const file = path.join(tempDir(), 'seed.json')
+  const pages = path.join(path.dirname(file), 'pages')
+  const page = id => ({ id, body: ['첫 줄', '둘째 줄'], sources: [] })
+  const write = (name, version, ...list) => fs.writeFileSync(name === 'seed.json' ? file : path.join(pages, name), JSON.stringify({ version, pages: list.map(page) }))
+  write('seed.json', 6, 'rule/a')
+  assert.deepEqual([loadCatalog(file).version, ids(loadCatalog(file).pages)], [6, ['rule/a']], '폴더가 없어도 기본 목록만으로 읽는다')
+  fs.mkdirSync(pages)
+  write('canvas.json', 1, 'protocol/c')
+  write('browser.json', 2, 'protocol/b')
+  fs.writeFileSync(path.join(pages, '메모.md'), '씨앗이 아닌 파일')
+  assert.deepEqual([loadCatalog(file).version, ids(loadCatalog(file).pages)], [9, ['rule/a', 'protocol/b', 'protocol/c']])
+  assert.equal(loadCatalog(file).pages[1].body, '첫 줄\n둘째 줄')
+  write('canvas.json', 2, 'protocol/c')
+  assert.equal(loadCatalog(file).version, 10, '한 파일의 판만 올려도 목록이 새 판이다')
+  write('canvas.json', 2, 'rule/a')
+  assert.throws(() => loadCatalog(file), /rule\/a \(seed\.json, canvas\.json\)/)
+  for (const version of [0, 1.5, '2', undefined]) { write('canvas.json', version, 'protocol/c'); assert.throws(() => loadCatalog(file), /canvas\.json/) }
 })
 
 test('늘 붙는 적용 기준은 붙는 모양 그대로 3,500자 안에 모두 들어간다', t => {
@@ -130,6 +152,20 @@ test('색인은 바뀐 원문만 다시 읽고, 요지를 쓴 뒤 원문 절이 
   assert.ok(indexRepo(store, root).sources.missing.some(item => item.id === 'protocol/briefing'))
 })
 
+test('한 문서에 걸린 쪽이 많아도 그 문서는 한 번만 나눠 읽는다', t => {
+  // 새 작업 폴더에서 여는 대화의 시작 훅이 원문을 모두 읽는다. 쪽마다 문서를 다시 나누면 그 대화의 첫 글이 늦는다.
+  const root = tempDir()
+  const names = Array.from({ length: 30 }, (_, at) => `절 ${at}`)
+  fs.writeFileSync(path.join(root, 'a.md'), names.map(name => `## ${name}\n${name}의 글\n`).join('\n'))
+  const pages = names.map((name, at) => ({ id: `rule/${at}`, sources: [{ path: 'a.md', headings: [name], sha256: '' }] }))
+  const rows = []
+  const store = { putSeedPages: () => ({}), sourceStates: () => [], putSourceStates: list => rows.push(...list) }
+  const { mock } = t.mock.method(String.prototype, 'normalize') // 제목 하나를 견줄 때마다 한 번 부른다.
+  indexRepo(store, root, { catalog: { version: 1, pages } })
+  assert.deepEqual(rows.map(row => [row.missing, row.lines]), names.map((_, at) => [false, [[at * 3 + 1, at * 3 + 2]]]))
+  assert.ok(mock.callCount() <= names.length * 2 + 1, `제목을 ${mock.callCount()}번 견줌`)
+})
+
 test('원문 상태는 worktree마다 따로이고, 쪽과 정정은 함께 쓴다', t => {
   const { env, root, addWorktree } = fixtureRepo()
   const tree = addWorktree('작업 나무')
@@ -158,6 +194,28 @@ test('지문을 다시 찍으면 낡음이 풀리고, 없는 절이 있으면 �
   const before = fs.readFileSync(file, 'utf8')
   assert.deepEqual(stampCatalog(file, root).missing, ['ontology/index.md'])
   assert.equal(fs.readFileSync(file, 'utf8'), before)
+})
+
+test('지문은 바뀐 씨앗 파일에만 적고, 한 파일이라도 절이 없으면 어느 파일에도 적지 않는다', () => {
+  const root = tempDir()
+  const file = path.join(root, 'catalog', 'seed.json')
+  const extra = path.join(root, 'catalog', 'pages', 'extra.json')
+  fs.mkdirSync(path.dirname(extra), { recursive: true })
+  const write = (name, source, sha256) => fs.writeFileSync(name, JSON.stringify({ version: 1, pages: [{ id: `rule/${path.basename(name, '.json')}`, body: ['글'], sources: [{ path: source, headings: ['절'], sha256 }] }] }))
+  fs.writeFileSync(path.join(root, 'a.md'), '## 절\n글\n')
+  fs.writeFileSync(path.join(root, 'b.md'), '## 절\n글\n')
+  write(file, 'a.md', '')
+  write(extra, 'b.md', '')
+  assert.deepEqual(stampCatalog(file, root), { stamped: 2, missing: [] })
+  const kept = fs.readFileSync(file, 'utf8')
+  fs.writeFileSync(path.join(root, 'b.md'), '## 절\n바뀐 글\n')
+  assert.deepEqual(stampCatalog(file, root), { stamped: 1, missing: [] })
+  assert.equal(fs.readFileSync(file, 'utf8'), kept)
+  const before = fs.readFileSync(extra, 'utf8')
+  fs.writeFileSync(path.join(root, 'a.md'), '## 다른 제목\n')
+  fs.writeFileSync(path.join(root, 'b.md'), '## 절\n또 바뀐 글\n')
+  assert.deepEqual(stampCatalog(file, root), { stamped: 0, missing: ['a.md'] })
+  assert.deepEqual([fs.readFileSync(file, 'utf8'), fs.readFileSync(extra, 'utf8')], [kept, before])
 })
 
 test('절 읽기는 코드 울타리 안의 #을 제목으로 보지 않고, 다음 같은 단계 제목 앞에서 멈춘다', () => {
@@ -291,14 +349,45 @@ test('행동만 시키는 말, 딴말의 앞부분, 때맞춰 오는 알림에�
   assert.ok(performance.now() - started < 1000, '알림 표식이 잔뜩 든 긴 말에도 멈추지 않는다')
 })
 
+test('"우리"나 "에이전트"처럼 어느 일에나 나오는 말 하나로는 고르지 않고, 무엇에 관한 말인지 함께 나오면 고른다', async t => {
+  const store = realWiki(t)
+  const ours = store.recordCorrection({ area: 'process', kind: 'decision', title: '우리 것이 먼저 만든 쪽보다 모자라면 안 된다', readWhen: '다음에 할 일을 고를 때', note: '먼저 만든 쪽과 항목별로 견준다', why: '시험', evidence: { kind: 'code', path: 'a.mjs' } })
+  const pages = store.listPages()
+  const pick = async (query, explicit) => ids((await selectPages({ pages, query, explicit, searchText: terms => store.searchText(terms) })).pages)
+  for (const query of [
+    '에이전트한테 맡겨 줘', '에이전트들한테 나눠서 시켜 줘', '다른 에이전트가 한 거 확인해 줘', '우리 이제 뭐 하면 돼?', '우리가 어제 정한 대로 해', '우리 팀 에이전트한테 넘겨 줘',
+    '잠시 중단', '잠시 중단해 줘', '그거 말고 다른 걸로 해 줘',
+  ]) assert.deepEqual(await pick(query), [], query)
+  assert.equal((await pick('에이전트가 브라우저를 어떻게 조작해?'))[0], 'protocol/browser-agent')
+  assert.ok((await pick('우리 것이 먼저 만든 쪽보다 모자란 게 있어?')).includes(ours.id))
+  for (const word of ['에이전트', '우리']) assert.ok((await pick(word, true)).length > 0, `직접 찾을 때는 ${word}만으로도 찾는다`)
+})
+
+test('붙여 넣은 로그와 표의 시각이나 줄 번호로는 고르지 않고, 함께 쓴 말과 "CU-01" 같은 번호로는 고른다', async t => {
+  const store = realWiki(t)
+  const pages = store.listPages()
+  const pick = async (query, explicit) => ids((await selectPages({ pages, query, explicit, searchText: terms => store.searchText(terms) })).pages)
+  const lines = (count, line) => Array.from({ length: count }, (_, i) => line(String(i % 60).padStart(2, '0'), i)).join('\n')
+  const log = lines(120, (second, i) => `[2026-12-30T03:0${i / 60 | 0}:${second}.120Z] warn retry=${i % 17} elapsed=1${second}ms`)
+  const table = lines(30, (row, i) => `${row}\t${i * 37 % 100}\t${i * 13 % 100}%`)
+  for (const query of [`이거 왜 이래? 로그 붙일게\n\n${log}`, `이 표에서 느린 것만 골라 줘\n\n${table}`]) {
+    assert.deepEqual((await pick(query)).filter(id => id.startsWith('ref/atlas-gap-')), [], query.slice(0, 20))
+  }
+  assert.equal((await pick(`대화 입력창에서 채팅이 자꾸 안 보내져\n\n${log}`))[0], 'rule/native-chat-composer')
+  assert.equal((await pick('CU-01은 어디까지 됐어?'))[0], 'ref/atlas-gap-local-host-input')
+  assert.equal((await pick('CU-01', true))[0], 'ref/atlas-gap-local-host-input')
+})
+
 test('T3 전달문은 첫머리에서만 거르고 같은 문구를 인용한 질문과 정정은 남긴다', () => {
   const scheduled = '[T3 Code: scheduled task "작업 점검" sent this prompt, not the user typing in this chat.]'
   const agent = '[T3 Code: the agent in T3 thread "mcp:worker" sent this message, not the user.]'
   const done = 'Delegated task finished. Read the result with task_status {"taskId":"review"}'
   const group = 'Delegated tasks finished. Call task_status once per taskId in ["node:one","node:two"]'
+  // 일하는 중에 온 완료 알림은 결과 글을 바로 달고 온다. 그 글은 작업자의 말이다.
+  const inline = 'Delegated task node:delegated-task:command%3Amcp%3Aa (T3 Claude가 (새) 카드를 올린다) in child thread thread:delegated-task:b [completed]:'
   const handoff = 'Context handoff (full_thread_summary):'
   const history = '[Historical user; user_message; thread=mcp:before; turn=3]'
-  for (const header of [scheduled, agent, done, group, group + '.', handoff + '\r\nProvider context handoff. Thread: mcp:before', history]) {
+  for (const header of [scheduled, agent, done, inline, inline.replace('completed', 'failed'), group, group + '.', handoff + '\r\nProvider context handoff. Thread: mcp:before', history]) {
     assert.equal(isNoise(header), true, header)
     assert.equal(isNoise('<system-reminder>설정</system-reminder>\r\n' + header + '\r\n\r\n아니, 작업자 최소 4명으로 해'), true, header)
     assert.equal(isNoise('이 알림의 설명을 정정할게.\n' + header), false, header)
@@ -307,7 +396,7 @@ test('T3 전달문은 첫머리에서만 거르고 같은 문구를 인용한 �
     'T3 Code에서 예약 작업을 어떻게 확인해?', '[T3 Code: scheduled task "작업 점검"] 미니맵도 확인해?',
     scheduled + '라는 알림은 왜 왔어?', '> ' + agent + '\n아니, semantic zoom 문턱값은 0.5야.',
     group + ' 이 알림이 왜 온 거야?', '> ' + group + '\n아니, 작업자 수는 변경하지 마.',
-    done + ' 문구를 정정해 줘', handoff + '\n이 제목의 뜻이 뭐야?', history + '는 내가 보낸 말이 아니야.',
+    done + ' 문구를 정정해 줘', inline + ' 이건 누가 보낸 거야?', '> ' + inline + '\n작업자 수는 그대로 둬.', handoff + '\n이 제목의 뜻이 뭐야?', history + '는 내가 보낸 말이 아니야.',
   ]) assert.equal(isNoise(query), false, query)
 })
 
@@ -353,7 +442,7 @@ test('이름표와 차례는 정해져 있다: 대기 정정, 적용 기준, 참
   const store = realWiki(t)
   const evidence = { kind: 'code', path: 'a.mjs' }
   const note = store.recordCorrection({ area: 'css', kind: 'rule', title: 'AI가 적은 규칙', readWhen: '시험', note: '메모', why: '시험', evidence })
-  const fix = store.recordCorrection({ targetId: 'rule/surface-css', area: 'css', kind: 'rule', title: '동결 줄 변경', readWhen: '시험', note: '동결 끝 줄이 바뀐다', why: '시험', evidence: { kind: 'said', quote: '줄을 옮기자' } })
+  const fix = store.recordCorrection({ targetId: 'rule/surface-css', area: 'css', kind: 'rule', title: '동결 줄 변경', readWhen: '시험', note: '동결 끝 줄이 바뀐다', why: '시험', userMessage: '동결 구간의 줄을 옮기자', evidence: { kind: 'said', quote: '줄을 옮기자' } })
   const pick = id => store.getPage(id)
   assert.equal(labelOf(pick('rule/surface-css')), '적용 기준')
   assert.equal(labelOf(pick('protocol/side-space')), '참고 자료')
@@ -383,7 +472,34 @@ test('한도를 넘으면 뒤쪽을 통째로 빼고 이름을 남기며, 낡은
     assert.match(text, new RegExp(`생략 ${omitted.length}쪽`))
   }
   assert.deepEqual(renderContext([], { max: 1000 }), { text: '', included: [], omitted: [] })
-  assert.match(renderContext([store.getPage('concept/ontology')], { max: 4000 }).text, /요지를 쓴 뒤 원문이 바뀜: ontology\/index\.md/)
+  const long = store.getPage('concept/ontology')
+  assert.match(renderContext([long], { max: 4000 }).text, /요지를 쓴 뒤 원문이 바뀜: ontology\/index\.md/)
+  // 앞서 알린 쪽을 아는 자리에서는 요지로 한 번 알리고, 그 뒤로는 이름도 다시 적지 않는다.
+  const brief = renderContext([long], { max: 900, told: new Set() })
+  assert.ok(brief.text.length <= 900)
+  assert.match(brief.text, /\[concept\/ontology, 1판\]\n요지 · .+\n요지를 쓴 뒤 원문이 바뀜: ontology\/index\.md.*\n전문은 wiki_get/)
+  assert.deepEqual([ids(brief.included), ids(brief.omitted), ids(brief.noted)], [[], [long.id], [long.id]])
+  assert.equal(renderContext([long], { max: 900, told: new Set([long.id]) }).text, '')
+})
+
+test('요지와 본문이 같은 문장을 되풀이하면 저장할 때도 붙일 때도 한 번만 보인다', t => {
+  const { env } = fixtureRepo()
+  const store = openDevWikiStore({ env })
+  t.after(() => store.close())
+  const lead = '카드는 놓인 자리를 지킨다.', end = '정렬은 시킬 때만 한다.'
+  const note = lead + ' ' + end
+  const { id } = store.recordCorrection({ area: 'desk', kind: 'ref', title: '카드 자리', readWhen: '카드를 옮길 때', note, why: '자리가 저절로 바뀌었다.',
+    body: `${lead}\n\n- ${end} 줄이 넘쳐도 같다.\n- 새 카드는 빈 곳에 놓는다.`, evidence: { kind: 'code', path: 'a.mjs' } })
+  const saved = store.getPage(id)
+  assert.match(saved.body, /^카드는 놓인 자리를 지킨다\. 정렬은 시킬 때만 한다\.\n\n- 줄이 넘쳐도 같다\.\n- 새 카드는 빈 곳에 놓는다\.\n\n까닭: /)
+  // 고치기 전에 겹쳐 저장된 쪽도 붙일 때는 한 번만 보인다. 저장소 문서를 옮긴 쪽은 그대로 둔다.
+  const twice = { ...saved, body: `${note}\n\n${lead}\n\n- 새 카드는 빈 곳에 놓는다.\n\n까닭: 자리가 바뀌었다.` }
+  assert.ok(renderPage(twice).includes(`${note}\n\n- 새 카드는 빈 곳에 놓는다.\n\n까닭: 자리가 바뀌었다.`))
+  assert.ok(renderPage({ ...twice, authoredBy: 'seed' }).includes(twice.body))
+  // 하위 항목이 딸린 줄과 코드, 짧은 말은 겹쳐도 남긴다.
+  for (const body of [`- ${lead}\n  - 끌어 놓은 자리다.`, '```\n' + lead + '\n```']) assert.equal(sayOnce(note, body), body)
+  assert.equal(sayOnce('네. 맞다.', '네. 다르다.'), '네. 다르다.')
+  assert.equal(sayOnce(note, `${lead}\n${end}`), '')
 })
 
 const assignmentHeader = '배정 자료'
@@ -475,8 +591,34 @@ test('곁들이는 칸은 먼저 적은 것부터 덜고, 다 덜어도 넘으�
   assert.deepEqual(fitList([1, 2, 3], 10, (kept, omitted) => ({ kept, omitted })).kept, [], '한 항목도 못 실으면 빈 목록')
 })
 
-test('짝 시험 명령은 묶어서 한 줄로 준다', () => {
+test('짝 시험 명령은 묶어서 한 줄로 주고, 옛 판을 git show로 꺼내는 시험은 한 번에 하나씩 돌리는 명령으로 따로 준다', () => {
   assert.deepEqual(testCommands([`${APP_DIR}/scripts/a.test.mjs`, `${APP_DIR}/scripts/b.test.mjs`, `${APP_DIR}/scripts/a.test.mjs`]), [`node --test --test-concurrency=2 ${APP_DIR}/scripts/a.test.mjs ${APP_DIR}/scripts/b.test.mjs`])
   assert.deepEqual(testCommands(['plugins/code-map/tests/test_code_map.py']), ['python3 plugins/code-map/tests/test_code_map.py'])
   assert.deepEqual(testCommands([]), [])
+
+  const root = tempDir(), at = name => `scripts/${name}.test.mjs`
+  const write = (name, text) => fs.writeFileSync(path.join(root, at(name)), text)
+  fs.mkdirSync(path.join(root, 'scripts'))
+  write('plain', "// 옛 판과 견줄 때 git show 는 쓰지 않는다.\nassert.ok(events.includes('show'))\n")
+  write('old', "const old = git(['show', `${BASE}:a.js`])\n")
+  write('helper', "const old = gitShowCached(BASE, 'a.js')\n")
+  assert.deepEqual(testCommands([at('plain'), at('old'), at('helper'), at('gone'), 'tests/a.py'], root), [
+    `node --test --test-concurrency=2 ${at('plain')} ${at('gone')}`, `node --test --test-concurrency=1 ${at('old')} ${at('helper')}`, 'python3 tests/a.py',
+  ])
+  write('old', 'assert.ok(true)\n')
+  fs.utimesSync(path.join(root, at('old')), new Date(), new Date(Date.now() + 5000))
+  assert.deepEqual(testCommands([at('old')], root), [`node --test --test-concurrency=2 ${at('old')}`], '오래 떠 있는 서버도 고친 시험을 다시 읽는다')
+})
+
+test('본문에서 물음과 맞는 대목을 고른다: 이 줄에만 있는 말로 고르고, 긴 줄은 맞는 문장부터 자르고, 맞는 말이 없으면 비운다', () => {
+  const page = { summary: '창가의 화분을 돌보는 법', body: ['- 물은 아침에 준다. 저녁에는 주지 않는다.', '- 화분은 창가의 화분을 돌보는 법', '- 가지치기는 봄에 한다. 잘린 가지는 다시 심는다.'].join('\n') }
+  assert.equal(passageFor(page, '가지치기는 언제 해?'), '- 가지치기는 봄에 한다. 잘린 가지는 다시 심는다.')
+  assert.equal(passageFor(page, '우편함은 어디 있어?'), '')
+  assert.equal(passageFor(page, '가지치기는 언제 해?', { least: 2 }), '', '물은 낱말 하나만 든 대목은 뒤의 쪽에서는 싣지 않는다')
+  assert.equal(passageFor(page, ''), '')
+  assert.equal(passageFor({ summary: '', body: '' }, '가지치기'), '')
+  const long = { summary: '', body: `- ${Array.from({ length: 12 }, (_, i) => `${i + 1}번째 서랍에는 종이와 풀과 가위가 들어 있다.`).join(' ')} 열쇠는 액자 뒤에 걸어 둔다. 불은 마지막에 끈다.\n- 짧은 줄.` }
+  const piece = passageFor(long, '열쇠는 어디 걸어 두지?', { max: 90 })
+  assert.match(piece, /^… .*열쇠는 액자 뒤에 걸어 둔다\. 불은 마지막에 끈다\.$/)
+  assert.ok(piece.length <= 94)
 })

@@ -232,12 +232,15 @@ function makeFakeElement(tag, attrs = {}) {
   return node;
 }
 
-function createPhysicsHarness({ reducedMotion = false, designOn = true } = {}) {
+function createPhysicsHarness({ reducedMotion = false, designOn = true, withLinks = false } = {}) {
   const js = readApp('overlay/JS/eg-desk-surface.uc.js');
   const begin = js.indexOf('  // EGD-DESIGN-V9-DESKPHYSICS-JS-BEGIN');
   const end = js.indexOf('  // EGD-DESIGN-V9-DESKPHYSICS-JS-END');
   assert.ok(begin > 0 && end > begin, 'V9 DESKPHYSICS JS block exists');
-  const block = js.slice(begin, end);
+  const linksAt = js.indexOf('  let deskLinksMounted = null;', end), linksEnd = js.indexOf('\n  }\n', js.indexOf('  function deskLinks() {', linksAt)) + 4;
+  assert.ok(linksAt > end && linksEnd > linksAt, 'the place that mounts what a card is joined to exists');
+  const block = js.slice(begin, end) + (withLinks ? js.slice(linksAt, linksEnd) : '');
+  const links = { mounted: null }, look = { on: designOn };
 
   const rootEl = makeFakeElement('html');
   const viewport = makeFakeElement('div', { id: 'egd-canvas-viewport' });
@@ -319,12 +322,13 @@ function createPhysicsHarness({ reducedMotion = false, designOn = true } = {}) {
   const api = compileFunction(
     `${block}\nreturn { deskObjectPhysicsOn, bridgeDeskObjectPhysicsField, deskPhysicsBeforeSetSnap, deskPhysicsAfterSyncSnapToggle, deskPhysicsHandleShiftKey, deskPhysicsInstallCanvas, deskPhysicsOnSelectionChange, deskPhysicsOnMemoTetherSync, deskPhysicsSyncRelations };`,
     ['MemoLink', 'MemoState', 'CanvasLayout', 'window', 'document', 'state', 'el', 'persistentEntityGeometry',
-      'isCardFullscreen', 'prefersReducedMotion', 'designVirtualWatch', 'getCodexThreadById'],
+      'isCardFullscreen', 'prefersReducedMotion', 'designVirtualWatch', 'getCodexThreadById', 'ChromeUtils'],
   )(
     MemoLink, MemoState, { expandCanvasGroupSelection: (_g, ids) => ids },
     windowObj, documentObj, state, (tag, attrs) => makeFakeElement(tag, attrs),
-    node => node._rect, () => false, () => reducedMotion, { isOn: () => designOn },
+    node => node._rect, () => false, () => reducedMotion, { isOn: () => look.on },
     (codex, id) => (codex?.threads || []).find(t => t.id === id) || null,
+    { importESModule: () => ({ mountDeskLinks: desk => { links.mounted = desk; return { layer: desk.layer, pointCard() {}, destroy() { links.mounted = null; } }; } }) },
   );
   api.deskPhysicsInstallCanvas(viewport, layer);
 
@@ -341,7 +345,7 @@ function createPhysicsHarness({ reducedMotion = false, designOn = true } = {}) {
   };
   return {
     api, state, rootEl, viewport, layer, snapBtn, windowObj,
-    chat, browser, unrelated, result, memo, tether,
+    chat, browser, unrelated, result, memo, tether, links, look,
     flushRaf, flushTimers, get selectionCleared() { return selectionCleared; },
   };
 }
@@ -451,6 +455,37 @@ test('runtime: hover/select shows direct relation lines for 1 subject card only 
   h.api.bridgeDeskObjectPhysicsField({ capabilities: {} });
   assert.equal(h.rootEl.classList.contains(MemoLink.DESK_OBJECT_PHYSICS_CLASS), false);
   assert.equal(h.layer.querySelector('#egd-relation-layer'), null);
+});
+
+test('runtime: the card the keys stand on has the same lines as the one under the pointer', () => {
+  const h = createPhysicsHarness({ withLinks: true });
+  h.api.bridgeDeskObjectPhysicsField({ capabilities: { deskObjectPhysics: true } });
+  h.flushRaf();
+  const ends = () => h.layer.querySelectorAll('.egd-relation-line').filter(line => line.dataset.visible === 'true').map(line => [line.dataset.fromId, line.dataset.toId]);
+  h.links.mounted.onKeys('browser-1');
+  h.flushRaf(); h.flushRaf();
+  assert.equal(h.tether.dataset.relationVisible, 'true', 'the thread of its memo');
+  assert.deepEqual(ends(), [['browser-1', 'chat-1']]);
+
+  // The hand speaks first, and the keys again when it is gone.
+  h.layer.emit('pointerover', { target: h.result.card });
+  h.flushRaf();
+  assert.equal(h.tether.dataset.relationVisible, undefined);
+  assert.deepEqual(ends(), [['result-1', 'chat-1']]);
+  h.layer.emit('pointerout', { target: h.result.card, relatedTarget: h.viewport });
+  h.flushRaf();
+  assert.deepEqual(ends(), [['browser-1', 'chat-1']]);
+
+  h.links.mounted.onKeys(null);
+  h.flushRaf();
+  assert.deepEqual([h.tether.dataset.relationVisible, ends()], [undefined, []]);
+
+  // Without the look nothing tells when the keys leave: no line stays behind.
+  h.links.mounted.onKeys('browser-1');
+  h.flushRaf(); h.flushRaf();
+  h.look.on = false;
+  h.api.deskPhysicsSyncRelations(); h.api.deskPhysicsSyncRelations();
+  assert.deepEqual([h.links.mounted, h.tether.dataset.relationVisible, ends()], [null, undefined, []]);
 });
 
 test('runtime: prefers-reduced-motion skips settle animation class and toggles relation lines statically', () => {

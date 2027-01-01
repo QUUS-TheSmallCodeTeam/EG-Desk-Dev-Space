@@ -5,7 +5,7 @@ import path from 'node:path'
 import os from 'node:os'
 import { DatabaseSync } from 'node:sqlite'
 import { openOntologyStore } from './egdesk-ontology-store.mjs'
-import { createMembrainOntology, CONCEPT_NONE, MEMBRAIN_COMPLETE_TEXT, TARGET_DIFFERENT, TARGET_SAME } from './egdesk-membrain-ontology.mjs'
+import { createMembrainOntology, CONCEPT_NONE, CONCEPT_NONE_NEW, MEMBRAIN_COMPLETE_TEXT, TARGET_DIFFERENT, TARGET_SAME } from './egdesk-membrain-ontology.mjs'
 import { RECENT_HEADING, RECENT_ONLY_THIS } from './egdesk-membrain-create.mjs'
 import { judgmentKindOf, providerRuns } from './egdesk-decision-provider-fallback.mjs'
 import { planTimelineTransition } from './egdesk-context-setup.mjs'
@@ -135,4 +135,36 @@ test('store: completion with a structure change moves the occurrence in the same
   assert.equal(after.occurrences.find(o => o.refId === RACK_REF).timeSlice, 'present')
   fx.store.revertChange(done.changeId)
   assert.equal(withoutLog(fx.store.readGraph()), withoutLog(before)); assert.equal(rowBytes(fx.dbPath), bytes)
+})
+
+test('completeCheck + structureQuestion: forwards structureQuestion=true to planStructureChange for substitution completion', async t => {
+  const fx = fixture(t)
+  const calls = []
+  const client = {
+    decide: async request => {
+      calls.push(structuredClone(request))
+      const answers = Object.create(null)
+      for (const q of request.questions) {
+        if (q.name === 'plan') answers[q.name] = choice('회사 서버 · 미래')
+        else if (q.name === 'transition_kind') answers[q.name] = choice('completed')
+        else if (q.name === 'plan_target') answers[q.name] = choice(TARGET_DIFFERENT)
+        else if (q.name === 'plan_part') answers[q.name] = choice('서버랙')
+        else if (q.name === 'plan_part_inside') answers[q.name] = choice(q.choices.find(c => c.value.startsWith('All of')).value)
+        else if (q.name === 'replacement') answers[q.name] = choice(CONCEPT_NONE_NEW)
+        else answers[q.name] = choice(q.choices[0].value)
+      }
+      return { answers, model: 'fake', usage: USAGE, latencyMs: 1 }
+    },
+  }
+  const m = make(fx, client, { completeCheck: () => true, structureQuestion: () => true })
+  const p = await m.propose({ message: S3, turn })
+  assert.equal(p.status, 'proposal')
+  assert.equal(p.kind, 'complete')
+  assert.deepEqual(p.structure, { from: '서버랙', to: null })
+  const partCall = calls.find(c => c.questions.some(q => q.name === 'plan_part'))
+  const insideCall = calls.find(c => c.questions.some(q => q.name === 'plan_part_inside'))
+  const replCall = calls.find(c => c.questions.some(q => q.name === 'replacement'))
+  assert.ok(partCall?.questions[0]?.instructions.includes('X 말고 Y'))
+  assert.ok(insideCall, 'branch inside question runs when structureQuestion is on')
+  assert.ok(replCall?.questions[0]?.choices.some(c => c.value === CONCEPT_NONE_NEW))
 })

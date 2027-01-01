@@ -1,0 +1,301 @@
+{
+  "version": 7,
+  "about": "책상 브리핑에서 쓰는 도구, 배치와 자가검수",
+  "pages": [
+    {
+      "id": "protocol/desk-briefing-widget-choice",
+      "kind": "protocol",
+      "area": "design",
+      "rankTier": 4,
+      "docStatus": "Locked",
+      "title": "설명할 대상이 있을 때 어떤 실물 카드와 위젯을 쓰나",
+      "readWhen": "브리프에 코드, 체크 목록, 두 대안, 추이, 시간축, 승인 중 무엇을 놓을지 결정할 때",
+      "aliases": [
+        "브리프 16블록 대체",
+        "공용 시각 위젯 네 가지",
+        "approval 위젯",
+        "실물 파일 카드"
+      ],
+      "summary": "자료는 해당 카드로 짚고 비교·비례·도식·승인에만 공용 위젯을 쓴다.",
+      "body": [
+        "- 코드나 변경 줄은 실제 파일 카드의 CodeMirror·Diff를 열어 표시한다. 체크리스트는 메모 카드의 체크 칸, 긴 영웅 문단·콜아웃은 짧은 대화와 책상의 실제 대상 강조로 풀어낸다. 읽는 내용과 누르는 행동을 별도 슬라이드나 버튼 바에 복제하지 않는다.",
+        "- 비교·매트릭스는 두 대안 이상의 트레이드오프, 차트는 비례와 변화, 도식은 실물 카드로 직접 표현하기 힘든 관계·시간축, 승인 카드는 당사자가 보아야 할 외부 영향과 결정에 쓴다.",
+        "- 프레임이나 위젯에는 사용자 직접 끌기, 편집, 분리와 지우기가 있다. 출처나 수행 결과가 실물 카드에 있으면 카드 자체와 근거 연결을 먼저 보여 준다."
+      ],
+      "sources": [
+        {
+          "path": "apps/firefox-ui-demo/docs/design/EGDESK_BRIEFING_AS_PRINCIPLE_AND_CANVAS_DESIGN_TOOLS.md",
+          "headings": [
+            "3. 책상 본체 1급 디자인 툴 체계 (Unified Desk Design Primitives)",
+            "브리프 16블록 정리 기준 (해체 표)",
+            "4. 에이전트 캔버스 연출 도구 설계 (MCP / Bridge API 재정의)"
+          ],
+          "sha256": "55a332b312808ab33aedf1a28895e349d741676d74b9c885d75618329d7ca0c8"
+        }
+      ],
+      "links": [
+        "protocol/briefing",
+        "protocol/desk-mcp"
+      ]
+    },
+    {
+      "id": "protocol/board-aware-widget-placement",
+      "kind": "protocol",
+      "area": "canvas",
+      "rankTier": 4,
+      "docStatus": "Locked",
+      "title": "새 위젯은 보이는 빈 곳에 놓고 같은 주제는 제자리 갱신",
+      "readWhen": "새 도식이 도구 막대나 카드와 겹치거나, 같은 요청을 할 때마다 같은 위젯을 또 만들고, 직접 좌표를 넣을 때 고칠 기준",
+      "aliases": [
+        "resolveContextualPlacement",
+        "computeBoardTopography",
+        "validateExplicitGeometry",
+        "repairSuggestion"
+      ],
+      "summary": "앵커·기존 카드·HUD를 함께 보고 배치하며 같은 대상을 고칠 때 제자리를 우선한다.",
+      "body": [
+        "- 보드 전체의 프레임과 카드, 앵커와 `safeViewportRect()`를 함께 읽는다. 안전 영역에서 여백을 두 번 빼지 않고 앵커 근처의 보이는 빈 자리를 먼저 찾는다. 도구 막대와 부딪히는 자리나 다른 카드를 몰아내는 자리를 기본으로 택하지 않는다.",
+        "- 같은 주제·앵커의 위젯은 제자리 갱신한다. 사람이 끄는 등 잠금 때문에 못 고치면 인접 빈 곳을 쓴다. 명시 좌표에도 32px 크롬, 다른 카드와 HUD 충돌을 검사해 고칠 위치를 제시한다.",
+        "- `desk_annotate`는 240px 이하 넘침 또는 HUD 스침을 한 번 조정할 수 있다. 전체 화면 카드와 사람이 잠근 카드는 건드리지 않는다. 배치 변경은 `undoGroupId`로 한 번에 되돌린다."
+      ],
+      "sources": [
+        {
+          "path": "apps/firefox-ui-demo/docs/design/EGDESK_BRIEFING_AS_PRINCIPLE_AND_CANVAS_DESIGN_TOOLS.md",
+          "headings": [
+            "4. 에이전트 캔버스 연출 도구 설계 (MCP / Bridge API 재정의)",
+            "10. Round 2026-12-17 구현 보강: 내부·외부 통합 공간 설계, 보드 전체 맥락 배치 및 2계층 자가검수",
+            "11. Round 2026-12-17 Part II 보강: 위젯 정밀화, 보드 단위 감사, 스토리라인 배치 및 6초 실시간 결정 모델"
+          ],
+          "sha256": "5c8e6bac06aba6fc8e846ccc221b36d4ffde7cf38dcba58b24e25daf41d8992b"
+        }
+      ],
+      "links": [
+        "protocol/briefing",
+        "rule/desk-experience"
+      ]
+    },
+    {
+      "id": "protocol/desk-storyline-opt-in",
+      "kind": "protocol",
+      "area": "canvas",
+      "rankTier": 4,
+      "docStatus": "Locked",
+      "title": "스토리라인을 먼저 놓고 볼 때만 카메라를 움직인다",
+      "readWhen": "여러 카드로 흐름을 만들며 커넥터의 전달물을 정하거나, 투어를 등록한 직후 시선이 자동으로 이동하는 문제를 고칠 때",
+      "aliases": [
+        "desk_choreograph",
+        "STORYLINE_LAYOUT_PATTERNS",
+        "책상 흐름 보기",
+        "compare-pair"
+      ],
+      "summary": "실물 대상과 연결을 저장하고 사용자에게 진입점 하나를 둔다.",
+      "body": [
+        "- `desk_choreograph`는 실제 카드·프레임·연결·위젯의 `targetId`, `zoom`(macro·meso·micro)과 짧은 말을 순서대로 등록한다. 등록 뒤 채팅에 `책상 흐름 보기` 진입을 둔다. 사람이 누를 때만 이동하고 프레임이 열렸다 나오는 흐름을 따라간다.",
+        "- 자석 포트의 전달물 이름은 1~3단어로 적고, 연결 상태는 idle·active·done·blocked 중 실제 작업에 맞춘다. 인과, 전달, 근거가 없는 카드에는 장식 화살표를 그리지 않는다.",
+        "- 여러 카드 배치 패턴은 `row`, `grid`, `hub-and-spoke`, `compare-pair`다. 사용자가 새 대상의 관계를 파악할 자리를 두되 이야기 등록이 사용 중인 카메라나 카드를 강제로 이동시키지 않게 한다."
+      ],
+      "sources": [
+        {
+          "path": "apps/firefox-ui-demo/docs/design/EGDESK_BRIEFING_AS_PRINCIPLE_AND_CANVAS_DESIGN_TOOLS.md",
+          "headings": [
+            "3. 책상 본체 1급 디자인 툴 체계 (Unified Desk Design Primitives)",
+            "4. 에이전트 캔버스 연출 도구 설계 (MCP / Bridge API 재정의)",
+            "11. Round 2026-12-17 Part II 보강: 위젯 정밀화, 보드 단위 감사, 스토리라인 배치 및 6초 실시간 결정 모델"
+          ],
+          "sha256": "e900a8bb90499c9d0fd5b9655ab99948f06837bd500a83ff3c0b226d32b74367"
+        }
+      ],
+      "links": [
+        "protocol/briefing",
+        "protocol/agent-camera-follow"
+      ]
+    },
+    {
+      "id": "rule/desk-guidance-room-redaction",
+      "kind": "rule",
+      "area": "bridge",
+      "rankTier": 4,
+      "docStatus": "Locked",
+      "title": "같은 보드의 책상 지침만 보내고 가린 카드의 글을 비운다",
+      "readWhen": "egdesk 첫 응답이나 desk_inspect에서 다른 보드 카드, 프레임, 연결선 또는 로그인 화면 이름이 나오는 문제를 고칠 때",
+      "aliases": [
+        "createGuidanceRoomScope",
+        "collectOpaqueCardIds",
+        "EGDESK_LEGACY_TOOL_REDACT",
+        "sourceReadFailed"
+      ],
+      "summary": "첫 지침과 읽기 응답에서 방 경계를 적용하고 확인되지 않은 가림 상태는 닫힌 쪽으로 처리한다.",
+      "body": [
+        "- 현재 화면의 카드 위치를 읽으면 `visibleCards`에는 작업 영역에 들어오거나 일부가 걸친 카드만 남긴다. 화면 밖에서 선택한 카드는 `selectedCards`에 남는다. 저장된 제목이나 닫힌 카드는 실시간 목록에 보태지 않는다. 가려야 한다는 표시는 모든 출처에서 합친다.",
+        "- `screenEvidence`가 알려 주는 위치와 화면 이미지 확인은 구분한다. 화면이 가려지면 `visibleCardsRead`는 false이고 `visibleCards`는 비운다. 이때는 카드가 몇 장 보이는지 알 수 없다. 선택 정보는 따로 확인한다. 개인 책상의 이미지는 전용 책상 도구로 읽을 수 없다.",
+        "- 전용 책상에서 `desk_look`을 불렀는데 경로만 오면 같은 응답의 `imagePath`를 이미지로 연다. Antigravity는 `read_file`의 `Path`에 넣는다. 그림이 열리지 않았거나 다른 창이 가린 곳은 확인하지 못했다고 알린다.",
+        "- `createGuidanceRoomScope`는 카드, 진행 중인 작업과 스토리라인을 현재 방의 보드 범위로 거른다. 현재 보드를 알 수 없으면 보드 표시 있는 자료를 빼고 `unavailable`에 수를 남긴다. 로그인·불투명·사용자 제외 상태는 읽은 출처 전체에서 합쳐 판단한다.",
+        "- 기존 읽기 도구 응답은 `EGDESK_LEGACY_TOOL_REDACT`가 켜진 때 이 가림을 받는다. 가린 객체는 제목 빈 문자열, URL·호스트 null, 보이는 글 빈 배열이 되고 `opaque: true`가 붙는다. 출처 읽기 실패 시에도 값을 추정하지 않고 닫는다.",
+        "- 프레임이 제외되었거나 선의 끝점이 제외된 카드·프레임을 가리키면 연결선도 통째로 뺀다. 그래야 자료를 뺀 뒤에도 이름이나 연결에서 그 자료가 드러나지 않는다. 지침 예산과 방 범위는 따로 적용한다."
+      ],
+      "sources": [
+        {
+          "path": "apps/firefox-ui-demo/docs/design/EGDESK_BRIEFING_AS_PRINCIPLE_AND_CANVAS_DESIGN_TOOLS.md",
+          "headings": [
+            "8. 단일 `egdesk` MCP 도구·첫 호출 지침 및 에이전트 자동 주입 동작 (2026-12-15)"
+          ],
+          "sha256": "254782f17d3b33252a6e8131ccc457e6f86f53bdd3cd77b9bea9f62f189986c2"
+        }
+      ],
+      "links": [
+        "protocol/desk-mcp",
+        "protocol/situated-pov"
+      ]
+    },
+    {
+      "id": "rule/desk-artboard-id-scope",
+      "kind": "rule",
+      "area": "css",
+      "rankTier": 4,
+      "docStatus": "Locked",
+      "title": "아트보드 본체와 패널마다 SVG ID 격리하기",
+      "readWhen": "화살촉이나 그라디언트가 다른 패널과 섞이거나 duplicate-id·unresolved-ref 경고를 확인할 때",
+      "aliases": [
+        "scopeArtboardSvg",
+        "duplicate-id artboard",
+        "unresolved-ref artboard",
+        "MAX_ARTBOARD_WARNINGS"
+      ],
+      "summary": "SVG 본체와 패널마다 ID 접두사를 따로 쓰고 그 SVG에서 정의한 참조만 연결한다.",
+      "body": [
+        "- 위젯 인스턴스마다 접두사를 주고 본체 SVG는 `-s0-`, 패널별 SVG는 `-s1-`부터 나눠 붙인다. 같은 SVG의 중복 ID는 첫 정의만 쓰고 `duplicate-id`를 남긴다. 같은 SVG에서 정의하지 않은 `url(#…)`는 버리고 `unresolved-ref`로 알린다.",
+        "- `fill`, `stroke`, `stop-color`에는 화면 색 토큰, none, transparent, currentColor와 SVG 내부 URL만 쓴다. 필터링 경고가 있을 때만 반환하며 24개를 넘으면 요약 하나를 더한다. 노드 240개, 깊이 8은 별도 크기 한도다.",
+        "- Virtual이 켜지면 `:where(:root.egd-design-virtual)` 아래 CSS를, 꺼지면 구조 인라인 폴백을 쓴다. 살균 함수만 부르면 ID 스코핑은 수행되지 않으므로 표준 위젯 검증·렌더 경로를 거친다."
+      ],
+      "sources": [
+        {
+          "path": "apps/firefox-ui-demo/docs/design/EGDESK_BRIEFING_AS_PRINCIPLE_AND_CANVAS_DESIGN_TOOLS.md",
+          "headings": [
+            "9. 아트보드 SVG ID 격리·토큰 전용 색상 검사 및 CSS 스코핑 동작 (2026-12-15)"
+          ],
+          "sha256": "6f6ca3b729385daaed758a97225d11c493a3517163a92f7f9208318093016ac7"
+        }
+      ],
+      "links": [
+        "protocol/visual-audit",
+        "rule/surface-css"
+      ]
+    },
+    {
+      "id": "protocol/desk-audit-board-geometry",
+      "kind": "protocol",
+      "area": "qa",
+      "rankTier": 4,
+      "docStatus": "Locked",
+      "title": "카드 겹침과 잘림, 모델 검수 결과를 읽기",
+      "readWhen": "desk_audit_visual이 겹침이나 어긋남을 찾았거나 decision_mode_off·decision_unavailable을 돌려줄 때",
+      "aliases": [
+        "connector_pill_collision",
+        "frame_header_overlap",
+        "card_misalignment",
+        "repairSuggestions",
+        "desk_audit_visual",
+        "decision_mode_off"
+      ],
+      "summary": "먼저 화면의 기하 결함을 고친다. 로컬 기하 검사와 모델의 콘텐츠 평가가 각각 끝났는지 확인한다.",
+      "body": [
+        "- 로컬 검수는 Gecko DOM·SVG의 겹침 0.5px² 이상, 부모 클리핑·넘침 1px 초과, 11px 미만 글자, 자리표시자와 HUD 가림을 확인한다. 여기서 실패하면 모델을 호출하지 않는다.",
+        "- 보드에서는 비끝점 카드와 커넥터 라벨, 프레임 머리와 구성원 카드의 1px² 초과 겹침을 본다. 형제 카드의 4~28px 어긋남은 cardWorldRects나 1 / rectScale의 책상 좌표로 읽고 strictAlignment일 때 결함으로 올린다. repairSuggestions의 resize_card·move_card·align_cards로 실제 문제를 고치고 다시 잰다.",
+        "- 결정 모델이 사용일 때 콘텐츠를 6초 포그라운드 검수로 평가한다. 끔·기록만이면 decision_mode_off여도 로컬 검사 결과를 쓸 수 있다. 모델 미검수의 전체 pass는 false이므로 같은 조건에서 되풀이하지 않는다. decision_unavailable에서는 revisionHints를 보고한다.",
+        "- 사람이 실제 근거 창을 살펴볼 이유가 있을 때 브리핑을 만들고 관련 수정은 undoGroupId 하나로 묶는다. Storyline 카메라는 사람이 따라가기를 선택할 때 움직인다."
+      ],
+      "sources": [
+        {
+          "path": "apps/firefox-ui-demo/docs/design/EGDESK_BRIEFING_AS_PRINCIPLE_AND_CANVAS_DESIGN_TOOLS.md",
+          "headings": [
+            "10. Round 2026-12-17 구현 보강: 내부·외부 통합 공간 설계, 보드 전체 맥락 배치 및 2계층 자가검수",
+            "11. Round 2026-12-17 Part II 보강: 위젯 정밀화, 보드 단위 감사, 스토리라인 배치 및 6초 실시간 결정 모델"
+          ],
+          "sha256": "7d992af087f401d10bafd7fd6aed0e6a15e0800935e8235add3e18fd00b33a4c"
+        },
+        {
+          "path": "apps/firefox-ui-demo/docs/skills/egdesk-desk-briefing/SKILL.md",
+          "headings": [
+            "Figma-Style Spatial Design Principles (Good vs Bad)",
+            "Part II Widget, Board Audit & Placement Notes"
+          ],
+          "sha256": "487237b2c8f5dc81d863d70ef7361570098dacd033088bd6b76b0ddd7afc1bff"
+        }
+      ],
+      "links": [
+        "protocol/visual-audit",
+        "protocol/briefing"
+      ]
+    },
+    {
+      "id": "rule/desk-audit-decision-consent",
+      "kind": "rule",
+      "area": "qa",
+      "rankTier": 4,
+      "docStatus": "Locked",
+      "title": "시각 감사에서 외부 결정 모델을 부를 때",
+      "readWhen": "브리핑 검사에서 결정 모델을 끄거나 기록만으로 둔 상태, 설정 키가 없거나 응답이 늦는 경우를 다룰 때",
+      "aliases": [
+        "forceDecisionAudit",
+        "decision_unavailable",
+        "VISUAL_AUDIT_DECISION_TIMEOUT_MS",
+        "시각 감사 결정 모델"
+      ],
+      "summary": "실측을 먼저 통과하고 사용자가 결정 모델 사용을 켰을 때에만 외부 비평을 요청한다.",
+      "body": [
+        "- 겹침과 잘림 등을 이 컴퓨터에서 확인하는 Layer A를 먼저 돌린다. 실패하면 외부 호출은 0회다. 통과해도 2026-12-25 기준 결정 모델 설정이 사용일 때만 요청한다. 처음의 끔 또는 기록만에서는 `forceDecisionAudit`도 바깥으로 보내지 않는다.",
+        "- Layer B는 살균한 목표·근거·요소와 보드의 배치 요약을 한 번의 결정 배치로 보낸다. 상한은 400문항, 120요소 × 3문항과 보드 2문항이면 최대 362문항이다. 작성자의 완료 주장과 변명은 보내지 않는다.",
+        "- 포그라운드 기한은 기존 기한과 6초 중 더 긴 값이다. 클라이언트가 없거나 오류·무응답이면 `decision_unavailable`, 통과는 false다. 화면을 직접 확인한 증거와 외부 비평 결과를 구별한다."
+      ],
+      "sources": [
+        {
+          "path": "apps/firefox-ui-demo/docs/design/EGDESK_BRIEFING_AS_PRINCIPLE_AND_CANVAS_DESIGN_TOOLS.md",
+          "headings": [
+            "10. Round 2026-12-17 구현 보강: 내부·외부 통합 공간 설계, 보드 전체 맥락 배치 및 2계층 자가검수",
+            "11. Round 2026-12-17 Part II 보강: 위젯 정밀화, 보드 단위 감사, 스토리라인 배치 및 6초 실시간 결정 모델"
+          ],
+          "sha256": "7d992af087f401d10bafd7fd6aed0e6a15e0800935e8235add3e18fd00b33a4c"
+        }
+      ],
+      "links": [
+        "protocol/visual-audit",
+        "protocol/decision-model"
+      ]
+    },
+    {
+      "id": "rule/widget-readable-layout",
+      "kind": "rule",
+      "area": "design",
+      "rankTier": 4,
+      "docStatus": "Locked",
+      "title": "좁은 위젯에서 긴 한글과 도식 선이 겹치지 않게 한다",
+      "readWhen": "긴 한글 표 제목이 잘리거나 도식이 세로로 길고 사분면 라벨과 흐름 라벨이 겹칠 때 배치를 고칠 곳",
+      "aliases": [
+        "estimateVisualTextWidthPx",
+        "computeWidgetRecommendedSize",
+        "placeEdgeLabelsWithoutOverlap",
+        "assignFlowDiagramRows"
+      ],
+      "summary": "글자의 실제 폭과 흐름의 갈래를 보아 크기와 줄 수를 먼저 정한다.",
+      "body": [
+        "- 한글·CJK 폭을 반영하고 위젯 내부 글자는 최소 11px을 유지한다. 긴 매트릭스 머리는 열 폭과 줄바꿈을 맞추고, KPI의 이름·값·증감이 여러 줄이면 카드 권장 높이를 늘린다. 좁은 카드의 비교표·매트릭스·도식은 최대 폭 100%인 가로 스크롤 래퍼에서 보여 준다.",
+        "- 도식 라벨과 주변 라벨·노드가 겹치는 면적이 0px²가 되도록 좌표를 정한다. 다섯 층 이상에서 분기 층이 1 이하고 최대 층 폭이 2 이하면 좌우를 번갈아 접는 띠를 쓴다. 분기 층 2 이상, 층 폭 3 이상, 또는 `layered`면 층을 지킨다.",
+        "- 2×2 사분면은 점과 라벨과 네 귀퉁이 제목을 모두 검사한다. 장식 때문에 읽어야 할 글자를 줄이거나 라벨 위에 임의의 위젯을 겹치지 않는다."
+      ],
+      "sources": [
+        {
+          "path": "apps/firefox-ui-demo/docs/design/EGDESK_BRIEFING_AS_PRINCIPLE_AND_CANVAS_DESIGN_TOOLS.md",
+          "headings": [
+            "10. Round 2026-12-17 구현 보강: 내부·외부 통합 공간 설계, 보드 전체 맥락 배치 및 2계층 자가검수",
+            "11. Round 2026-12-17 Part II 보강: 위젯 정밀화, 보드 단위 감사, 스토리라인 배치 및 6초 실시간 결정 모델"
+          ],
+          "sha256": "7d992af087f401d10bafd7fd6aed0e6a15e0800935e8235add3e18fd00b33a4c"
+        }
+      ],
+      "links": [
+        "protocol/visual-audit",
+        "protocol/briefing"
+      ]
+    }
+  ]
+}

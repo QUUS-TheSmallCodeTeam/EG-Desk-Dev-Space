@@ -155,12 +155,7 @@ function resolveAttachmentDisplayTitle(source, fallbackHint = '') {
   const fromRef = extractAttachmentRefTitle(source);
   if (fromRef) return fromRef;
   const kind = safeProp(source, 'kind');
-  if (kind === 'memo') {
-    const viewId = safeProp(safeProp(source, 'sourceRef'), 'viewId') ?? safeProp(source, 'id');
-    const numMatch = typeof viewId === 'string' || typeof viewId === 'number' ? /(\d+)$/.exec(String(viewId)) : null;
-    if (numMatch) return `메모 #${numMatch[1]}`;
-    return '메모';
-  }
+  if (kind === 'memo') return '메모'; // the number of a card is on no card
   if (kind === 'ontology') return '기억 지도';
   if (rawLabel) return rawLabel;
   if (kind === 'browser') return '브라우저';

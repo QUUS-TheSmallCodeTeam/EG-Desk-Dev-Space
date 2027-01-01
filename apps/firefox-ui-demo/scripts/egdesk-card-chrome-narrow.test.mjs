@@ -59,16 +59,16 @@ test('1. Card header chrome rules stay inside EVEMESSYCRAFT and satisfy strict C
   assert.equal(declMap(browserStatusRule)['min-width'], '0');
   assert.equal(declMap(browserStatusRule)['text-overflow'], 'ellipsis');
 
-  // File attach disabled hidden + enabled 24x24 icon button + high-contrast parity + tooltip
+  // File attach disabled hidden + enabled named button + high-contrast parity + tooltip
   const fileAttachDisabled = plain.find((r) =>
     r.selectors.includes(':root.egd-design-virtual .egd-file-card > .egd-card-header .egd-file-chat-attach:disabled'));
   assert.equal(declMap(fileAttachDisabled).display, 'none');
 
   const fileAttachEnabled = plain.find((r) =>
     r.selectors.includes(':root.egd-design-virtual .egd-file-card > .egd-card-header .egd-file-chat-attach:not(:disabled)'));
-  assert.equal(declMap(fileAttachEnabled).width, '24px');
+  assert.equal(declMap(fileAttachEnabled)['min-width'], '24px');
   assert.equal(declMap(fileAttachEnabled).height, '24px');
-  assert.equal(declMap(fileAttachEnabled)['font-size'], '0');
+  assert.equal(declMap(fileAttachEnabled)['font-size'], 'var(--egd-text-sm)');
 
   assert.ok(
     contrast.some((r) => r.selectors.includes(':root.egd-design-virtual .egd-file-card > .egd-card-header .egd-file-chat-attach:not(:disabled)')),
@@ -82,8 +82,8 @@ test('1. Card header chrome rules stay inside EVEMESSYCRAFT and satisfy strict C
   assert.equal(declMap(refBtnRule)['text-overflow'], 'ellipsis');
 
   // File card JS keeps accessible label, tooltip, testid, and text node
-  assert.match(fileCardJs, /title:\s*'현재 작업사본을 대화에 첨부'/);
-  assert.match(fileCardJs, /'aria-label':\s*'현재 작업사본을 대화에 첨부'/);
+  assert.match(fileCardJs, /attachButton\.title = label/);
+  assert.match(fileCardJs, /attachButton\.setAttribute\('aria-label', label\)/);
   assert.match(fileCardJs, /data:\s*\{\s*testid:\s*'file-chat-attach'\s*\}/);
 });
 
@@ -222,7 +222,7 @@ test('3. Headless Gecko bounding-rect proof: zero header overlap across narrow B
     makeBrowserCard('b420', 420, 1.2, 540);
     makeBrowserCard('b640', 640, 1, 800);
 
-    const makeFileCard = (id, width, attachDisabled, left, top) => {
+    const makeFileCard = (id, width, attachDisabled, left, top, room = '방') => {
       const card = mk('div', {
         id,
         class: 'egd-canvas-card egd-file-card egd-entity-active',
@@ -232,9 +232,9 @@ test('3. Headless Gecko bounding-rect proof: zero header overlap across narrow B
         type: 'button',
         class: 'egd-file-chat-attach',
         disabled: attachDisabled,
-        title: '현재 작업사본을 대화에 첨부',
-        'aria-label': '현재 작업사본을 대화에 첨부',
-      }, '대화에 첨부');
+        title: '현재 작업사본을 ‘' + room + '’ 대화에 첨부',
+        'aria-label': '현재 작업사본을 ‘' + room + '’ 대화에 첨부',
+      }, mk('span', { class: 'egd-file-attach-target' }, '‘' + room + '’'), mk('span', { hidden: width < 400 }, '\u00A0대화'), mk('span', { class: 'egd-file-attach-action' }, '에 첨부'));
       const topbar = mk('div', { class: 'egd-card-topbar egd-desk-window-titlebar' },
         mkDots(),
         mk('span', { class: 'egd-window-grip' }, mkSvg('egd-ui-icon')),
@@ -255,6 +255,8 @@ test('3. Headless Gecko bounding-rect proof: zero header overlap across narrow B
     makeFileCard('f350dis', 350, true, 700, 20);
     makeFileCard('f320en', 320, false, 700, 260);
     makeFileCard('f350en', 350, false, 700, 500);
+    makeFileCard('f320long', 320, false, 1100, 260, '3층 서버실 이전 일정');
+    makeFileCard('f400long', 400, false, 1100, 500, '3층 서버실 이전 일정');
 
     // Terminal 340px
     const term = mk('div', {
@@ -379,7 +381,7 @@ test('3. Headless Gecko bounding-rect proof: zero header overlap across narrow B
         };
       }
       const files = {};
-      for (const id of ['f350dis', 'f320en', 'f350en']) {
+      for (const id of ['f350dis', 'f320en', 'f350en', 'f320long', 'f400long']) {
         files[id] = {
           identity: rect('#' + id + ' .egd-desk-window-identity'),
           title: rect('#' + id + ' .egd-file-card-title'),
@@ -453,12 +455,12 @@ test('3. Headless Gecko bounding-rect proof: zero header overlap across narrow B
     assert.ok(fDis.state.right <= fDis.boardMenu.left + 0.5, `${scheme} f350dis: file state does not overlap chevron`);
     assert.ok(fDis.boardMenu.right <= fDis.pin.left + 0.5, `${scheme} f350dis: chevron does not overlap pin`);
 
-    for (const id of ['f320en', 'f350en']) {
+    for (const id of ['f320en', 'f350en', 'f320long', 'f400long']) {
       const f = metrics.files[id];
-      assert.ok(f.attachDisplay === 'flex' || f.attachDisplay === 'inline-flex', `${scheme} ${id}: enabled attach renders as icon button (got ${f.attachDisplay})`);
-      assert.equal(f.attachFontSize, '0px', `${scheme} ${id}: ERP text visually hidden`);
-      assert.ok(Math.abs(f.attach.width - 24) <= 1 && Math.abs(f.attach.height - 24) <= 1, `${scheme} ${id}: 24x24 icon button (got ${f.attach.width}x${f.attach.height})`);
-      assert.ok(f.attachAfterContent && f.attachAfterContent !== 'none', `${scheme} ${id}: ::after icon glyph present`);
+      assert.ok(f.attachDisplay === 'flex' || f.attachDisplay === 'inline-flex', `${scheme} ${id}: enabled attach renders as named button (got ${f.attachDisplay})`);
+      assert.ok(parseFloat(f.attachFontSize) >= 10, `${scheme} ${id}: conversation name is visible`);
+      assert.ok(f.attach.width >= 24 && Math.abs(f.attach.height - 24) <= 1, `${scheme} ${id}: named button has sufficient target size`);
+      assert.equal(f.attachAfterContent, 'none', `${scheme} ${id}: the text is the label`);
       assert.ok(f.title.width >= 40, `${scheme} ${id}: file title clearly visible (got ${f.title.width.toFixed(1)}px)`);
       assert.ok(f.title.right <= f.state.left + 0.5, `${scheme} ${id}: title does not overlap state`);
       assert.ok(f.state.right <= f.boardMenu.left + 0.5, `${scheme} ${id}: state does not overlap chevron`);

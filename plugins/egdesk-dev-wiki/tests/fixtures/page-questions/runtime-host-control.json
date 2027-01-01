@@ -1,0 +1,10 @@
+[
+  {
+    "query": "Codex가 다른 앱을 조작 중인지 어디서 봐? 입력한 글씨도 거기에 남아?",
+    "page": "protocol/host-activity-observation"
+  },
+  {
+    "query": "Agent가 다른 앱을 조작할 때 내가 키보드를 쓰려면 어디서 넘겨받아?",
+    "page": "protocol/host-input-gate-epoch"
+  }
+]

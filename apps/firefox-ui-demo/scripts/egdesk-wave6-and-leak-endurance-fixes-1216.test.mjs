@@ -455,6 +455,9 @@ test('W6-03 [P1]: Memo [연결] menu dismisses cleanly on outside click, IME-gua
   ta.scrollTop = 62.25;
   root.appendChild(ta);
   root._memoRecord = { expanded: false };
+  // Setting it lays out the whole window: a Board of a hundred memos did so a hundred times while it opened.
+  syncMemoCardFrame(root);
+  assert.equal(ta.scrollTop, 62.25, 'a memo only now put on the Desk has nothing to go back to');
   syncMemoCardFrame(root);
   assert.equal(ta.scrollTop, 0, 'folded memo resets textarea.scrollTop to 0 so line 1 is never clipped');
 
@@ -646,9 +649,9 @@ test('W6-06 [P2]: File Card search bottom clearance, action visibility, left por
   const visqaCss = extractBlock(surfaceCss, '/* EGD-DESIGN-V9-VISQAFIX-BEGIN */', '/* EGD-DESIGN-V9-VISQAFIX-END */');
   assert.match(visqaCss, /\.egd-file-card \.egdesk-file-search-results:not\(:empty\)\s*\{[^}]*max-height:\s*58%;[^}]*padding:\s*8px 8px 12px;/s);
   assert.match(visqaCss, /\.egd-file-card \.egdesk-file-workspace\s*\{[^}]*padding:\s*10px 14px 12px 16px;/s);
-  assert.match(visqaCss, /\.egd-file-card-narrow[\s\S]*\.egdesk-file-workspace\s*\{[^}]*padding:\s*5px 10px 8px 16px;/s);
+  assert.match(visqaCss, /\.egd-file-card-narrow[\s\S]*\.egdesk-file-workspace\s*\{[^}]*padding:\s*3px 10px 5px 16px;/s);
   assert.match(visqaCss, /\.egd-file-card-narrow[\s\S]*\.egdesk-file-editor-label\s*\{[^}]*min-height:\s*44px;/s);
-  assert.match(surfaceJs, /rect\.x \+ rect\.width \+ 44 \+ folded\.width \/ 2/, 'anchored memo preferred x clears right scroll rail by 44px');
+  assert.match(surfaceJs, /near = \{ x: rect\.x \+ rect\.width \+ 44, y: rect\.y \+ 48 \}/, 'anchored memo preferred x clears right scroll rail by 44px');
 });
 
 // ---------------------------------------------------------------------------
@@ -751,7 +754,7 @@ test('W6-08 [P2-1 LEAK]: EGDeskSurfaceOntology ontoSinceWatch stores and invokes
 test('W6-09 [P2-2 LEAK]: boardDoneNotice never stacks window mousemove capture listeners or timers on rapid replacement, close, or unload', () => {
   const noticesSrc = extractBlock(
     surfaceJs,
-    '  function boardDoneNotice(message) {',
+    '  function boardDoneNotice(message',
     '  function activeBoardProjection() {',
   );
 

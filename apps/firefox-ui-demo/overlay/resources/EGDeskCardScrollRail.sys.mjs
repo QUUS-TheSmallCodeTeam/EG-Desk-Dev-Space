@@ -157,6 +157,15 @@ const PREFERRED_SCROLL_SELECTORS = Object.freeze([
   '.egd-card-body',
 ]);
 
+const FILE_SCROLL_PANE_LABELS = [
+  ['cm-scroller', '파일 본문'],
+  ['egdesk-file-editor', '파일 본문'],
+  ['egdesk-file-viewer', '파일 본문'],
+  ['egdesk-file-tree-panel', '파일 목록'],
+  ['egdesk-file-tree', '파일 목록'],
+  ['egdesk-file-search-results', '파일 검색 결과'],
+];
+
 export function clampScrollRatio(ratio) {
   const n = Number(ratio);
   if (!Number.isFinite(n)) return 0;
@@ -328,7 +337,13 @@ export function createDeskCardScrollRailController({
 
   const syncTrackAccessibility = (card, scroller) => {
     const title = readCardAccessibleTitle(card);
-    const label = title ? `${title} 스크롤` : DEFAULT_TRACK_ARIA_LABEL;
+    const filePane = card?.classList?.contains('egd-file-card')
+      ? (FILE_SCROLL_PANE_LABELS.find(([name]) => scroller?.classList?.contains(name))?.[1] || '파일 카드')
+      : '';
+    const label = filePane ? `${filePane} 스크롤` : title ? `${title} 스크롤` : DEFAULT_TRACK_ARIA_LABEL;
+    if (filePane) {
+      if (rail.getAttribute('title') !== label) rail.setAttribute('title', label);
+    } else if (rail.getAttribute('title')) rail.removeAttribute('title');
     if (track.getAttribute?.('aria-label') !== label) track.setAttribute('aria-label', label);
     const controlId = (typeof scroller?.id === 'string' && scroller.id.trim())
       ? scroller.id.trim()
@@ -893,6 +908,7 @@ export function createDeskCardScrollRailController({
     rail.dataset.visible = '0';
     syncRailHidden();
     rail.removeAttribute('data-card-id');
+    rail.removeAttribute('title');
     track.setAttribute('aria-label', DEFAULT_TRACK_ARIA_LABEL);
     track.removeAttribute?.('aria-controls');
     detachScrollerListener();

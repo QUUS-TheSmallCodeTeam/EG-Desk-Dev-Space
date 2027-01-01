@@ -1,4 +1,5 @@
 import test from 'node:test'
+import { createCodeMapToolProvider } from './egdesk-codemap-bridge.mjs'
 import assert from 'node:assert/strict'
 import { createHash, randomUUID } from 'node:crypto'
 import { rm, writeFile, unlink } from 'node:fs/promises'
@@ -21,6 +22,28 @@ import { createPrivateQaTempDirectory } from '../scripts/egdesk-qa-platform.mjs'
 // Real adapters, permission broker, MCP bridge, translator and durable store;
 // only Claude's transport is fake. No CLI, login, OS input or model call.
 const CWD = '/work/claude-original'
+
+test('code map reads use the Claude turn folder through the EG-Desk MCP transport', async t => {
+  const h = harness(t), reads = []
+  const provider = createCodeMapToolProvider({
+    isEnabled: () => true,
+    read: async (cwd, name, args) => { reads.push({ cwd, name, args }); return { has_map: true, text: 'source node' } },
+  })
+  h.chat.codeMap = { provider, enabled: () => true, context: async () => ({ context_text: 'file memo at turn start' }),
+    concepts: async params => params.cwd === CWD ? '[제안] egdesk.desk · implemented_in · src/a.mjs' : '' }
+  h.chat.registerToolProvider(provider)
+  await h.send({ cwd: CWD })
+  const transport = h.transports[0]
+  assert.match(JSON.stringify(transport.sent[0]), /egdesk_codemap_context.*egdesk\.desk.*file memo at turn start/)
+  const listed = transport.control('map-list', mcp('tools/list')).write.response.response.mcp_response.result
+  assert.deepEqual(listed.tools.map(s => s.name).sort(), ['map_node', 'map_overview', 'map_search'])
+  transport.control('map-call', mcp('tools/call', { name: 'map_node', arguments: { path: 'src/a.mjs' } }))
+  await h.drain()
+  assert.deepEqual(reads, [{ cwd: CWD, name: 'map_node', args: { path: 'src/a.mjs' } }])
+  assert.match(transport.replies.at(-1).write.response.response.mcp_response.result.content[0].text, /source node/)
+  assert.deepEqual(h.codexReplies, [])
+  await h.complete(transport)
+})
 const OWNER = 'claude:claudeai:owner@example.com'
 const sha256 = value => createHash('sha256').update(value).digest('hex')
 const clone = value => JSON.parse(JSON.stringify(value))

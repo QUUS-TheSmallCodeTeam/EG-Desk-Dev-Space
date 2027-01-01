@@ -1132,7 +1132,7 @@ test('High #19 (W8): placeOntologyCardDescriptor fills chat/result/evidence refs
     class: 'egd-canvas-card egd-file-card',
     data: { deskWindowKind: 'file', projectionId: 'proj-b', boardId: 'board-b' },
   });
-  fileCard._fileRecord = { path: '/docs/spec.md' };
+  fileCard._fileView = { openFilePath: () => '/docs/spec.md' };
   const resultCard = makeNode('div', {
     id: 'result-card-1',
     class: 'egd-canvas-card egd-result-card',

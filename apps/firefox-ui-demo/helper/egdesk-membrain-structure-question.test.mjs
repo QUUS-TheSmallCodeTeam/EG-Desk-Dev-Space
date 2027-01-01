@@ -88,3 +88,26 @@ test('judgment table: S2 structure line shows the picked part, its confidence an
   assert.match(row, /structure part .* O/)
   assert.ok(lines.some(l => l.startsWith('S2/orig ') && !l.includes('구조')))
 })
+
+test('planStructureChange: excludes Agent-scoped and prohibited concepts from replacement candidates', async () => {
+  const dirty = structuredClone(graph)
+  const rack = dirty.nodes.find(n => n.id === 'server-rack')
+  dirty.nodes.push(
+    { id: 'agent-scoped-hw', label: 'AGENT_ONLY_HW', layer: rack.layer, type: rack.type, summary: 'private', scope: { agentProfileId: 'agent-a', agentLabel: 'A' } },
+    { id: 'prohib-hw', label: 'PROHIBITED_HW', layer: rack.layer, type: rack.type, summary: 'prohibited', prohibited: true },
+  )
+  const sent = []
+  const client = {
+    async decide(request) {
+      sent.push(request)
+      const q = request.questions[0]
+      const pick = q.name === 'plan_part' ? '서버랙' : q.name === 'plan_part_inside' ? q.choices[0].value : CONCEPT_NONE_NEW
+      return { answers: { [q.name]: { type: 'choice', choice: pick, confidence: 0.95, probabilities: [{ value: pick, probability: 0.95 }, { value: '__other', probability: 0.02 }] } }, usage: {} }
+    },
+  }
+  const out = await planStructureChange({ graph: dirty, snapshotId: planNode.snapshotId, planTitle: planNode.label, message: msg, client, structureQuestion: true })
+  assert.equal(out.status, 'structure')
+  const wire = JSON.stringify(sent)
+  assert.equal(wire.includes('AGENT_ONLY_HW'), false)
+  assert.equal(wire.includes('PROHIBITED_HW'), false)
+})

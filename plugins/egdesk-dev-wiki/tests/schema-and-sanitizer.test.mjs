@@ -11,6 +11,7 @@ import { HELPER_DIR, bytesContain, fakeSecrets, isolatedEnv, tempDir } from './h
 import { DEFAULT_AGENT_ID, appDataDirectory, openIndexDatabase, openMainDatabase, storagePaths, toAgentWikiPage } from '../src/schema.mjs'
 import { assertNoSecrets, containsSecret, scrubPersonal } from '../src/sanitizer.mjs'
 import { loadCatalog } from '../src/indexer.mjs'
+import { promptDigest } from '../src/prompt-trace.mjs'
 import { openDevWikiStore, openPromptTraceStore } from '../src/store.mjs'
 
 const helper = name => import(pathToFileURL(path.join(HELPER_DIR, name)).href)
@@ -2333,6 +2334,48 @@ test('본체에서 잊은 씨앗 쪽은 다시 색인해도 되살아나지 않�
   store.close()
 })
 
+test('같은 씨앗은 다시 견주지 않고, 본체가 쪽을 고치거나 씨앗이 바뀌면 다시 견준다', t => {
+  const env = isolatedEnv()
+  const store = open(env)
+  t.after(() => store.close())
+  const seeds = ['a', 'b', 'c'].map(id => rule({ id: `rule/${id}`, title: `규칙 ${id}` }))
+  const put = (pages = seeds, catalogVersion = 1) => { const { added, updated, kept, skipped, retired } = store.putSeedPages(pages, { catalogVersion }); return [added, updated, kept, skipped, retired] }
+  const { mainPath, indexPath } = storagePaths(env)
+  const main = new DatabaseSync(mainPath), index = new DatabaseSync(indexPath)
+  t.after(() => { main.close(); index.close() })
+  const seen = () => index.prepare("SELECT value FROM dev_wiki_meta WHERE key = 'seed-seen'").get()?.value
+  assert.deepEqual(put(), [3, 0, 0, 0, 0])
+  assert.equal(seen(), undefined, '넣은 바로 뒤에는 한 번 더 견준다')
+  assert.deepEqual(put(), [0, 0, 3, 0, 0])
+  const kept = seen()
+  assert.ok(kept)
+  assert.deepEqual(put(), [0, 0, 3, 0, 0])
+  assert.equal(seen(), kept, '그대로면 적어 둔 것도 다시 쓰지 않는다')
+  main.prepare("UPDATE agent_wiki_pages SET revision = revision + 1, body = '본체에서 고친 글' WHERE id = 'rule/a'").run()
+  assert.deepEqual(put(), [0, 0, 2, 1, 0], '본체가 고친 쪽은 되돌리지 않고 다시 견준다')
+  assert.deepEqual(put(seeds.map(page => (page.id === 'rule/b' ? { ...page, body: '새 판의 글' } : page)), 2), [0, 2, 1, 0, 0])
+  assert.equal(store.getPage('rule/b').body, '새 판의 글')
+  assert.deepEqual(put(seeds.slice(0, 2), 3).at(-1), 1, '목록에서 빠진 쪽은 거둔다')
+})
+
+test('깨진 색인을 다시 만들 때는 옛 찾기 글을 한 쪽씩이 아니라 모아서 흔적 없이 지운다', () => {
+  // 한 쪽씩 지우면 수백 쪽에 바쁜 맥에서 10초가 넘는다. 시작 훅이 끊기고 적던 것도 사라져 다음 대화가 처음부터 되풀이한다.
+  const env = isolatedEnv()
+  const seeds = Array.from({ length: 60 }, (_, at) => rule({ id: `rule/many-${at}`, title: `규칙 ${at}`, readWhen: `${at}번 단추를 고칠 때`, aliases: [`별명 ${at}`] }))
+  const put = () => { const store = open(env); try { store.putSeedPages(seeds, { catalogVersion: 1 }) } finally { store.close() } }
+  put()
+  const { indexPath } = storagePaths(env)
+  fs.writeFileSync(indexPath, '깨진 색인', { mode: 0o600 })
+  put()
+  const db = new DatabaseSync(indexPath)
+  const one = sql => Object.values(db.prepare(sql).get())[0]
+  assert.equal(one('SELECT count(DISTINCT segid) FROM dev_wiki_fts_idx'), 1, '지운 글의 조각까지 한 번에 합쳤다')
+  assert.equal(one("SELECT v FROM dev_wiki_fts_config WHERE k = 'secure-delete'"), 1, '그 뒤에 지우는 글은 다시 하나씩 흔적 없이 지운다')
+  assert.equal(one("SELECT count(*) FROM dev_wiki_fts WHERE dev_wiki_fts MATCH '\"번 단추\"'"), 60)
+  db.exec("INSERT INTO dev_wiki_fts(dev_wiki_fts, rank) VALUES ('integrity-check', 1)")
+  db.close()
+})
+
 test('본체에서 쪽을 잊은 뒤 새 씨앗으로 색인해도 연결이 끊기지 않아 본체 점검이 건강하다', async () => {
   const { createAgentWikiRuntime } = await helper('agent-wiki-runtime.mjs')
   const env = isolatedEnv()
@@ -2345,7 +2388,8 @@ test('본체에서 쪽을 잊은 뒤 새 씨앗으로 색인해도 연결이 끊
 
   assert.deepEqual(index(seeds(), 1).get('rule/css-freeze').links, ['ref/other', 'ref/third'], '자기 자신과 없는 쪽은 가리키지 않는다')
   let store = open(env)
-  const fix = store.recordCorrection(correction({ targetId: 'ref/other' }))
+  // 사람의 말로 단 정정은 원래 쪽을 잊어도 홀로 선 결정으로 남고, AI의 메모는 함께 보이지 않는다(orphan-corrections).
+  const fix = store.recordCorrection(correction({ targetId: 'ref/other', userMessage: '앞으로 스타일은 맨 뒤에 적어 줘', evidence: { kind: 'said', quote: '맨 뒤에 적어' } }))
   store.close()
   assert.equal((await audit()).healthy, true)
   await inApp((real, runtime) => runtime.forgetEntry({ agentId: DEFAULT_AGENT_ID, itemType: 'page', id: 'ref/other' }))
@@ -2470,7 +2514,7 @@ test('보조 데이터베이스는 지우거나 깨져도 다시 만들어지고
   const env = isolatedEnv()
   let store = open(env)
   store.putSeedPages([rule()], { catalogVersion: 1 })
-  const pending = store.recordCorrection(correction({ targetId: 'rule/css-freeze', requestId: 'keep', fileGlobs: ['app/new.css'], evidence: { kind: 'said', quote: '표식 아래에만' } }))
+  const pending = store.recordCorrection(correction({ targetId: 'rule/css-freeze', requestId: 'keep', fileGlobs: ['app/new.css'], userMessage: '앞으로 표식 밑으로만 더해 줘', evidence: { kind: 'said', quote: '밑으로만 더해 줘' } }))
   const rev = store.getPage('rule/css-freeze').rev
   store.close()
   const { indexPath } = storagePaths(env)
@@ -2486,9 +2530,36 @@ test('보조 데이터베이스는 지우거나 깨져도 다시 만들어지고
     assert.equal(page.readWhen, '새 스타일을 쓸 때')
     assert.deepEqual(page.fileGlobs, ['app/new.css'])
     assert.equal(store.getPage('rule/css-freeze').rev, rev, '내용이 같으면 본체 판 번호를 올리지 않는다')
-    assert.equal(store.recordCorrection(correction({ targetId: 'rule/css-freeze', requestId: 'keep', fileGlobs: ['app/new.css'], evidence: { kind: 'said', quote: '표식 아래에만' } })).duplicate, true)
+    assert.equal(store.recordCorrection(correction({ targetId: 'rule/css-freeze', requestId: 'keep', fileGlobs: ['app/new.css'], userMessage: '앞으로 표식 밑으로만 더해 줘', evidence: { kind: 'said', quote: '밑으로만 더해 줘' } })).duplicate, true)
     store.close()
   }
+})
+
+test('보조 데이터베이스가 사라지거나 깨져도 결정 모델과 정리 담당을 켜고 끈 설정은 남는다', () => {
+  const env = isolatedEnv()
+  const { indexPath } = storagePaths(env)
+  const using = (fn, options) => { const store = open(env, options); try { return fn(store) } finally { store.close() } }
+  const settings = store => [store.decisionRouting(), store.editorProgram()]
+  const lose = how => { for (const suffix of ['-wal', '-shm']) fs.rmSync(indexPath + suffix, { force: true }); how() }
+  const gone = () => fs.rmSync(indexPath), broken = () => fs.writeFileSync(indexPath, '이것은 데이터베이스가 아니다'.repeat(200))
+  const program = path.join(env.HOME, 'claude')
+  assert.deepEqual(using(settings), [null, null])
+  using(store => { store.decisionRouting('on'); store.editorProgram(program) })
+  for (const how of [gone, broken]) {
+    lose(how)
+    if (how === gone) assert.deepEqual(using(settings, { readOnly: true }), ['on', program], '읽기만 할 때도 켜져 있는 것으로 보인다')
+    assert.deepEqual(using(settings), ['on', program])
+    assert.equal(Boolean(using(store => store.health().indexRebuiltAt)), how === broken, '깨져서 새로 만든 때를 점검에서 알 수 있다')
+  }
+  using(store => { store.decisionRouting('off'); store.editorProgram(null) })
+  lose(broken)
+  assert.deepEqual(using(settings), ['off', null], '끈 것도 끈 채로 남는다')
+  // 보조 기록이 멀쩡하면 그 값이 맞다. 정본에 남은 옛값이 끈 설정을 되살리지 않는다.
+  using(store => store.editorProgram(program))
+  const db = new DatabaseSync(indexPath)
+  db.prepare("DELETE FROM dev_wiki_meta WHERE key = 'editor-program'").run()
+  db.close()
+  assert.deepEqual(using(settings), ['off', null])
 })
 
 test('본체 데이터베이스가 깨졌으면 지우거나 새로 만들지 않고 오류로 멈춘다', () => {
@@ -3114,6 +3185,145 @@ test('지시 저장 근거 시각이 범위 밖이거나 구버전에 표가 없
   reader.rootKey = root
   try { assert.deepEqual(read(reader), original) } finally { reader.close() }
   assert.equal(db.prepare("PRAGMA table_list('session_prompt_conditions')").get(), undefined)
+})
+
+function editionFields(id, included = 2, firstRev = included) {
+  const editions = Array.from({ length: included }, (_, i) => {
+    const page = 'rule/private-edition-' + i, rev = firstRev - i
+    return {
+      pageHash: promptDigest(traceScope, id, 'page', page), rev,
+      editionHash: promptDigest(traceScope, id, 'edition', [page, rev, '비공개 시험 제목', '전달 시험의 비공개 본문 ' + i]),
+      stale: i % 2 === 1,
+    }
+  })
+  return { selected: included + 1, included, editions }
+}
+
+test('전달한 판은 첫 질문에 위치가 없어도 순서대로 저장하고 지시 저장 근거와 독립적으로 조회한다', t => {
+  const { env, store, db, id, key, begin, tier, finish, connect, read } = savedConditionFixture(t)
+  const fields = editionFields(id)
+  const first = begin()
+  assert.equal(finish(first, { ...fields, cursor: null }), true)
+  const second = begin()
+  tier(second)
+  const reversed = fields.editions.toReversed()
+  assert.equal(finish(second, { ...fields, editions: reversed }), true)
+  const without = begin()
+  assert.equal(finish(without, { selected: fields.selected, included: fields.included }), true)
+  const peer = connect()
+  const query = options => peer.promptTraces(id, traceScope, options)
+  const plain = store.promptTraces(id, traceScope)
+  const [legacy, current, initial] = plain
+  assert.deepEqual(plain.map(row => row.serial), [without, second, first])
+  assert.equal(Object.hasOwn(initial, 'cursor'), false)
+  assert.ok(plain.every(row => !Object.hasOwn(row, 'editions') && !Object.hasOwn(row, 'saved')))
+  for (const options of [undefined, { includeEditions: 1 }, Object.create({ includeEditions: true })])
+    assert.deepEqual(query(options), plain)
+  const saved = { at: deadlineTime(), tier: 'standard' }
+  assert.deepEqual(read(peer), [legacy, { ...current, saved }, initial])
+  const expected = [legacy, { ...current, editions: reversed }, { ...initial, editions: fields.editions }]
+  assert.deepEqual(query({ includeEditions: true }), expected)
+  assert.deepEqual(query({ includeEditions: true, includeConditions: true }), [legacy, { ...expected[1], saved }, expected[2]])
+  assert.deepEqual(peer.promptTraces(id, 'd'.repeat(64), { includeEditions: true }), [])
+  const { editions_json, binding_hash, ...identity } = db.prepare('SELECT * FROM session_prompt_editions WHERE serial = ?').get(first)
+  assert.deepEqual(identity, { context_key: key(id), serial: first, scope_hash: traceScope })
+  assert.deepEqual(JSON.parse(editions_json), fields.editions)
+  assert.match(binding_hash, /^[a-f0-9]{64}$/)
+  for (const hash of [binding_hash, fields.editions[0].pageHash, fields.editions[0].editionHash])
+    assert.equal(JSON.stringify(plain).includes(hash), false)
+  for (const raw of ['rule/private-edition-', '비공개 시험 제목', '전달 시험의 비공개 본문'])
+    assert.equal(bytesContain(env.EGDESK_DATA_DIR, raw), false)
+})
+
+test('전달한 판은 턴과 본문, 포함한 글 수, 서로 다른 글 지문과 네 필드가 모두 유효해야 저장한다', t => {
+  const { store, db, id, begin, finish } = savedConditionFixture(t)
+  const serial = begin()
+  const fields = editionFields(id)
+  const [first, second] = fields.editions
+  const write = patch => finish(serial, { ...fields, cursor: null, ...patch })
+  for (const patch of [{ turnId: null }, { textHash: null }, { included: 1 }, { editions: null },
+    { editions: JSON.stringify(fields.editions) }, editionFields(id, 0), editionFields(id, 33)])
+    assert.equal(write(patch), false)
+  for (const bad of [null, { ...second, title: '보관 금지 제목' }, { ...second, pageHash: first.pageHash },
+    { ...second, pageHash: 'A'.repeat(64) }, { ...second, editionHash: 'f'.repeat(63) },
+    { ...second, rev: 0 }, { ...second, rev: 1.5 }, { ...second, rev: Number.MAX_SAFE_INTEGER + 1 },
+    { ...second, stale: 1 }, { pageHash: second.pageHash, rev: 1, editionHash: second.editionHash }])
+    assert.equal(write({ editions: [first, bad] }), false)
+  assert.deepEqual(store.promptTraces(id, traceScope), [])
+  assert.equal(db.prepare('SELECT count(*) AS n FROM session_prompt_editions').get().n, 0)
+  const limit = editionFields(id, 32, Number.MAX_SAFE_INTEGER)
+  assert.equal(write(limit), true)
+  assert.deepEqual(store.promptTraces(id, traceScope, { includeEditions: true })[0].editions, limit.editions)
+})
+
+test('전달한 판은 동의한 대화의 준비 기록을 따라 32건 제한, 동의 철회와 14일 만료 때 함께 지운다', t => {
+  const { store, db, id, begin, finish, clock } = savedConditionFixture(t)
+  const other = 'other-edition-session'
+  const writeOther = serial => store.recordPromptTrace(other, traceScope, traceInput(serial, {
+    turnId: 'other-turn', textHash: promptDigest(traceScope, other, 'context', '다른 안내'), ...editionFields(other, 1),
+  }))
+  const stored = () => db.prepare('SELECT serial FROM session_prompt_editions ORDER BY serial').all().map(row => row.serial)
+  assert.equal(writeOther(store.beginPrompt(other, 'common')), false)
+  store.setCodexPromptOptIn(other, true)
+  const kept = store.beginPrompt(other, 'common')
+  assert.equal(writeOther(kept), true)
+  const serials = Array.from({ length: 33 }, () => {
+    const serial = begin()
+    assert.equal(finish(serial, editionFields(id, 1)), true)
+    return serial
+  })
+  assert.deepEqual(stored(), [kept, ...serials.slice(1)])
+  store.setCodexPromptOptIn(id, false)
+  assert.deepEqual(store.promptTraces(id, traceScope, { includeEditions: true }), [])
+  assert.deepEqual(stored(), [kept])
+  assert.deepEqual(store.promptTraces(other, traceScope, { includeEditions: true })[0].editions, editionFields(other, 1).editions)
+  clock(14 * 86_400_000)
+  store.pruneSessions()
+  assert.deepEqual(stored(), [])
+})
+
+test('전달한 판의 순서나 연결된 준비 행이 바뀌거나 옛 색인에 표가 없으면 그 근거만 뺀다', t => {
+  const { env, root, db, id, store, begin, tier, finish, read, connect } = savedConditionFixture(t, Date.now() - deadlineStart - 5000)
+  const fields = editionFields(id)
+  const first = begin()
+  tier(first)
+  assert.equal(finish(first, fields), true)
+  const second = begin()
+  const reversed = fields.editions.toReversed()
+  assert.equal(finish(second, { ...fields, editions: reversed }), true)
+  const query = (target = store) => target.promptTraces(id, traceScope, { includeEditions: true, includeConditions: true })
+  const [current, initial] = read()
+  assert.equal(initial.saved.tier, 'standard')
+  const intact = { ...current, editions: reversed }
+  assert.deepEqual(query(), [intact, { ...initial, editions: fields.editions }])
+  const copy = db.prepare('SELECT editions_json, binding_hash FROM session_prompt_editions WHERE serial = ?').get(second)
+  db.prepare('UPDATE session_prompt_editions SET editions_json = ? WHERE serial = ?').run(copy.editions_json, first)
+  assert.deepEqual(query(), [intact, initial])
+  db.prepare('UPDATE session_prompt_editions SET binding_hash = ? WHERE serial = ?').run(copy.binding_hash, first)
+  assert.deepEqual(query(), [intact, initial])
+  const textHash = traceDigest('교체한 안내')
+  db.prepare('UPDATE session_prompt_traces SET text_hash = ? WHERE serial = ?').run(textHash, second)
+  const original = [{ ...current, textHash }, initial]
+  assert.deepEqual(query(), original)
+  db.exec('DROP TABLE session_prompt_editions')
+  const reader = openPromptTraceStore({ env })
+  reader.rootKey = root
+  try { assert.deepEqual(query(reader), original) } finally { reader.close() }
+  assert.equal(db.prepare("PRAGMA table_list('session_prompt_editions')").get(), undefined)
+  assert.deepEqual(query(connect()), original)
+})
+
+test('전달한 판 쓰기가 무시되면 준비, 위치와 지시 저장 근거를 함께 되돌리고 적용한 지시는 유지한다', t => {
+  const { store, db, id, begin, tier, finish, read, count } = savedConditionFixture(t)
+  const serial = begin()
+  const saved = tier(serial)
+  db.exec('CREATE TRIGGER ignore_editions BEFORE INSERT ON session_prompt_editions BEGIN SELECT RAISE(IGNORE); END')
+  assert.equal(finish(serial, editionFields(id)), false)
+  assert.deepEqual(read(), [])
+  assertStoredCursors(db, [])
+  assert.equal(count(), 0)
+  assert.equal(db.prepare('SELECT count(*) AS n FROM session_prompt_editions').get().n, 0)
+  assert.deepEqual(store.resourceRules(id, 'common'), saved)
 })
 
 function assertResourceDeleteRollback(db, kind, write) {

@@ -17,6 +17,7 @@ import time
 import unicodedata
 
 SCHEMA_VERSION = 1
+PYTHON_EXTRACTOR = 'python-regex-0'
 TIME_STATES = ('past', 'present', 'alt', 'future', 'vision')
 NOTE_KINDS = ('note', 'rule', 'decision', 'todo', 'warning')
 MAX_NOTE_CHARS = 4000
@@ -238,6 +239,17 @@ class Store:
 
     def close(self):
         self.con.close()
+
+    def meta(self, key):
+        row = self.con.execute('SELECT value FROM meta WHERE key = ?', (key,)).fetchone()
+        return row['value'] if row else None
+
+    def foreign_symbol_extractor(self):
+        """Return the non-Python extractor name (e.g. 'tree-sitter-1') when this map is managed by Rust code-map."""
+        ext = self.meta('symbol_extractor')
+        if ext and ext != PYTHON_EXTRACTOR:
+            return ext
+        return None
 
     # ---- structure (scan.py writes, everything reads) ----
 
@@ -683,7 +695,7 @@ class Store:
     def all_notes(self):
         return [note_dict(r) for r in self.con.execute('SELECT * FROM notes ORDER BY id')]
 
-    def upsert_note(self, note):
+    def upsert_note(self, note, *, expected_updated_at=...):
         """Import one exported note: insert it, or replace an older copy (newer updated_at wins). Returns 'added' | 'updated' | 'kept'."""
         if not isinstance(note, dict):
             raise StoreError('exported note must be an object')
@@ -728,6 +740,11 @@ class Store:
         con.execute('BEGIN IMMEDIATE')
         try:
             current_row = con.execute('SELECT updated_at FROM notes WHERE id = ?', (note_id,)).fetchone()
+            if expected_updated_at is not ...:
+                observed = current_row['updated_at'] if current_row is not None else None
+                if observed != expected_updated_at:
+                    con.execute('COMMIT')
+                    return 'conflict'
             if current_row is not None and int(current_row['updated_at']) >= updated_at:
                 con.execute('COMMIT')
                 return 'kept'

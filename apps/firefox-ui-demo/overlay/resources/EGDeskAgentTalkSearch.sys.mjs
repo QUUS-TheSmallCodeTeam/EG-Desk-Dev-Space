@@ -1,8 +1,8 @@
 // The search through everything said with one Agent, and past words put on the next message (flag EGDESK_AGENT_MULTI_SEARCH, design 4.5).
 // Pure state only: no DOM, no storage, no browser globals; the screen gives the clock and the call to the bridge.
-// What may be found and what may be quoted is the helper's to say (GET /chat/history/search, helper/codex-chat-runtime.mjs searchAgentTalk and attachedTalk). The words the screen has loaded only fill the time until it answers, and stand in while it cannot.
+// For text the helper decides what may be found and quoted (GET /chat/history/search). Attachments use only loaded messages and lead back to the original, never to a quote.
 import { clientThreadBinding } from './EGDeskChatState.sys.mjs';
-import { dayLabel } from './EGDeskChatHistoryView.sys.mjs';
+import { dayKey, dayLabel } from './EGDeskChatHistoryView.sys.mjs';
 import { DIRECT_TALK, isStreamRoom, replyProjectForMessage } from './EGDeskAgentTalkStream.sys.mjs';
 import { textMatch } from './EGDeskRailSearchView.sys.mjs';
 
@@ -13,6 +13,25 @@ const PAGE = 30, LOADED = 50, BEFORE = 40, AFTER = 80;
 
 export const AGENT_TALK_SEARCH_TEXT = Object.freeze({
   field: '나눈 말에서 찾기',
+  speaker: '말한 사람',
+  speakers: Object.freeze({ all: '전체', user: '내가 쓴 말', assistant: 'AI 답변' }),
+  speakerFound: (count, more) => more ? `불러온 대화에서 조건에 맞는 최근 ${count}개` : `불러온 대화에서 조건에 맞는 말 ${count}개를 찾았습니다`,
+  speakerNone: '불러온 대화에 조건에 맞는 말이 없습니다',
+  loadedMore: '불러온 대화에서 더 보기',
+  speakerPartial: count => count ? `지금까지 조건에 맞는 말 ${count}개를 찾았습니다` : '지금까지 찾은 말 중에는 조건에 맞는 말이 없습니다',
+  day: '날짜',
+  clearDay: '날짜 해제',
+  dayFound: (count, more) => more ? `불러온 대화에서 그날 나눈 말 중 최근 ${count}개` : `불러온 대화에서 그날 나눈 말 ${count}개를 찾았습니다`,
+  dayNone: '불러온 대화에 그날 나눈 말이 없습니다',
+  dayNoneYet: '지금까지 찾은 말 중에는 그날 나눈 말이 없습니다',
+  dayMore: '그날 나눈 말 더 보기',
+  attachments: '첨부',
+  attachmentsOnly: '첨부가 있는 말만 찾기',
+  attachmentField: '자료 이름이나 나눈 말',
+  attachmentFound: (count, more) => more ? `불러온 대화에서 찾은 최근 ${count}개` : `불러온 대화에서 첨부가 있는 말 ${count}개를 찾았습니다`,
+  attachmentNone: '불러온 대화에서 첨부를 찾지 못했습니다',
+  attachmentMore: '이전 첨부 더 보기',
+  otherAttachments: count => ` 외 ${count}개`,
   close: '찾기 닫기',
   looking: '찾는 중…',
   found: count => `${count}개를 찾았습니다`,
@@ -94,36 +113,77 @@ function piece(value, find) {
 const UNSAID = new Set(['streaming', 'submitting', 'unconfirmed', 'failed', 'error', 'interrupted', 'cancelled']);
 const spoken = message => Boolean(message && ['user', 'assistant'].includes(message.role) && !UNSAID.has(message.status)
   && message.presentation !== 'notice' && message.kind !== 'workNote' && message.phase !== 'commentary');
+const speakerOf = value => value === 'user' || value === 'assistant' ? value : '';
 const keyOf = (...place) => JSON.stringify(place);
 const flats = new WeakMap(); // message → { text, words }: at every key all loaded words are looked through
 
+// Only the names shown under the original message. Never search the source path, contents or ids.
+const nameOr = (value, fallback) => (typeof value === 'string' && value.trim()) || fallback;
+function attachmentNames(message, references) {
+  const names = [];
+  for (const ref of Array.isArray(references) ? references : []) {
+    if (ref?.localSource || ref?.snapshotId || ref?.sourceId) names.push(nameOr(ref.localSource?.label, '브리핑 근거'));
+  }
+  if (message.role === 'user' && Array.isArray(message.pictures)) {
+    for (const picture of message.pictures) if (picture?.pictureId || picture?.name) names.push(nameOr(picture.name, '그림'));
+  }
+  return names;
+}
+
+function preview(value) {
+  const line = value.normalize('NFC').replace(/\s+/g, ' ').trim();
+  return { snippet: line.length > AFTER ? `${line.slice(0, AFTER).replace(/[\ud800-\udbff]$/, '')}…` : line, match: null };
+}
+
 /**
  * The loaded messages of the ordinary talks with this Agent that hold the words, newest first.
- * textOf(message): its words as the screen shows them; skip(message): what the screen itself put there.
+ * { speaker, day, attachments, query, limit } filters by role, local day and attachment (also by name), even without words.
+ * textOf(message): its words as the screen shows them; referencesOf(message): inputs shown under the message; skip(message): what the screen itself put there.
  * attachable: null where only the helper can say (it looks again before it sends), false for words that are not stored yet and so have no place to name. A message without any id cannot be told from another: it is left out.
  */
-export function loadedTalkResults(rooms, value, { agentId, textOf, skip = () => false, limit = LOADED }) {
-  const { key } = talkQuery(value), found = [];
-  if (!key) return found;
-  const find = finder(key);
+export function loadedTalkResults(rooms, value, { agentId, textOf, referencesOf = message => message.inputReferences, skip = () => false, limit = LOADED }) {
+  const attachments = value?.attachments === true, day = value?.day, speaker = speakerOf(value?.speaker);
+  const { key } = talkQuery(typeof value === 'object' ? value?.query : value), found = [];
+  if (!key && !attachments && !day && !speaker) return found;
+  const find = key ? finder(key) : null;
   for (const room of Array.isArray(rooms) ? rooms : []) {
     if (!room?.id || !isStreamRoom(room, agentId) || !Array.isArray(room.messages)) continue;
     for (const message of room.messages) {
-      if (!spoken(message) || !(message.localMessageId || message.id) || skip(message)) continue;
-      const text = textOf(message);
-      if (!text) continue;
-      let kept = flats.get(message);
-      if (kept?.text !== text) flats.set(message, kept = { text, words: flat(text) });
-      if (find(kept.words)) found.push({ room, message, text, ts: Number.isFinite(message.createdAt) ? message.createdAt : 0 });
+      if (!spoken(message) || !(message.localMessageId || message.id)) continue;
+      if (speaker && message.role !== speaker) continue;
+      if (day && dayKey(message.createdAt) !== day) continue;
+      if (skip(message)) continue;
+      let names = attachments ? attachmentNames(message, referencesOf(message)) : null;
+      if (attachments && !names.length) continue;
+      const text = textOf(message) || '';
+      // A picture sent on its own still has a place on that day. Never draw an empty row.
+      if (!attachments && !find && !text.trim()) {
+        names = attachmentNames(message, referencesOf(message));
+        if (!names.length) continue;
+      }
+      const byName = find && names?.find(name => find(flat(name)));
+      if (find && !byName) {
+        if (!text) continue;
+        let kept = flats.get(message);
+        if (kept?.text !== text) flats.set(message, kept = { text, words: flat(text) });
+        if (!find(kept.words)) continue;
+      }
+      found.push({ room, message, text, names, byName, ts: Number.isFinite(message.createdAt) ? message.createdAt : 0 });
     }
   }
-  return found.sort((a, b) => b.ts - a.ts).slice(0, limit).flatMap(({ room, message, text, ts }) => {
-    const shown = piece(text, find);
+  const take = Number.isInteger(value?.limit) ? value.limit : limit;
+  return found.sort((a, b) => b.ts - a.ts).slice(0, take).flatMap(({ room, message, text, names, byName, ts }) => {
+    const shown = find && !byName ? piece(text, find) : preview(text);
     if (!shown) return [];
+    if (names) {
+      const label = (byName && piece(byName, find)) || preview(byName || names[0]);
+      if (names.length > 1) label.snippet += AGENT_TALK_SEARCH_TEXT.otherAttachments(names.length - 1);
+      shown.attachment = label;
+    }
     const clientThreadId = message.boundSeq?.key || clientThreadBinding(room), localMessageId = message.localMessageId || null, messageId = message.id || localMessageId;
     const project = agentId === DIRECT_TALK ? null : replyProjectForMessage(room, message, { named: true }); // one on a talk without an Agent is left from the Agent that was taken off it
     return [{ key: localMessageId ? keyOf(clientThreadId, localMessageId) : keyOf(clientThreadId, null, messageId), clientThreadId, localMessageId, threadId: room.id, messageId,
-      role: message.role, ...shown, ts, project, agentId: null, attachable: localMessageId ? null : false, heldBack: localMessageId ? null : 'notStored' }];
+      role: message.role, ...shown, ts, project, agentId: null, attachable: localMessageId && !names ? null : false, heldBack: localMessageId ? null : 'notStored' }];
   });
 }
 
@@ -162,29 +222,49 @@ export function talkWhen(at, now, { formatTime } = {}) {
 /**
  * The search of one Agent's talk. fetchPage({ agentId, query, limit, cursor }) → GET /chat/history/search; findLoaded(query) → loadedTalkResults; setTimer(run, ms) → id; clearTimer(id); changed(): draw again.
  * view().status: 'idle' (no words), 'searching' (the loaded words stand there, the bridge is asked), 'ready', 'local' (the bridge did not answer: only the loaded words).
+ * Attachment search and filters without words are local only. A filter object distinguishes scopes when the screen restores the scroll position.
  * An answer counts only for the words that stand in the field now, whatever order the answers come in.
  */
 export function createTalkSearch({ agentId, fetchPage, findLoaded = () => [], setTimer, clearTimer, changed = () => {}, delayMs = TALK_SEARCH_DELAY_MS, limit = PAGE }) {
   const IDLE = Object.freeze({ status: 'idle', query: '', key: '', loaded: [], stored: [], cursor: null, loadingMore: false, moreFailed: false });
-  let shown = IDLE, rows = [], text = '', wanted = talkQuery(''), timer = null, turn = 0;
+  const empty = { ...talkQuery(''), attachments: false, day: '', speaker: '' };
+  let shown = IDLE, rows = [], text = '', wanted = empty, timer = null, turn = 0;
   const put = (next) => {
     shown = next;
     rows = mergeTalkResults({ loaded: next.loaded, stored: next.stored, complete: next.status === 'ready' && !next.cursor });
+    if (next.speaker) rows = rows.filter(row => row.role === next.speaker);
+    if (next.day) rows = rows.filter(row => dayKey(row.ts) === next.day);
   };
   const stopTimer = () => { if (timer !== null) clearTimer(timer); timer = null; };
-  const showLoaded = () => { put({ ...IDLE, ...wanted, status: 'searching', loaded: findLoaded(wanted.query) }); changed(); };
+  const localOnly = () => wanted.attachments || Boolean((wanted.day || wanted.speaker) && !wanted.key);
+  const currentQuery = () => wanted.attachments || wanted.day || wanted.speaker ? wanted : wanted.query;
+  const showLoaded = (base = { ...IDLE, status: 'searching' }) => {
+    const query = currentQuery();
+    put({ ...base, ...wanted, query, loaded: findLoaded(query) });
+    changed();
+  };
+  const showLocal = (take = LOADED) => {
+    const loaded = findLoaded({ ...wanted, limit: take + 1 });
+    // With words but no bridge, keep local paging and the retry action together.
+    const status = wanted.attachments ? 'attachments' : wanted.key ? 'local' : wanted.day ? 'day' : 'speaker';
+    put({ ...IDLE, ...wanted, query: currentQuery(), status, loaded: loaded.slice(0, take), take, hasMore: loaded.length > take });
+    changed();
+  };
   async function read(cursor) {
     try {
-      const page = await fetchPage({ agentId, query: shown.query, limit, cursor });
+      const page = await fetchPage({ agentId, query: wanted.query, limit, cursor });
       return Array.isArray(page?.results) ? { stored: page.results, cursor: page.hasMore === true && typeof page.nextCursor === 'string' && page.nextCursor || null } : null;
     } catch { return null; }
   }
+  const sameSearch = (a, b) => a.key === b.key && a.attachments === b.attachments && a.day === b.day && a.speaker === b.speaker;
   async function ask() {
     stopTimer();
-    if (shown.key !== wanted.key || shown.status !== 'searching') showLoaded();
+    if (localOnly()) return showLocal();
+    if (!sameSearch(shown, wanted) || shown.status !== 'searching') showLoaded();
     const mine = turn, page = await read(null);
     if (mine !== turn) return;
-    put(page ? { ...shown, ...page, status: 'ready' } : { ...shown, status: 'local' });
+    if (!page) return showLocal();
+    put({ ...shown, ...page, status: 'ready' });
     changed();
   }
   async function readMore() {
@@ -197,19 +277,24 @@ export function createTalkSearch({ agentId, fetchPage, findLoaded = () => [], se
   }
 
   const api = {
-    view: () => ({ text, query: shown.query, status: shown.status, rows, hasMore: shown.cursor !== null, loadingMore: shown.loadingMore, moreFailed: shown.moreFailed }),
+    view: () => ({ text, query: shown.query, status: shown.status, rows, hasMore: shown.hasMore || shown.cursor !== null, loadingMore: shown.loadingMore, moreFailed: shown.moreFailed }),
     /** The field holds these words now. composing: the last syllable is still being made, so nothing runs until the hand rests; what was found stays until then. */
-    type(value, { composing = false } = {}) {
+    type(value, { composing = false, attachments = false, day = '', speaker = '' } = {}) {
       text = String(value ?? '');
-      const next = talkQuery(text);
-      if (next.key === wanted.key) {
-        if (!composing && timer !== null && shown.key !== next.key) showLoaded();
+      const next = { ...talkQuery(text), attachments, day, speaker: speakerOf(speaker) };
+      if (sameSearch(next, wanted)) {
+        if (!composing && timer !== null && localOnly()) void ask();
+        else if (!composing && timer !== null && !sameSearch(shown, wanted)) showLoaded();
         return;
       }
+      // The bridge searches words only. Keep its pages (and pending answer) when the day or speaker changes.
+      const sameWords = next.key && next.key === wanted.key && next.key === shown.key && !attachments && !wanted.attachments && !shown.attachments;
       wanted = next;
+      if (sameWords && !composing) return shown.status === 'local' ? showLocal() : showLoaded(shown);
       turn += 1;
       stopTimer();
-      if (!next.key) { put(IDLE); changed(); return; }
+      if (localOnly() && !composing) { showLocal(); return; }
+      if (!next.key && !localOnly()) { put(IDLE); changed(); return; }
       timer = setTimer(ask, delayMs);
       if (!composing) showLoaded();
     },
@@ -218,8 +303,13 @@ export function createTalkSearch({ agentId, fetchPage, findLoaded = () => [], se
     /** Once more after the bridge did not answer. */
     retry() { if (shown.status !== 'local' || timer !== null) return false; turn += 1; void ask(); return true; },
     /** The next older page. */
-    more() { if (shown.status !== 'ready' || !shown.cursor || shown.loadingMore || timer !== null) return false; void readMore(); return true; },
-    close() { turn += 1; stopTimer(); text = ''; wanted = talkQuery(''); put(IDLE); },
+    more() {
+      if (timer !== null) return false;
+      if (shown.hasMore) { showLocal(shown.take + LOADED); return true; }
+      if (shown.status !== 'ready' || !shown.cursor || shown.loadingMore) return false;
+      void readMore(); return true;
+    },
+    close() { turn += 1; stopTimer(); text = ''; wanted = empty; put(IDLE); },
   };
   return api;
 }

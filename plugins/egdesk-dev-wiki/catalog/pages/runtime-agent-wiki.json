@@ -1,0 +1,173 @@
+{
+  "version": 4,
+  "about": "Agent 기억의 사건, 현재 원물 접근과 대화 삭제",
+  "pages": [
+    {
+      "id": "protocol/agent-wiki-read-time-access",
+      "kind": "protocol",
+      "area": "memory",
+      "rankTier": 4,
+      "docStatus": "Locked",
+      "title": "원물 권한이 바뀌면 Agent 기억과 인용을 다시 검사하기",
+      "readWhen": "공유 폴더·문서·드라이브 접근을 회수한 뒤 검색·답변·열려 있던 기억에서 파생 내용이 보이는 문제를 고칠 때.",
+      "aliases": [
+        "entryEpoch",
+        "source_ref ACL",
+        "agent-wiki/epoch",
+        "Read-Time ACL",
+        "파생 기억 권한 회수",
+        "기억 근거 에포크",
+        "조직 공유 기억",
+        "read-time re-verification",
+        "기억 원물 권한",
+        "파생 인용 회수",
+        "동적 ACL"
+      ],
+      "summary": "Agent 기억을 읽는 순간 원물의 현재 권한을 검사하고, 회수된 출처와 그 파생 기억을 목록·원문·답변에서 걷는다.",
+      "body": [
+        "- 현재 읽는 Agent·역할의 source_ref를 index, inspect, correct, org-share, health에서 확인한다. 회수하면 권한 epoch와 UI 캐시를 갱신하고 열린 상세 본문과 파생 인용을 거둔다. 저장할 때의 접근권이나 디스크 백업으로 현재 권한을 대신하지 않는다. entryEpoch와 조회 캐시를 같은 근거에 맞춘다.",
+        "- 새로 허가한 세계 원물은 그 원물을 읽을 수 있는 Agent에게 열린다. 개인 경험은 기본 비공개이며 [조직 공유]에서 승인한 항목만 공유한다. 같은 Agent로 다른 Board에 가더라도 원물 권한을 다시 보고, 다른 담당자에게는 명시적 인계의 허용된 요약만 보낸다.",
+        "- ERP·메일함 등의 관찰은 업무 상태를 바꾸지 않는 읽기 경로를 확인한다. 실제 대상과 관측 상태를 보여 주고 캐시·내부 ID는 구현에 둔다. 비어 있는 관측을 가짜 값으로 채우지 않는다.",
+        "- 기술 시크릿은 OS Vault에서 관리한다. 개인·조직 Agent의 소유별 망각은 연결된 보존 계약을 따른다. Atlas의 전체 자료 종류는 제품 규칙의 범위이고, 실제 적용 경로는 runtime의 원물 접근 검사에서 확인한다."
+      ],
+      "sources": [
+        {
+          "path": "apps/firefox-ui-demo/docs/AGENT_LLM_WIKI_DESIGN.md",
+          "headings": [
+            "Agent llm-wiki 설계 (2026-11-29 초안 · 2026-12-12 현행 대조 및 통합 방향 확정)",
+            "1. 지켜야 할 결정 (owner)",
+            "11. 두 갈래: Agent 쪽과 세계 쪽 (owner 정리, 2026-11-29)"
+          ],
+          "sha256": "a8fb2433176b2f11377a1837913537895f7fdfc64b7b60fdd2886e1a47ad8711"
+        },
+        {
+          "path": "ideas/confirmed/EGDESK_PRODUCT_INTERACTION_TRACE_ATLAS.md",
+          "headings": [
+            "1.15 에이전트 기억, 동적 권한, 보드 이동과 소유별 망각 (`MEM-01`)"
+          ],
+          "sha256": "4281c3109dc2b98d1d06b463a4058b444a5cd9d3cff60097bab234a978b1341c"
+        },
+        {
+          "path": "apps/firefox-ui-demo/docs/design/EGDESK_ONTOLOGY_WORLD.md",
+          "headings": [
+            "POV 사고 방식과 세계 경계 원칙 (Situated POV & Boundary Discipline)"
+          ],
+          "sha256": "0f32178f64a446c3ef0af6da9ecf5dc23a01098a8d0f62e655542e6544c52721"
+        }
+      ],
+      "links": [
+        "protocol/agent-llm-wiki",
+        "rule/ontology-agent-scope-forgetting",
+        "protocol/atlas-memory-owner-forget",
+        "protocol/situated-pov",
+        "concept/ontology"
+      ]
+    },
+    {
+      "id": "protocol/agent-memory-ontology-tab",
+      "kind": "protocol",
+      "area": "memory",
+      "rankTier": 4,
+      "docStatus": "Locked",
+      "title": "온톨로지의 기억 탭에서 Agent의 출처를 열고 정정하기",
+      "readWhen": "기억 카드가 따로 필요한지, 기억 탭에서 원문·이력·수정·잊기를 찾을 때",
+      "aliases": [
+        "EGDeskOntologyMapV2",
+        "agent-wiki/inspect",
+        "기억 탭",
+        "완전 망각"
+      ],
+      "summary": "온톨로지 창의 기억 탭에서 검색하고 ACL과 epoch가 유효한 자료만 펼친다.",
+      "body": [
+        "- 2026-12-12 통합은 온톨로지의 네 번째 기억 탭에 목록, 필터와 출처, 인라인 상세를 둔다. 원문·근거·수정 이력을 펼쳐 보고 편집·조직 공유·완전 망각을 같은 위치에서 선택한다.",
+        "- 목록 먼저 고른 뒤 상세를 읽는다. inspect의 freshness와 entryEpoch를 보고 에포크나 새로고침에 맞춰 캐시를 무효화한다. 고치기는 서버의 검증과 새 리비전을 거치며 원천 내용을 바꾸지 않는다.",
+        "- 기록을 읽고 고치기 전에 현재 원물 접근을 다시 확인한다. 직접 쓴 글은 본문을 유지한다. 웹 이동, 파일 변경, 터미널 종료, 명령 실행, 작업 재개 같은 자동 기록은 때와 내용을 읽을 수 있게 표시하고 카드·세션·작업 식별자와 내부 로그를 화면에 내보내지 않는다."
+      ],
+      "sources": [
+        {
+          "path": "apps/firefox-ui-demo/docs/AGENT_LLM_WIKI_DESIGN.md",
+          "headings": [
+            "Agent llm-wiki 설계 (2026-11-29 초안 · 2026-12-12 현행 대조 및 통합 방향 확정)",
+            "4.4 사람"
+          ],
+          "sha256": "0a905c5450de8d6dd65d7caf7f790745fcc01ea31f4ef34c7ed807c47fc00044"
+        }
+      ],
+      "links": [
+        "protocol/agent-wiki-read-time-access",
+        "protocol/agent-llm-wiki"
+      ]
+    },
+    {
+      "id": "protocol/agent-wiki-event-intake",
+      "kind": "protocol",
+      "area": "memory",
+      "rankTier": 4,
+      "docStatus": "Locked",
+      "title": "일어난 사건과 사람의 뜻을 위키에 남기는 차례",
+      "readWhen": "파일 변경이나 명령 종료 후 Agent가 관찰 사실·결정·교훈을 저장하는 방법을 볼 때",
+      "aliases": [
+        "agent_wiki_events",
+        "auditWikiHealth",
+        "supersedes 체인",
+        "egdesk-wiki-adapter"
+      ],
+      "summary": "앱 안 Agent의 기억은 관찰 사건을 자동으로 받아들이고, 사람의 의도나 선택을 해석할 때 확인을 거친다.",
+      "body": [
+        "- 앱 안 Agent의 기억에만 걸리는 규칙이다. 이 저장소의 개발 위키는 확인을 묻지 않고, 사용자가 했다는 말을 T3 대화 기록과 대조한다.",
+        "- 파일 변경·웹 로드·명령 종료에서 객관적인 사건을 받아 Agent 원천에 멱등 등록한다. 사람이 한 Board 작업도 담당 Agent에게 참고 출처로 남고 그 사람의 결정·선호 해석은 확인해야 한다.",
+        "- 읽을 때는 제목 및 요지를 먼저 선별한다. 허용한 상세와 근거를 함께 꺼낸 뒤 엔진이 답한다. 최신 리비전으로 이어진 기억을 쓰고 과거 관찰·계획·마감을 구별한다. 낡음·충돌 점검은 유휴 lint에서 할 수 있고 사실 판정은 근거를 검토한다.",
+        "- 운영 원본은 SQLite WAL이고 보관 상태가 삭제를 대신한다. 지금 코드와 다름: 초안의 `agents/<agentId>/wiki.sqlite` 및 md 원본 안은 `agent-wiki/<agentId>.sqlite` 운영 원본으로 정리됐다. 일반 코딩 엔진의 대화는 개인 Agent 기억으로 자동 편입하지 않는다."
+      ],
+      "sources": [
+        {
+          "path": "apps/firefox-ui-demo/docs/AGENT_LLM_WIKI_DESIGN.md",
+          "headings": [
+            "Agent llm-wiki 설계 (2026-11-29 초안 · 2026-12-12 현행 대조 및 통합 방향 확정)",
+            "1. 지켜야 할 결정 (owner)",
+            "4.1 받아들이기 (사건 → 원천 → 페이지)",
+            "4.2 꺼내 쓰기 ('아래' 턴과 사건 판단)"
+          ],
+          "sha256": "482d3e145688020d1a9073cd5a99df405154c50e50f3cac43779da4b63212576"
+        }
+      ],
+      "links": [
+        "protocol/agent-llm-wiki",
+        "decision/dev-wiki-feature-rationale"
+      ]
+    },
+    {
+      "id": "protocol/chat-forget-queue-restart",
+      "kind": "protocol",
+      "area": "chat",
+      "rankTier": 4,
+      "docStatus": "Locked",
+      "title": "대화방 삭제 요청을 재시작 뒤 이어 처리하기",
+      "readWhen": "삭제한 방이 재시작 후에도 지워지는지, 두 창이 같은 방을 지울 때 대기 요청을 확인할 때",
+      "aliases": [
+        "egdesk.pendingForgets.v1",
+        "EGDeskForgetQueue",
+        "boardForgetWaits",
+        "conversation/forget"
+      ],
+      "summary": "화면은 먼저 치우고 아직 삭제 영수증이 없는 방 ID를 영속 직렬 대기열에서 이어 처리한다.",
+      "body": [
+        "- 화면에서 방을 바로 닫고 `POST /chat/conversation/forget`이 이력·백업·엔진 기록을 정리한다. 미완료 ID만 Firefox pref에 두고 재시작 또는 재연결 시 이어 보낸다. 화면 제거로 서버 삭제까지 확인하지 않는다.",
+        "- 네트워크·5xx·408·429는 1, 2, 4, 8, 15, 30초 백오프로 재시도하고 다른 4xx는 제거한다. 2,000건이 가득 차면 미완료를 쫓아내지 않고 신규 등록을 거절한다. 손상된 pref도 덮어쓰지 않는다.",
+        "- 두 창의 같은 ID가 경합하면 대기하던 창은 마지막 Board 쓰기가 끝난 직후 실제 요청 전에 저장 상태를 확인해 ID를 다시 올린다. 한 창의 ACK로 두 번째 창의 대기 등록이 유실되지 않게 한다."
+      ],
+      "sources": [
+        {
+          "path": "apps/firefox-ui-demo/docs/AGENT_LLM_WIKI_DESIGN.md",
+          "headings": [
+            "15. 대화방 삭제 기억 지우기 대기열 동작 및 보강 (2026-12-15)"
+          ],
+          "sha256": "4f2380422f4846f71ebdea346bf7c410a31d92d89ce593366ff190624021cd07"
+        }
+      ],
+      "links": [
+        "protocol/agent-llm-wiki"
+      ]
+    }
+  ]
+}

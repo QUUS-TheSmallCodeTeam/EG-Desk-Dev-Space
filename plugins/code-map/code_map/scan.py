@@ -480,6 +480,9 @@ def refresh_file(store, root, rel, session=None):
     rel = store_mod.norm_path(rel)
     if not rel or '#' in rel:
         raise store_mod.StoreError('refresh path must be a repository-relative file path')
+    foreign = store.foreign_symbol_extractor()
+    if foreign:
+        return {'ids': [], 'changed': [], 'file_changed': False, 'skipped_foreign_extractor': foreign}
     old = store.file_nodes(root, rel)
     nodes, edges = [], []
     old_file = old.get(rel)
@@ -590,6 +593,17 @@ def scan(store, cwd):
     """Rescan the checkout that contains cwd into the store. Returns a summary dict."""
     info = repo_info(cwd)
     root = info['root']
+    foreign = store.foreign_symbol_extractor()
+    if foreign:
+        prev_root = store.root_info(root)
+        return {
+            'root': root, 'head': info['head'], 'branch': info['branch'],
+            'files': prev_root['files'] if prev_root else 0,
+            'symbols': prev_root['symbols'] if prev_root else 0,
+            'folders': 0, 'edges': 0, 'parsed': 0,
+            'reused': prev_root['files'] if prev_root else 0,
+            'newly_stale': 0, 'skipped_foreign_extractor': foreign,
+        }
     files = list_files(root)
     names = {f['path'] for f in files}
     prev_blobs, prev_symbols, prev_edges = store.previous_structure(root)

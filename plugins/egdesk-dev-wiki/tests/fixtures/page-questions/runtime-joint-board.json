@@ -1,0 +1,14 @@
+[
+  {
+    "query": "공용 보드 밖 동료에게 배송 전표 한 장을 보내면 다른 카드와 멤버 목록도 보여?",
+    "page": "protocol/joint-board-card-disclosure"
+  },
+  {
+    "query": "내 메모까지 포함해 정리 사진을 보내려면 다른 사람이 준 카드 읽기 권한이면 돼?",
+    "page": "protocol/joint-board-photo-layout"
+  },
+  {
+    "query": "공용 보드 초대를 수락한 사람이 그 안의 카드까지 전부 보는 건가?",
+    "page": "protocol/joint-board-card-disclosure"
+  }
+]

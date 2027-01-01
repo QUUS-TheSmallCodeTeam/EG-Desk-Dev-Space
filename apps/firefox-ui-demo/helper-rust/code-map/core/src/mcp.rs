@@ -6,13 +6,14 @@
 //! plugin folder (an installed Codex plugin starts it with cwd "."), it cannot know the session's repository, so
 //! tools/list marks `cwd` as required.
 
-use crate::hooks::{clip, note_line, notes_block, overview, search_view};
-use crate::notes::{compose_hangul, contains_secret, like_escape, norm_path, repo_relative, NewNote, MAX_NOTE_CHARS, NOTE_KINDS, TIME_STATES};
+use crate::bundles::{query_bundles, BundleQueryOptions};
+use crate::hooks::{clip, note_line, notes_block, overview, search_view, CONTEXT_CHARS, NOTE_TEXT_CHARS};
+use crate::notes::{compose_hangul, contains_secret, like_escape, mask_secrets, norm_path, repo_relative, NewNote, MAX_NOTE_CHARS, NOTE_KINDS, TIME_STATES};
 use crate::scan::{self, RepoInfo};
 use crate::store::{now_ms, Store};
 use rusqlite::{params, OptionalExtension};
 use serde_json::{json, Value};
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::io::{BufRead, Read, Write};
 
 pub const SERVER_VERSION: &str = "0.1.0";
@@ -24,6 +25,8 @@ pub const MAX_MCP_LINE_BYTES: usize = 4 * 1024 * 1024;
 pub const MAX_MCP_BATCH_LEN: usize = 64;
 const MAX_OPEN_STORES: usize = 16;
 const MAX_PLUGIN_MANIFEST_BYTES: u64 = 64 * 1024;
+const MAX_CODEMAP_PATHS: usize = 64;
+const MAX_SESSION_LEN: usize = 256;
 
 fn tool_list() -> Value {
     let cwd = json!({"type": "string", "description": "A folder inside the repository (default: the session folder)."});
@@ -355,7 +358,7 @@ impl Server {
         tools
     }
 
-    fn repo(&mut self, args: &Value) -> Result<(RepoInfo, String), String> {
+    fn resolve_repo_info(&self, args: &Value) -> Result<RepoInfo, String> {
         let start = match args.get("cwd") {
             None | Some(Value::Null) => self.default_start(),
             Some(Value::String(s)) => {
@@ -369,8 +372,11 @@ impl Server {
         let Some(start) = start else {
             return Err("code-map does not know this session's repository: call again with cwd set to the session's working directory".into());
         };
-        let info = scan::repo_info(&start).map_err(|_| format!("{start} is not inside a git repository"))?;
-        let path = scan::db_path(&info);
+        scan::repo_info(&start).map_err(|_| format!("{start} is not inside a git repository"))
+    }
+
+    fn open_store_cached(&mut self, info: &RepoInfo, scan_if_new: bool) -> Result<String, String> {
+        let path = scan::db_path(info);
         if !self.stores.contains_key(&path) {
             if self.stores.len() >= MAX_OPEN_STORES {
                 if let Some(evicted) = self.store_order.pop_front() {
@@ -381,10 +387,550 @@ impl Server {
             self.store_order.push_back(path.clone());
         }
         let store = self.stores.get_mut(&path).unwrap();
-        if store.root_info(&info.root).is_none() {
+        if scan_if_new && store.root_info(&info.root).is_none() {
             scan::scan(store, &info.root)?;
         }
+        Ok(path)
+    }
+
+    fn repo(&mut self, args: &Value) -> Result<(RepoInfo, String), String> {
+        let info = self.resolve_repo_info(args)?;
+        let path = self.open_store_cached(&info, true)?;
         Ok((info, path))
+    }
+
+    fn opt_str_param<'a>(params: &'a Value, key: &str) -> Result<Option<&'a str>, String> {
+        match params.get(key) {
+            None | Some(Value::Null) => Ok(None),
+            Some(Value::String(s)) => {
+                if s.contains('\0') {
+                    return Err(format!("{key} must not contain NUL bytes"));
+                }
+                Ok(Some(s.as_str()))
+            }
+            Some(_) => Err(format!("{key} must be a string")),
+        }
+    }
+
+    fn opt_bool_param(params: &Value, key: &str) -> Result<Option<bool>, String> {
+        match params.get(key) {
+            None | Some(Value::Null) => Ok(None),
+            Some(Value::Bool(b)) => Ok(Some(*b)),
+            Some(_) => Err(format!("{key} must be a boolean")),
+        }
+    }
+
+    fn opt_usize_param(params: &Value, key: &str, default: usize, min: usize, max: usize) -> Result<usize, String> {
+        match params.get(key) {
+            None | Some(Value::Null) => Ok(default),
+            Some(Value::Number(n)) => {
+                let val = if let Some(i) = n.as_i64() {
+                    if i < 0 {
+                        return Err(format!("{key} must be a non-negative integer"));
+                    }
+                    i as usize
+                } else if let Some(u) = n.as_u64() {
+                    usize::try_from(u).unwrap_or(max)
+                } else {
+                    return Err(format!("{key} must be an integer"));
+                };
+                Ok(val.clamp(min, max))
+            }
+            Some(_) => Err(format!("{key} must be an integer")),
+        }
+    }
+
+    fn parse_paths_param(params: &Value, root: &str, max_paths: usize, require_file: bool) -> Result<(Vec<String>, bool), String> {
+        let mut raw: Vec<&str> = Vec::new();
+        let mut had_param = false;
+        if let Some(p) = Self::opt_str_param(params, "path")? {
+            had_param = true;
+            raw.push(p);
+        }
+        match params.get("paths") {
+            None | Some(Value::Null) => {}
+            Some(Value::Array(items)) => {
+                had_param = true;
+                if items.len() > max_paths {
+                    return Err(format!("paths exceeds maximum length ({max_paths})"));
+                }
+                for item in items {
+                    let Some(s) = item.as_str() else {
+                        return Err("paths entries must be strings".into());
+                    };
+                    if s.contains('\0') {
+                        return Err("paths entries must not contain NUL bytes".into());
+                    }
+                    raw.push(s);
+                }
+            }
+            Some(_) => return Err("paths must be an array of strings".into()),
+        }
+        let mut out = Vec::new();
+        let mut seen: HashSet<String> = HashSet::new();
+        for item in raw {
+            let rel = norm_path(&repo_relative(item, root)?)?;
+            if require_file && (rel.is_empty() || rel.contains('#')) {
+                return Err("refresh path must be a repository-relative file path".into());
+            }
+            if seen.insert(rel.clone()) {
+                out.push(rel);
+            }
+        }
+        Ok((out, had_param))
+    }
+
+    fn codemap_context(&mut self, params: &Value) -> Result<Value, (i64, String)> {
+        let limit = Self::opt_usize_param(params, "limit", 8, 1, 25).map_err(|m| (-32602, m))?;
+        let include_overview = Self::opt_bool_param(params, "include_overview").map_err(|m| (-32602, m))?.unwrap_or(false);
+        let create_if_missing = Self::opt_bool_param(params, "create_if_missing").map_err(|m| (-32602, m))?.unwrap_or(true);
+        let query_opt = Self::opt_str_param(params, "query").map_err(|m| (-32602, m))?.map(str::to_string);
+        let prompt_opt = Self::opt_str_param(params, "prompt").map_err(|m| (-32602, m))?.map(str::to_string);
+        let specific_opt = Self::opt_bool_param(params, "specific").map_err(|m| (-32602, m))?;
+
+        let info = self.resolve_repo_info(params).map_err(|m| (-32602, m))?;
+        let root = info.root.clone();
+        if !create_if_missing && params.get("cwd").is_some() && params["cwd"].as_str() != Some(root.as_str()) {
+            return Err((-32602, "workspace must be the repository root".into()));
+        }
+        let (paths, had_paths) = Self::parse_paths_param(params, &root, MAX_CODEMAP_PATHS, false).map_err(|m| (-32602, m))?;
+        let rid = scan::repo_id(&root).ok();
+        let db = scan::db_path(&info);
+        if !create_if_missing && !std::path::Path::new(&db).try_exists().map_err(|m| (-32000, e(m)))? {
+            return Ok(json!({
+                "root": root,
+                "repo_id": rid.as_ref().and_then(|r| r.id.as_deref()),
+                "shallow": rid.as_ref().map(|r| r.shallow).unwrap_or(false),
+                "branch": info.branch,
+                "head": info.head,
+                "has_map": false,
+                "counts": {"notes": 0, "stale": 0},
+                "notes": [],
+                "stale_notes": [],
+                "context_text": "",
+                "overview": Value::Null,
+                "secrets_masked": 0,
+            }));
+        }
+
+        // An embedded read must not migrate the database, create a missing
+        // checkout index or reuse a writer opened by an earlier refresh.
+        let readonly;
+        let store = if create_if_missing {
+            let key = self.open_store_cached(&info, true).map_err(|m| (-32000, m))?;
+            self.stores.get(&key).unwrap()
+        } else {
+            readonly = Store::open_readonly(&db).map_err(|m| (-32000, m))?;
+            &readonly
+        };
+        let (live_count, stale_count) = store.counts();
+
+        let mut notes: Vec<Value> = Vec::new();
+        let mut seen_ids: HashSet<String> = HashSet::new();
+        for p in &paths {
+            let found = store.notes_for(p, limit).map_err(|m| (-32000, m))?;
+            for note in found {
+                let id = note["id"].as_str().unwrap_or("").to_string();
+                if seen_ids.insert(id) {
+                    notes.push(note);
+                    if notes.len() >= limit {
+                        break;
+                    }
+                }
+            }
+            if notes.len() >= limit {
+                break;
+            }
+        }
+
+        let mut secrets_masked = 0usize;
+        let using_prompt = query_opt.is_none() && prompt_opt.is_some();
+        let raw_query = query_opt.as_deref().or(prompt_opt.as_deref());
+        let specific = specific_opt.unwrap_or(using_prompt);
+        if let Some(q) = raw_query {
+            let trimmed = q.trim();
+            if !trimmed.is_empty() && !trimmed.starts_with("<task-notification>") {
+                let (masked, masked_n) = mask_secrets(trimmed);
+                secrets_masked = masked_n;
+                if notes.len() < limit {
+                    let hits = store.search(&root, &masked, limit, true, specific).map_err(|m| (-32000, m))?;
+                    for hit in hits {
+                        let note = hit["note"].clone();
+                        let id = note["id"].as_str().unwrap_or("").to_string();
+                        if !id.is_empty() && seen_ids.insert(id) {
+                            notes.push(note);
+                            if notes.len() >= limit {
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
+        } else if !had_paths {
+            let recent = store.recent_notes(limit).map_err(|m| (-32000, m))?;
+            for note in recent {
+                let id = note["id"].as_str().unwrap_or("").to_string();
+                if !id.is_empty() && seen_ids.insert(id) {
+                    notes.push(note);
+                }
+            }
+        }
+
+        let overview_text = if include_overview {
+            Some(overview(store, &info, 5, 8).map_err(|m| (-32000, m))?)
+        } else {
+            None
+        };
+        let stale_notes: Vec<Value> = if include_overview {
+            store.stale_notes(8).map_err(|m| (-32000, m))?
+        } else {
+            notes.iter().filter(|n| n["stale"].as_i64().unwrap_or(0) != 0).cloned().collect()
+        };
+        let context_text = if !notes.is_empty() {
+            clip(&notes_block("code-map notes:", &notes, NOTE_TEXT_CHARS), CONTEXT_CHARS)
+        } else if let Some(ov) = &overview_text {
+            clip(ov, CONTEXT_CHARS)
+        } else {
+            String::new()
+        };
+
+        Ok(json!({
+            "root": root,
+            "repo_id": rid.as_ref().and_then(|r| r.id.as_deref()),
+            "shallow": rid.as_ref().map(|r| r.shallow).unwrap_or(false),
+            "branch": info.branch,
+            "head": info.head,
+            "has_map": true,
+            "counts": {"notes": live_count, "stale": stale_count},
+            "notes": notes,
+            "stale_notes": stale_notes,
+            "context_text": context_text,
+            "overview": overview_text,
+            "secrets_masked": secrets_masked,
+        }))
+    }
+
+    fn codemap_refresh(&mut self, params: &Value) -> Result<Value, (i64, String)> {
+        let full = Self::opt_bool_param(params, "full").map_err(|m| (-32602, m))?.unwrap_or(false);
+        let create_if_missing = Self::opt_bool_param(params, "create_if_missing").map_err(|m| (-32602, m))?.unwrap_or(true);
+        let session = Self::opt_str_param(params, "session").map_err(|m| (-32602, m))?.map(str::to_string);
+        if let Some(ref s) = session {
+            if s.len() > MAX_SESSION_LEN || s.bytes().any(|b| b < 0x20 || b == 0x7f) {
+                return Err((-32602, "session must be a clean printable identifier".into()));
+            }
+            if contains_secret(s) {
+                return Err((-32602, "session looks like a secret".into()));
+            }
+        }
+
+        let info = self.resolve_repo_info(params).map_err(|m| (-32602, m))?;
+        let root = info.root.clone();
+        let (paths, had_paths) = Self::parse_paths_param(params, &root, MAX_CODEMAP_PATHS, !full).map_err(|m| (-32602, m))?;
+        let db = scan::db_path(&info);
+        if !create_if_missing && !self.stores.contains_key(&db) && !std::path::Path::new(&db).exists() {
+            return Ok(json!({
+                "mode": "skipped",
+                "reason": "no_map",
+                "root": root,
+                "refreshed": [],
+                "stale_ids": [],
+                "changed": [],
+                "file_changed": false,
+            }));
+        }
+
+        let do_full = full || !had_paths;
+        let db = self.open_store_cached(&info, !do_full).map_err(|m| (-32000, m))?;
+        let store = self.stores.get_mut(&db).unwrap();
+
+        if do_full {
+            let r = scan::scan(store, &root).map_err(|m| (-32000, m))?;
+            return Ok(json!({
+                "mode": "scan",
+                "root": r.root,
+                "head": r.head,
+                "branch": r.branch,
+                "files": r.applied.files,
+                "symbols": r.applied.symbols,
+                "folders": r.folders,
+                "edges": r.edges,
+                "parsed": r.parsed,
+                "reused": r.reused,
+                "reanchored": r.reanchored,
+                "newly_stale": r.applied.newly_stale,
+                "written": r.applied.written,
+            }));
+        }
+
+        let mut refreshed: Vec<Value> = Vec::with_capacity(paths.len());
+        let mut stale_ids: Vec<String> = Vec::new();
+        let mut seen_stale: HashSet<String> = HashSet::new();
+        let mut changed: Vec<String> = Vec::new();
+        let mut seen_changed: HashSet<String> = HashSet::new();
+        let mut any_file_changed = false;
+
+        for rel in &paths {
+            let r = scan::refresh_file(store, &root, rel, session.as_deref()).map_err(|m| (-32000, m))?;
+            any_file_changed |= r.file_changed;
+            for id in &r.ids {
+                if seen_stale.insert(id.clone()) {
+                    stale_ids.push(id.clone());
+                }
+            }
+            for sym in &r.changed {
+                if seen_changed.insert(sym.clone()) {
+                    changed.push(sym.clone());
+                }
+            }
+            refreshed.push(json!({
+                "path": rel,
+                "stale_ids": r.ids,
+                "changed": r.changed,
+                "file_changed": r.file_changed,
+            }));
+        }
+
+        Ok(json!({
+            "mode": "files",
+            "root": root,
+            "refreshed": refreshed,
+            "stale_ids": stale_ids,
+            "changed": changed,
+            "file_changed": any_file_changed,
+        }))
+    }
+
+    fn codemap_links(&mut self, params: &Value) -> Result<Value, (i64, String)> {
+        let limit = Self::opt_usize_param(params, "limit", 80, 1, 200).map_err(|m| (-32602, m))?;
+        let include_commits = Self::opt_bool_param(params, "include_commits").map_err(|m| (-32602, m))?.unwrap_or(false);
+        let include_bundles = Self::opt_bool_param(params, "include_bundles").map_err(|m| (-32602, m))?.unwrap_or(false);
+        let from_rev = Self::opt_str_param(params, "from_rev").map_err(|m| (-32602, m))?.map(str::to_string);
+        let to_rev = Self::opt_str_param(params, "to_rev").map_err(|m| (-32602, m))?.map(str::to_string);
+        let commit_limit = match params.get("commit_limit") {
+            None | Some(Value::Null) => None,
+            Some(_) => Some(Self::opt_usize_param(params, "commit_limit", 64, 0, 512).map_err(|m| (-32602, m))?),
+        };
+
+        let info = self.resolve_repo_info(params).map_err(|m| (-32602, m))?;
+        let root = info.root.clone();
+        let (paths, had_paths) = Self::parse_paths_param(params, &root, MAX_CODEMAP_PATHS, false).map_err(|m| (-32602, m))?;
+        let rid = scan::repo_id(&root).map_err(|m| (-32000, m))?;
+        let confirmable = !rid.shallow && rid.id.is_some();
+
+        // Strictly read-only: reuse cached store or open existing DB read-only; never create map.sqlite.
+        let db = scan::db_path(&info);
+        let owned_ro: Option<Store> = if !self.stores.contains_key(&db) && std::path::Path::new(&db).is_file() {
+            Store::open_readonly(&db).ok()
+        } else {
+            None
+        };
+        let store_ref: Option<&Store> = self.stores.get(&db).or(owned_ro.as_ref());
+
+        // Batch mode when `paths` array is explicitly supplied without single-target bundle expansion.
+        if params.get("paths").map(|v| v.is_array()).unwrap_or(false) && !include_bundles && !include_commits {
+            let mut anchors = Vec::with_capacity(paths.len());
+            for target in &paths {
+                let (exists, kind, anchor_blob, imports, imported_by, tests, tested_by) = if let Some(s) = store_ref.filter(|s| s.root_info(&root).is_some()) {
+                    if target.is_empty() {
+                        (true, "repo".to_string(), None, vec![], vec![], vec![], vec![])
+                    } else if let Some(node) = s.node(&root, target) {
+                        let edge_target = crate::store::file_of(target);
+                        let (out, inc) = s.edges_of(&root, edge_target).map_err(|m| (-32000, m))?;
+                        let imports: Vec<String> = out.iter().filter(|(_, k)| k == "imports").map(|(p, _)| p.clone()).take(limit).collect();
+                        let tests: Vec<String> = out.iter().filter(|(_, k)| k == "tests").map(|(p, _)| p.clone()).take(limit).collect();
+                        let imported_by: Vec<String> = inc.iter().filter(|(_, k)| k == "imports").map(|(p, _)| p.clone()).take(limit).collect();
+                        let tested_by: Vec<String> = inc.iter().filter(|(_, k)| k == "tests").map(|(p, _)| p.clone()).take(limit).collect();
+                        (true, node.kind, node.blob, imports, imported_by, tests, tested_by)
+                    } else {
+                        (false, "missing".to_string(), None, vec![], vec![], vec![], vec![])
+                    }
+                } else {
+                    let opts = BundleQueryOptions {
+                        from_rev: None,
+                        to_rev: "HEAD".into(),
+                        commit_limit: Some(0),
+                        technical_limit: limit,
+                        note_limit: 0,
+                        ..BundleQueryOptions::default()
+                    };
+                    let b = query_bundles(&root, store_ref, target, &opts).map_err(|m| (-32000, m))?;
+                    let t = b.technical_bundle;
+                    (t.exists, t.target_kind.as_str().to_string(), t.blob, t.imports, t.importers, t.tests, t.tested_by)
+                };
+                anchors.push(json!({
+                    "path": target,
+                    "target_kind": kind,
+                    "exists": exists,
+                    "anchor_blob": anchor_blob,
+                    "imports": imports,
+                    "imported_by": imported_by,
+                    "tests": tests,
+                    "tested_by": tested_by,
+                }));
+            }
+            return Ok(json!({
+                "root": root,
+                "repo_id": rid.id,
+                "shallow": rid.shallow,
+                "confirmable": confirmable,
+                "auto_confirmed": false,
+                "read_only": true,
+                "head": info.head,
+                "branch": info.branch,
+                "anchors": anchors,
+            }));
+        }
+
+        let target = if had_paths { paths.first().cloned().unwrap_or_default() } else { String::new() };
+        let use_bundles = include_bundles || include_commits || store_ref.map(|s| s.root_info(&root).is_none()).unwrap_or(true);
+        if !use_bundles {
+            let s = store_ref.unwrap();
+            let (exists, target_kind, anchor_blob, symbols, imports, imported_by, tests, tested_by) = if target.is_empty() {
+                (true, "repo".to_string(), None, vec![], vec![], vec![], vec![], vec![])
+            } else if let Some(node) = s.node(&root, &target) {
+                let edge_target = crate::store::file_of(&target);
+                let (out, inc) = s.edges_of(&root, edge_target).map_err(|m| (-32000, m))?;
+                let imports: Vec<String> = out.iter().filter(|(_, k)| k == "imports").map(|(p, _)| p.clone()).take(limit).collect();
+                let tests: Vec<String> = out.iter().filter(|(_, k)| k == "tests").map(|(p, _)| p.clone()).take(limit).collect();
+                let imported_by: Vec<String> = inc.iter().filter(|(_, k)| k == "imports").map(|(p, _)| p.clone()).take(limit).collect();
+                let tested_by: Vec<String> = inc.iter().filter(|(_, k)| k == "tests").map(|(p, _)| p.clone()).take(limit).collect();
+                let symbols: Vec<Value> = if node.kind == "file" || node.kind == "symbol" {
+                    let (kids, _) = s.children(&root, &target, limit).map_err(|m| (-32000, m))?;
+                    kids.into_iter()
+                        .filter(|(_, k, _, _)| k == "symbol")
+                        .map(|(p, _, name, line)| json!({"path": p, "name": name, "line": line}))
+                        .collect()
+                } else {
+                    vec![]
+                };
+                (true, node.kind, node.blob, symbols, imports, imported_by, tests, tested_by)
+            } else {
+                (false, "missing".to_string(), None, vec![], vec![], vec![], vec![], vec![])
+            };
+            let notes = s.notes_for(&target, limit.min(40)).map_err(|m| (-32000, m))?;
+            return Ok(json!({
+                "root": root,
+                "repo_id": rid.id,
+                "shallow": rid.shallow,
+                "confirmable": confirmable,
+                "auto_confirmed": false,
+                "read_only": true,
+                "head": info.head,
+                "branch": info.branch,
+                "path": target,
+                "target_kind": target_kind,
+                "exists": exists,
+                "anchor_blob": anchor_blob,
+                "imports": imports,
+                "imported_by": imported_by,
+                "tests": tests,
+                "tested_by": tested_by,
+                "symbols": symbols,
+                "commit_relations": [],
+                "notes": notes,
+            }));
+        }
+
+        let opts = BundleQueryOptions {
+            from_rev,
+            to_rev: to_rev.unwrap_or_else(|| "HEAD".into()),
+            commit_limit: if include_commits { commit_limit } else { Some(0) },
+            technical_limit: limit,
+            note_limit: limit.min(40),
+            ..BundleQueryOptions::default()
+        };
+        let bundles = query_bundles(&root, store_ref, &target, &opts).map_err(|m| (-32000, m))?;
+        let bundle_json = bundles.to_json();
+        let mut response = json!({
+            "root": root,
+            "repo_id": bundles.repo_id,
+            "shallow": bundles.shallow,
+            "confirmable": bundles.confirmable,
+            "auto_confirmed": bundles.auto_confirmed,
+            "read_only": bundles.read_only,
+            "head": bundles.head,
+            "branch": info.branch,
+            "path": bundles.target,
+            "target_kind": bundle_json["technical_bundle"]["target_kind"],
+            "exists": bundle_json["technical_bundle"]["exists"],
+            "anchor_blob": bundle_json["technical_bundle"]["blob"],
+            "imports": bundle_json["technical_bundle"]["imports"],
+            "imported_by": bundle_json["technical_bundle"]["importers"],
+            "tests": bundle_json["technical_bundle"]["tests"],
+            "tested_by": bundle_json["technical_bundle"]["tested_by"],
+            "references": bundle_json["technical_bundle"]["references"],
+            "symbols": bundle_json["technical_bundle"]["symbols"],
+            "commit_relations": bundle_json["technical_bundle"]["commit_relations"],
+            "notes": bundle_json["memory_bundle"]["notes"],
+        });
+        if include_bundles {
+            response["technical_bundle"] = bundle_json["technical_bundle"].clone();
+            response["memory_bundle"] = bundle_json["memory_bundle"].clone();
+        }
+        Ok(response)
+    }
+
+    fn read_view(store: &Store, info: &RepoInfo, name: &str, args: &Value) -> Result<String, String> {
+        let root = info.root.as_str();
+        match name {
+            "map_overview" => overview(store, info, 5, 8),
+            "map_search" => {
+                let query = Self::opt_str_param(args, "query")?.filter(|q| !q.trim().is_empty()).ok_or("query is required")?;
+                let limit = match args.get("limit") {
+                    None | Some(Value::Null) => 8i64,
+                    Some(Value::Number(n)) => {
+                        if let Some(i) = n.as_i64() {
+                            i
+                        } else if let Some(u) = n.as_u64() {
+                            i64::try_from(u).unwrap_or(25)
+                        } else {
+                            return Err("limit must be an integer".into());
+                        }
+                    }
+                    _ => return Err("limit must be an integer".into()),
+                };
+                let limit = limit.clamp(1, 25) as usize;
+                Ok(search_view(&store.search(root, query, limit, false, false)?, query))
+            }
+            "map_node" => {
+                let raw = Self::opt_str_param(args, "path")?.unwrap_or("");
+                let path = norm_path(&repo_relative(raw, root)?)?;
+                node_view(store, root, &path)
+            }
+            _ => Err("not a read tool".into()),
+        }
+    }
+
+    /// A turn owns one root. Never use the external MCP's auto-scan path, a
+    /// cached writer or a model-supplied directory for an embedded lookup.
+    fn codemap_read(&self, params: &Value) -> Result<Value, String> {
+        let name = Self::opt_str_param(params, "name")?.ok_or("missing tool name")?;
+        let allowed: &[&str] = match name {
+            "map_overview" => &[],
+            "map_search" => &["query", "limit"],
+            "map_node" => &["path"],
+            _ => return Err("not a read tool".into()),
+        };
+        let args = &params["arguments"];
+        if !args.as_object().is_some_and(|a| a.keys().all(|key| allowed.contains(&key.as_str()))) {
+            return Err("invalid read arguments".into());
+        }
+        let cwd = Self::opt_str_param(params, "cwd")?.ok_or("missing workspace")?;
+        if !std::path::Path::new(cwd).is_absolute() {
+            return Err("expected an absolute workspace".into());
+        }
+        let info = self.resolve_repo_info(params)?;
+        if info.root != cwd {
+            return Err("workspace must be the repository root".into());
+        }
+        let db = scan::db_path(&info);
+        if !std::path::Path::new(&db).try_exists().map_err(e)? {
+            return Ok(json!({"has_map":false}));
+        }
+        let store = Store::open_readonly(&db)?;
+        let text = Self::read_view(&store, &info, name, args)?;
+        let (masked, _) = mask_secrets(&text);
+        Ok(json!({"has_map":true, "text":clip(&masked, RESULT_CHARS)}))
     }
 
     fn call(&mut self, name: &str, args: &Value) -> Result<String, String> {
@@ -410,29 +956,7 @@ impl Server {
             }
         };
         match name {
-            "map_overview" => overview(store, &info, 5, 8),
-            "map_search" => {
-                let query = opt_str("query")?.filter(|q| !q.trim().is_empty()).ok_or("query is required")?;
-                let limit = match args.get("limit") {
-                    None | Some(Value::Null) => 8i64,
-                    Some(Value::Number(n)) => {
-                        if let Some(i) = n.as_i64() {
-                            i
-                        } else if let Some(u) = n.as_u64() {
-                            i64::try_from(u).unwrap_or(25)
-                        } else {
-                            return Err("limit must be an integer".into());
-                        }
-                    }
-                    _ => return Err("limit must be an integer".into()),
-                };
-                let limit = limit.clamp(1, 25) as usize;
-                Ok(search_view(&store.search(&root, query, limit, false, false)?, query))
-            }
-            "map_node" => {
-                let path = norm_path(&path_arg(&root)?)?;
-                node_view(store, &root, &path)
-            }
+            "map_overview" | "map_search" | "map_node" => Self::read_view(store, &info, name, args),
             "map_note" => {
                 let path = path_arg(&root)?;
                 let text = opt_str("text")?.unwrap_or("");
@@ -537,6 +1061,22 @@ impl Server {
                 };
                 Some(result_response(id, json!({"content": [{"type": "text", "text": clip(&text, RESULT_CHARS)}], "isError": is_error})))
             }
+            "codemap/read" => match self.codemap_read(params) {
+                Ok(result) => Some(result_response(id, result)),
+                Err(_) => Some(error_response(id, -32602, "cannot read the requested workspace map")),
+            },
+            "codemap/context" => match self.codemap_context(params) {
+                Ok(result) => Some(result_response(id, result)),
+                Err((code, msg)) => Some(error_response(id, code, &msg)),
+            },
+            "codemap/refresh" => match self.codemap_refresh(params) {
+                Ok(result) => Some(result_response(id, result)),
+                Err((code, msg)) => Some(error_response(id, code, &msg)),
+            },
+            "codemap/links" => match self.codemap_links(params) {
+                Ok(result) => Some(result_response(id, result)),
+                Err((code, msg)) => Some(error_response(id, code, &msg)),
+            },
             other => Some(error_response(id, -32601, &format!("method not found: {}", if other.is_empty() { "None" } else { other }))),
         }
     }
@@ -714,5 +1254,19 @@ mod tests {
         assert_eq!(replies[0]["error"]["code"], -32600);
         assert_eq!(replies[1]["error"]["code"], -32700);
         assert_eq!(replies[2], json!({"jsonrpc": "2.0", "id": 7, "result": {}}));
+    }
+
+    #[test]
+    fn codemap_rpc_methods_validate_params_and_reject_secret_session() {
+        let mut server = Server::new(Some("/".into()));
+        let bad_limit = server.handle(&json!({"jsonrpc": "2.0", "id": 1, "method": "codemap/context", "params": {"limit": true}})).unwrap();
+        assert_eq!(bad_limit["error"]["code"], -32602);
+        let bad_paths = server.handle(&json!({"jsonrpc": "2.0", "id": 2, "method": "codemap/links", "params": {"paths": "a.mjs"}})).unwrap();
+        assert_eq!(bad_paths["error"]["code"], -32602);
+        let fake_secret = format!("ghp_{}", "a".repeat(36));
+        let secret_session = server.handle(&json!({"jsonrpc": "2.0", "id": 3, "method": "codemap/refresh", "params": {"session": fake_secret}})).unwrap();
+        assert_eq!(secret_session["error"]["code"], -32602);
+        let bad_bool = server.handle(&json!({"jsonrpc": "2.0", "id": 4, "method": "codemap/refresh", "params": {"full": "yes"}})).unwrap();
+        assert_eq!(bad_bool["error"]["code"], -32602);
     }
 }

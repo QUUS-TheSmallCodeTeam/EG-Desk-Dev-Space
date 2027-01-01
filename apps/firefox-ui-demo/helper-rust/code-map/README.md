@@ -5,7 +5,7 @@
 - 지도 파일은 Python v0와 스키마가 같습니다. 위치도 같은 `<git 공용 폴더>/code-map/map.sqlite`입니다.
 - 명령, hook, MCP 도구도 Python v0와 같습니다.
 - 사용자 컴퓨터에는 git만 있으면 됩니다. python이나 node는 필요 없습니다.
-- 지금 플러그인(`plugins/code-map`)은 아직 Python v0를 씁니다. 이 바이너리로 바꾸는 일은 R4입니다.
+- 지금 플러그인(`plugins/code-map`)은 R4 POSIX 래퍼(`plugins/code-map/bin/code-map`)를 통해 이 러스트 바이너리를 우선 실행하고, 바이너리가 없을 때만 Python v0로 폴백합니다.
 
 ## 빌드
 
@@ -26,10 +26,11 @@ cargo test --release       # 시험 33개(단위 18, 통합 9, 실행 파일 6: 
 ```
 code-map [--cwd DIR] [--json] scan | status | db-path | node [PATH] | search QUERY | note PATH TEXT
                               notes PATH | confirm ID | refresh PATH | export | import FILE | import-wm [FILE]
-                              repo-id | config stop-check [on|off] | codex-config | mcp | hook EVENT
+                              repo-id | config stop-check [on|off] | codex-config | mcp | serve --stdio | hook EVENT
 ```
 
 - `--json`을 붙이지 않으면 Python v0와 같은 글을 출력합니다.
+- `serve --stdio`는 표준 MCP 도구(`tools/list`, `tools/call`)와 EG-Desk 내부용 JSON-RPC(`codemap/context`, `codemap/refresh`, `codemap/links`)를 함께 처리합니다(R2).
 - `notes`, `confirm`, `refresh`는 새로 생긴 명령이고 JSON을 출력합니다.
 - `repo-id`는 개념·코드 연결에 쓸 저장소 id(첫 커밋)를 출력합니다. 얕은 복제에서는 id가 없습니다(설계 §14.7).
 

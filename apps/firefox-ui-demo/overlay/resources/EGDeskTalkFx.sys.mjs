@@ -4,6 +4,7 @@
 // line made in this window comes in softly once (TALKFX_IN_CLASS); the V9-TALKFX CSS block paints both. Look off: every call
 // returns false before any write. Pure: no DOM lookups, no words; timers are handed in by the window (none of this scope's own).
 export const TALKFX_PULSE_CLASS = 'egd-talkfx-pulse';
+export const TALKFX_QUIET_PULSE_CLASS = 'egd-talkfx-quiet-pulse';
 export const TALKFX_IN_CLASS = 'egd-talkfx-in';
 // Lane FXSTRONG: a Board name in a window head that changed. The class is on for the pulse time; the old name (if one was shown)
 // rides in the attribute so the V9-FXSTRONG CSS block can let it leave upward while the new one comes up. Both are taken off together.
@@ -89,9 +90,9 @@ export function createTalkFx({ isOn, setTimer, clearTimer, now = () => Date.now(
       if (elapsed >= TALKFX_PULSE_MS) { marks.delete(id); return false; }
       return show(element, TALKFX_PULSE_CLASS, elapsed, TALKFX_PULSE_MS);
     },
-    pulse(element) {
+    pulse(element, { quiet = false } = {}) {
       if (!on()) return false;
-      return show(element, TALKFX_PULSE_CLASS, 0, TALKFX_PULSE_MS);
+      return show(element, quiet ? TALKFX_QUIET_PULSE_CLASS : TALKFX_PULSE_CLASS, 0, TALKFX_PULSE_MS);
     },
     // name(element, was): the Board name element of a window head is about to show another name; was is the name shown until now ('': none).
     name(element, was = '') {

@@ -774,6 +774,8 @@ test('Zone F3: Memo observer cleans interval on unload; invalid timestamps do no
       extractFn('toggleMemoRelink'),
       extractFn('memoReplyRow'),
       extractFn('renderMemoCard'),
+      extractFn('bindMemoTextHistory'),
+      extractFn('bindMemoSaveFeedback'),
       extractFn('spawnMemoCard'),
       'return { ensureMemoAnchorObserver, toggleMemoRelink, memoReplyRow, renderMemoCard, spawnMemoCard };',
     ].join('\n'),

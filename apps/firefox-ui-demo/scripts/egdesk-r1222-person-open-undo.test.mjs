@@ -105,8 +105,8 @@ function desk() {
     const persistConnectors = () => {}, syncMemoTethers = () => {};
     const lineChanged = ({ before, after }) => {${handler('const controller = CanvasConnectors.createCanvasConnectorController({', ' => {\n        persistConnectors();')}};
     const unlink = (root, choice, close = () => {}, anchor = null, ev = { stopPropagation() {} }) => {${handler("testid: 'memo-unlink'", 'onclick: (ev) => {')}};
-    const dock = (item, kind = 'left') => {${handler("...(item.id === 'shelf' ? { testid: 'file-dock-open' }", 'onclick: () => {')}};
-    const memoTool = () => {${handler("testid: 'design-tool-memo'", 'onclick: () => {')}};
+    const dock = (item, kind = 'left', ev = { currentTarget: null }) => {${handler("...(item.id === 'shelf' ? { testid: 'file-dock-open' }", 'onclick: (ev) => {')}};
+    const memoTool = (ev = { currentTarget: null }) => {${handler("testid: 'design-tool-memo'", 'onclick: (ev) => {')}};
     const duplicate = (card, ev = { stopPropagation() {} }) => {${handler("browserToolbarButton('duplicate', {", 'onclick: (ev) => {')}};
     ${section('  function installDeskCloseShortcut() {', '    // A capturing listener also sees the unload').replace("window.addEventListener('keydown'", "listenUndo('close'")} return onKeyDown; }
     ${['executeRailSearchResult', 'openUrlInBrowserCard', 'spawnBrowserPopup'].map(fn).join('\n')}

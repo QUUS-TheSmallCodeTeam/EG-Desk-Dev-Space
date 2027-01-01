@@ -1,0 +1,322 @@
+{
+  "version": 4,
+  "about": "프로필 저장과 개발 리더, 검증된 관찰 및 MemBrain 쓰기",
+  "pages": [
+    {
+      "id": "protocol/ontology-profile-first-import",
+      "kind": "protocol",
+      "area": "ontology",
+      "rankTier": 4,
+      "docStatus": "Locked",
+      "title": "프로필의 온톨로지를 처음 가져오고 이후 보존하기",
+      "readWhen": "그래프를 다시 빌드해도 열린 온톨로지가 안 바뀌거나 profile 이동과 원본 보존을 확인할 때",
+      "aliases": [
+        "ONTOLOGY_ALREADY_INITIALIZED",
+        "ONTOLOGY_STALE_SEED",
+        "prepareOntologyProfileBinding",
+        "legacy-graph.json"
+      ],
+      "summary": "처음 가져온 뒤에는 프로필 SQLite가 원본이며 seed 편집으로 현재 데이터를 덮지 않는다.",
+      "body": [
+        "- Firefox 프로필의 검증된 경로에서 profile ID가 나오며 ChatGPT 계정과 별도다. overlay 교체 전에 `prepareOntologyProfileBinding`으로 기존 설치 그래프를 보존한다. 경로 이동은 다른 ID다. 실제 SQLite는 고정 Node와 메모리 DB로 런타임 가드를 확인하고 연다.",
+        "- SQLite schema 1과 graph schema 3을 구별한다. 첫 import는 원본 바이트·지문과 그래프 행을 한 transaction에 적으며 동일 seed 재입력은 그대로, 다른 seed는 거절한다. 순환·중복·불일치는 롤백하고 손상된 DB를 재설정하지 않는다.",
+        "- 일반 첫 시작은 graph-only다. Markdown 원본도 보존하려면 첫 초기화 전에 일치하는 그래프와 Markdown 묶음으로 명시 migration해야 한다. 현재 `graphHash`와 원본 `import.graphHash`가 하는 일은 다르다."
+      ],
+      "sources": [
+        {
+          "path": "apps/firefox-ui-demo/docs/ONTOLOGY_SQLITE_STORAGE.md",
+          "headings": [
+            "Canonical boundary",
+            "Runtime and profile scope",
+            "Import, preservation, and failure behavior"
+          ],
+          "sha256": "0ca912ee58805da6334eb486ccbd64656a743cec8eb26e240b6b655262204ddb"
+        }
+      ],
+      "links": [
+        "concept/ontology"
+      ]
+    },
+    {
+      "id": "protocol/ontology-health-read-scope",
+      "kind": "protocol",
+      "area": "ontology",
+      "rankTier": 4,
+      "docStatus": "Locked",
+      "title": "온톨로지 저장소와 열린 창을 따로 확인하기",
+      "readWhen": "일반 health에 baseline이 없거나 어떤 프로필 그래프가 열렸는지 안전하게 확인할 때",
+      "aliases": [
+        "x-egdesk-ontology-profile",
+        "ontology/health",
+        "baseline.sourceMode",
+        "graph-only",
+        "assertPatchedSqliteRuntime"
+      ],
+      "summary": "일반 health에서 준비를 보고, 프로필 전용 health와 실제 창에서 원본과 화면을 각각 확인한다.",
+      "body": [
+        "- 일반 `GET /health`는 sanitized ontology 요지(profileId, ready, sqlite)만 낸다. 초기화·무결성·baseline.sourceMode·원본 문서 수·지문은 프로필과 토큰 헤더를 갖춘 `GET /ontology/health`에서 확인한다. 바인딩 토큰을 출력하거나 주소에 넣지 않는다.",
+        "- `GET /ontology/graph` 역시 해당 프로필과 토큰이 필요하고 잘못된 바인딩이나 없는 저장소를 거절한다. graph-only의 원본 문서 수 0은 정상이다. health 성공 뒤 실제 창의 시간·층·하위 선택에서 정확한 프로필을 확인한다.",
+        "- 미지의 live 경로에 openOntologyStore를 호출하면 새 파일이 생길 수 있다. 보존은 반영된 WAL까지 포함한 일관된 스냅샷을 만든 뒤 확인한다. 열린 DB 파일 하나를 복사해 백업 증거로 쓰지 않는다."
+      ],
+      "sources": [
+        {
+          "path": "apps/firefox-ui-demo/docs/ONTOLOGY_SQLITE_STORAGE.md",
+          "headings": [
+            "Read-only API and verification",
+            "Runtime and profile scope"
+          ],
+          "sha256": "7ecc58a5572585a4f5ebfd85b71810934fcc9c100ca69adf635e7246bfd8b3d2"
+        }
+      ],
+      "links": [
+        "protocol/ontology-profile-first-import",
+        "rule/bridge-engines"
+      ]
+    },
+    {
+      "id": "protocol/wiki-reader-public-checkout",
+      "kind": "protocol",
+      "area": "ontology",
+      "rankTier": 4,
+      "docStatus": "Locked",
+      "title": "개발 위키 리더에서 현재 작업 사본의 공개 기록 보기",
+      "readWhen": "리더가 다른 checkout을 보거나 활동 집계와 실제 훅 수신을 구별할 때",
+      "aliases": [
+        "EGDESK_DEV_WIKI_READER_ROOT",
+        "EGDESK_DEV_WIKI_READER_INDEX",
+        "ontology/wiki-reader",
+        "wikiWorkspaces"
+      ],
+      "summary": "브리지에 지정한 checkout·프로필에서 공개 구성을 가려 읽고 활동 합계와 전달 근거를 구별한다.",
+      "body": [
+        "- 브리지는 READER_ROOT, ONTOLOGY_DIR, ONTOLOGY_PROFILE로 개발 전용 checkout과 프로필을 함께 고정한다. schema 1 개발 위키를 읽을 때는 자기 workspace만 schema 3 읽기 보기로 내고, workspace가 없으면 빈 그래프다.",
+        "- 선택 활동 인덱스는 같은 checkout·온톨로지 경로의 최근 14 UTC 날짜의 공통·Antigravity 훅 집계를 합친다. 조회 시각 표시는 KST이며 시간 슬라이더로 기간을 바꾸지 않는다. 직접 시험도 합계에 들어갈 수 있고 미집계는 미상이다.",
+        "- 합계는 개별 대화 수신, 실행 또는 준수를 증명하지 않는다. 한 대화의 전달은 opt-in reader의 영수증을 본다. 일반 HTML export는 공개 관찰 사본이며 활동 합계를 싣지 않는다."
+      ],
+      "sources": [
+        {
+          "path": "apps/firefox-ui-demo/docs/ONTOLOGY_SQLITE_STORAGE.md",
+          "headings": [
+            "Development wiki reader",
+            "Capability evidence"
+          ],
+          "sha256": "a5d62e2ff5eb6d61735f0bb806be12320dbcfe53c238b94347d94de5aa673a73"
+        }
+      ],
+      "links": [
+        "concept/ontology",
+        "protocol/ontology-health-read-scope"
+      ]
+    },
+    {
+      "id": "protocol/wiki-reader-evidence-comparison",
+      "kind": "protocol",
+      "area": "ontology",
+      "rankTier": 4,
+      "docStatus": "Locked",
+      "title": "리더에서 두 관찰 시점과 기기 구성을 견주기",
+      "readWhen": "비교 손잡이와 시간 슬라이더가 어떤 관찰을 짝짓고 여러 기기에는 왜 빠지는지 볼 때",
+      "aliases": [
+        "위 블록을 그때로",
+        "보던 기록으로",
+        "리더 비교 손잡이",
+        "recorded composition"
+      ],
+      "summary": "사용자가 고른 관찰을 비교하며 시간 일치만으로 기기 연속성을 만들지 않는다.",
+      "body": [
+        "- 시간 슬라이더·방향키로 기록을 고른다. 수신·인용에서 위 블록을 그때로 누르면 그 시각 이하로 검증된 최신 설정을 연다. 동률이나 빠진 기록은 미상으로 두며 수신 시각만으로 실제 설정·기기를 귀속하지 않는다.",
+        "- 여섯 점을 눌러 대상 시점·설정을 고르거나 끌어다 놓는다. 키보드는 Space, 방향키, Space이며 Esc는 취소다. 비교 태그를 빼거나 되돌리기를 누르면 출처 자리로 돌아가고 설정은 그대로다.",
+        "- 여러 물리 host가 한 장면에 있으면 각 기기와 가상 부품을 같은 열에 투영한다. 소속이 미정이거나 기기를 가로지르는 runs_on은 열지 않는다. 여러 host의 기록에는 단일 설정 소유가 없으므로 비교 손잡이와 활성/승인 겹쳐 보기를 제공하지 않는다."
+      ],
+      "sources": [
+        {
+          "path": "apps/firefox-ui-demo/docs/ONTOLOGY_SQLITE_STORAGE.md",
+          "headings": [
+            "Development wiki reader"
+          ],
+          "sha256": "07f979eb9fbe4bf824fabacedc60b6f0c1188f2effe31c1bbe2cd67e2d6e46ea"
+        }
+      ],
+      "links": [
+        "protocol/wiki-reader-public-checkout",
+        "protocol/ontology-coupled-plane-camera"
+      ]
+    },
+    {
+      "id": "protocol/ontology-capability-evidence-grades",
+      "kind": "protocol",
+      "area": "ontology",
+      "rankTier": 4,
+      "docStatus": "Locked",
+      "title": "위키 훅의 선언과 설치·신뢰·실행을 각자 확인하기",
+      "readWhen": "Codex, Claude, Antigravity의 설정 또는 실행 관찰을 근거로 capability 상태를 등록할 때",
+      "aliases": [
+        "inspectHookSettings",
+        "recordCapability",
+        "sourceConflicts",
+        "claim_vs_observation",
+        "workspace-settings",
+        "위키 훅 명령",
+        "훅 실행 증거"
+      ],
+      "summary": "문서 주장과 기기 관찰을 별도 행으로 보관하고 같은 범위의 현재 근거만 견준다.",
+      "body": [
+        "- `GET /ontology/capabilities`는 graphHash와 records·conflicts·sourceConflicts를 준다. 같은 graphHash로 POST inspectHooks를 보내면 선언만 읽는다. 설치·신뢰·지원·실행은 각각 근거가 필요하다. HTTP record는 정의·문서 주장·계획용이고 실측은 신뢰된 호스트에서 한다.",
+        "- checkout·대상·공급자·판·환경·aspect·layer에 맞춘 subject에 UTC 시각, 출처 지문, yes/no/unknown을 기록한다. 현재 선언이나 README 파일이 바뀌거나 없어지면 stale을 표시해 현재 충돌에서 뺀다.",
+        "- 현재 source별 최신 근거에서 알려진 상태가 서로 반대일 때만 충돌이다. 계획·과거·모의·unknown은 뺀다. 원래 행은 사라지지 않으며 클라이언트의 JSON 보고서만으로 호스트 측정 바인딩을 얻지 않는다.",
+        "- 작업 폴더에서 capability-sync로 이 Mac의 기기와 macOS, Codex·Claude·Antigravity의 훅 설정을 확인한다. --ontology-dir와 --profile로 개발용 온톨로지를 함께 지정하고, --apply를 붙이면 관측으로 남긴다.",
+        "- --codex-list는 새 Codex 서버가 그 작업 폴더에 나열한 훅 수, 신뢰하는 수, 활성화한 수를 설정과 따로 잰다. 조회가 불완전하면 이전 관측을 지킨다. 두 검사 모두 신뢰를 부여하지 않는다. 대화가 받은 글은 해당 차례의 근거에서 확인한다."
+      ],
+      "sources": [
+        {
+          "path": "apps/firefox-ui-demo/docs/ONTOLOGY_SQLITE_STORAGE.md",
+          "headings": [
+            "Capability evidence"
+          ],
+          "sha256": "3da56a540e852047d5be1bb1ea663eaf7e89addfacbe96bfbe661a95ca48f032"
+        }
+      ],
+      "links": [
+        "protocol/wiki-reader-public-checkout"
+      ]
+    },
+    {
+      "id": "protocol/ontology-proof-composition",
+      "kind": "protocol",
+      "area": "ontology",
+      "rankTier": 4,
+      "docStatus": "Locked",
+      "title": "계획의 각 부분을 뒤에 잰 관찰과 비교하기",
+      "readWhen": "실행 계획을 완료라고 볼지, 이전 근거와 새 구성을 연결하거나 철회할 때",
+      "aliases": [
+        "recordCapabilitySnapshot",
+        "planComparison",
+        "planStatus",
+        "verified_absent",
+        "bindHostObservation"
+      ],
+      "summary": "같은 역할·범위의 나중 실측에서만 계획의 부분별 결과를 확인한다.",
+      "body": [
+        "- 호스트의 recordCapabilitySnapshot에서 역할 키와 앞선 부모 키, 증거 ID 또는 같은 시점의 관찰을 하나 지정한다. 새 관찰과 snapshot은 graphHash·transaction·undo를 공유한다. 모의·문서 주장·private·낡은 자료는 실측 부분에 쓰지 않는다.",
+        "- 공개 리더는 실제 증거를 읽을 때마다 확인한다. 같은 역할과 범위에서 뒤에 관찰한 yes는 matched, no는 verified_absent, 그 밖은 unobserved다. 계획의 실행 role은 runtime 관찰이 필요하고 비교할 나중 구성이 없으면 집계를 생략한다.",
+        "- 취소한 계획은 기록에 남으며 수정은 새 계획으로, 성과는 별도 관찰로 적는다. 다른 공개 구성이 참조한 근거를 대체해도 그 구성을 자동 갱신하지 않는다. 조건에 맞는 새 증거로 다시 연결한다."
+      ],
+      "sources": [
+        {
+          "path": "apps/firefox-ui-demo/docs/ONTOLOGY_SQLITE_STORAGE.md",
+          "headings": [
+            "Capability evidence"
+          ],
+          "sha256": "3da56a540e852047d5be1bb1ea663eaf7e89addfacbe96bfbe661a95ca48f032"
+        }
+      ],
+      "links": [
+        "protocol/ontology-capability-evidence-grades"
+      ]
+    },
+    {
+      "id": "protocol/membrain-transition-confirmation",
+      "kind": "protocol",
+      "area": "ontology",
+      "rankTier": 4,
+      "docStatus": "Locked",
+      "title": "보고한 계획 완료나 변경을 확인 받고 반영하기",
+      "readWhen": "계획을 완료·취소·변경했다고 말했을 때 제안 줄, 적용, 되돌리기를 고칠 때",
+      "aliases": [
+        "EGDESK_MEMBRAIN_ONTOLOGY",
+        "applySnapshotTransition",
+        "membrainLog",
+        "ONTOLOGY_CHANGED_SINCE"
+      ],
+      "summary": "판정 후 확인을 받고 현재 그래프와 원래 대화를 다시 대조한 뒤 한 거래에 기록한다.",
+      "body": [
+        "- 기본 꺼짐 스위치의 propose는 0.80 전이 기준의 후보를 확인 문구로 제안하며 저장하지 않는다. 사람이 같은 대화에서 confirm하면 202 작업이 시작된다. 필요 문장은 그 대화의 비공개 구독 턴에서 만들고 호스트가 검증한다.",
+        "- 완료는 열린 planned를 present/observed로, 전 현재를 past/superseded로 바꾼다. 취소는 past/cancelled, 변경은 계획의 문장과 유효한 구조를 같은 자리에서 고친다. snapshot·문서·occurrence ID는 유지한다. 권한·그래프 지문이 안 맞거나 작업 실패면 쓰지 않는다.",
+        "- 변경 200건을 membrainLog에 남긴다. 여전히 그 변경이 쓴 상태일 때만 되돌리고 이미 적용된 같은 제안은 다시 쓰지 않는다. 취소한 확인 줄의 화면 숨김은 현재 메모리에만 있다."
+      ],
+      "sources": [
+        {
+          "path": "apps/firefox-ui-demo/docs/ONTOLOGY_SQLITE_STORAGE.md",
+          "headings": [
+            "MemBrain write path (flag `EGDESK_MEMBRAIN_ONTOLOGY`, default off)"
+          ],
+          "sha256": "5a50fc8daa127b78d5e69becd5e11e4ca06291cd790b2797bffa848cf559f366"
+        }
+      ],
+      "links": [
+        "protocol/decision-model",
+        "concept/ontology"
+      ]
+    },
+    {
+      "id": "protocol/ontology-seed-roundtrip",
+      "kind": "protocol",
+      "area": "ontology",
+      "rankTier": 4,
+      "docStatus": "Locked",
+      "title": "Ontology SQLite 사본을 Markdown seed로 내보내고 검증하기",
+      "readWhen": "개발 도구에서 DB 사본과 seed 폴더의 그래프 차이, 의미 비교, 동일 revision에만 적용하는 import를 확인할 때.",
+      "aliases": [
+        "egdesk-ontology-seed-export",
+        "egdesk-ontology-compare-cli",
+        "egdesk-ontology-seed-import",
+        "planSeedImport"
+      ],
+      "summary": "Ontology 개발 도구는 DB 사본에서 새 폴더로 내보내고, 기존 DB 사본의 차이를 미리 본 뒤 같은 graphHash에 적용한다.",
+      "body": [
+        "- 개발 도구에서 SQLite 사본을 새 폴더로 export한다. 비교는 구조와 주제별 시점·상태·continues_from·개념 대응을 분리하며 본문 의미까지 판정하지 않는다. exit 3은 구조만 통과하고 의미는 미검증이다.",
+        "- import는 이미 있는 DB만 받고 먼저 차이만 보여 준다. apply 시 예상 graphHash를 다시 확인하고 변경을 seed_import 한 건으로 기록한다. 장소·개인 기록·fact처럼 seed가 담지 못하는 행은 보존한다.",
+        "- 기존 변화가 만든 행이나 참조 중인 행의 삭제에는 별도 allow-remove가 필요하다. 되돌리기는 이전 행과 원본 배치 순서를 복원한다. 대화 중의 저장이나 최초 seed 초기화로 이 과정을 대신하지 않는다."
+      ],
+      "sources": [
+        {
+          "path": "apps/firefox-ui-demo/docs/ONTOLOGY_SQLITE_STORAGE.md",
+          "headings": [
+            "Seed export and semantic comparison (development tools)",
+            "Seed import into a live database (round l, L122; development tool)"
+          ],
+          "sha256": "1860fdc9f209c3ff4d0a3c19ab23f9bdf1f2bffdcd0bc5f2703e8957b98640dd"
+        }
+      ],
+      "links": [
+        "protocol/ontology-profile-first-import",
+        "protocol/portable-bundle-import"
+      ]
+    },
+    {
+      "id": "rule/ontology-agent-scope-forgetting",
+      "kind": "rule",
+      "area": "ontology",
+      "rankTier": 4,
+      "docStatus": "Locked",
+      "title": "Agent 개인 기억을 읽고 지울 때 공용 기록의 경계",
+      "readWhen": "개인 fact를 잊으면서 공용에 같은 사실이 남았을 때, 하나의 Agent만 볼 내용을 고를 때",
+      "aliases": [
+        "EGDESK_ONTOLOGY_AGENT_SCOPE",
+        "pendingSharedForbid",
+        "sameCommonFactIds",
+        "sharedForbidConfirmed"
+      ],
+      "summary": "실행에 연결된 소유 Agent의 기록과 공용 기록을 허용 범위 안에서 따로 처리한다.",
+      "body": [
+        "- 기본 꺼짐 scope를 켜면 Agent turn은 공용 노드와 자기 `agentProfileId`의 노드만 고른다. 잘못된 scope는 아무에게도 주지 않는다. Agent는 실행 바인딩에서 구하고 사용자 문장으로 지정하지 않는다. 저장 확인에서 promote를 고르면 공용으로 쓴다.",
+        "- MEMBRAIN_AUTO를 함께 켠 1:1 방에서 같은 공용 fact가 있으면 개인 행을 먼저 삭제하고 공용도 지울지 묻는다. 다중 Agent Board에서는 이 경로를 쓰지 않으며 기존 공용 전용 fact도 건드리지 않는다.",
+        "- 공용 삭제는 확인 질문으로 정상 종료한 뒤 같은 Agent에게 보내는 바로 다음 명시 답만 받는다. 대기는 10분 메모리에 남기고 fact 원문은 넣지 않는다. 방 삭제 때 취소한다."
+      ],
+      "sources": [
+        {
+          "path": "apps/firefox-ui-demo/docs/ONTOLOGY_SQLITE_STORAGE.md",
+          "headings": [
+            "Round l overview (2026-12-01; every flag default off; no schema or user_version change)",
+            "Creation, second step (round l, L114)"
+          ],
+          "sha256": "f56dc0be0f3a39feb32e94a32783ffe62d6ad0ae6b894433a82cefc4e468f2d7"
+        }
+      ],
+      "links": [
+        "protocol/agent-llm-wiki",
+        "protocol/membrain-transition-confirmation"
+      ]
+    }
+  ]
+}

@@ -3,6 +3,7 @@ import { spawnSync } from 'node:child_process'
 import fs from 'node:fs'
 import path from 'node:path'
 import test from 'node:test'
+import { pathToFileURL } from 'node:url'
 import { capabilityWorkspace, planCapabilityChange } from '../../../apps/firefox-ui-demo/helper/egdesk-ontology-capabilities.mjs'
 import { currentPromptTrace, recoverCurrentConditions } from '../../../apps/firefox-ui-demo/helper/egdesk-ontology-prompt-trace.mjs'
 import { openOntologyStore } from '../../../apps/firefox-ui-demo/helper/egdesk-ontology-store.mjs'
@@ -11,7 +12,7 @@ import { promptDigest } from '../src/prompt-trace.mjs'
 import { capabilityDeliveryScope, REPO_MARKERS } from '../src/readers.mjs'
 import { storagePaths } from '../src/schema.mjs'
 import { openDevWikiStore } from '../src/store.mjs'
-import { fakeSecrets, isolatedEnv, tempDir, WRAPPER } from './helpers.mjs'
+import { fakeSecrets, isolatedEnv, PLUGIN_ROOT, tempDir, WRAPPER } from './helpers.mjs'
 
 // Only synthetic material lives in the temporary CODEX_HOME, including the
 // checkout, pinned profile and private wiki store. The UTC day differs in KST.
@@ -698,7 +699,7 @@ test('이전 위치에 누락·혼합·예약·다른 턴이 있거나 최근 �
 
 // The real CLI uses the system clock and a 14-day window. Only these fixtures
 // need a recent session. The repository markers require no Git commands.
-function readerFixture(t, { consent = true, withSteers = false } = {}) {
+function readerFixture(t, { consent = true, withSteers = false, withFirstImage = false } = {}) {
   const createdAt = Date.now() - 60_000
   const f = fixture(t, createdAt)
   const { home, root, env, store } = f
@@ -722,6 +723,7 @@ function readerFixture(t, { consent = true, withSteers = false } = {}) {
   try { ontology.importGraph(graph) } finally { ontology.close() }
 
   const part = f.prompt(1)
+  if (withFirstImage) addFirstImageEvidence(part)
   const token = fakeSecrets().google
   part.rows.at(-1).payload.output += ' ' + token
   // Give the private offset a distinctive value even if a serializer renames the field.
@@ -760,9 +762,10 @@ function readerFixture(t, { consent = true, withSteers = false } = {}) {
     }
     assert.ok(!/[a-f0-9]{32}|[a-f0-9]{8}-[a-f0-9]{4}-7[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}|\.sqlite\b/i.test(text))
   }
-  function run(...args) {
-    const result = spawnSync(WRAPPER, ['decision-session', 'reader', ...args], {
-      cwd: root, env: { ...env, TMPDIR: home, PATH: '/usr/bin:/bin' }, encoding: 'utf8', timeout: 15_000,
+  function cli(args, { command = [WRAPPER], cwd = root, extra } = {}) {
+    const [bin, ...first] = command
+    const result = spawnSync(bin, [...first, 'decision-session', ...args], {
+      cwd, env: { ...env, TMPDIR: home, PATH: '/usr/bin:/bin', ...extra }, encoding: 'utf8', timeout: 15_000,
     })
     assert.ifError(result.error)
     checkPublic(result.stdout)
@@ -771,13 +774,14 @@ function readerFixture(t, { consent = true, withSteers = false } = {}) {
     for (const [file, bytes] of before) assert.ok(fs.readFileSync(file).equals(bytes), '원본 저장소 또는 대화가 변경됨')
     return result
   }
-  function refuse(reason, ...args) {
-    const result = run(...args)
+  const run = (...args) => cli(['reader', ...args])
+  function refused(reason, result) {
     assert.equal(result.status, 1)
     assert.equal(result.stdout, '')
     assert.match(result.stderr, reason)
   }
-  return { root, part, inputs, run, refuse, checkPublic, file: path.join(home, 'private-reader-copy.html') }
+  const refuse = (reason, ...args) => refused(reason, run(...args))
+  return { root, home, env, part, inputs, cli, run, refuse, refused, checkPublic, file: path.join(home, 'private-reader-copy.html') }
 }
 
 test('decision-session reader는 동의한 대화의 시각과 공개 구성만 소유자 전용 새 파일로 저장한다', t => {
@@ -871,6 +875,112 @@ test('decision-session reader는 동의를 거둔 뒤에도 남아 있는 대화
   const { refuse, file } = readerFixture(t, { consent: false })
   refuse(/동의/, file)
   assert.equal(fs.existsSync(file), false)
+})
+
+test('decision-session reader는 상위 폴더 표시나 링크를 거친 폴더에 사본을 쓰지 않는다', t => {
+  const { home, refuse, file } = readerFixture(t)
+  const folder = path.join(home, 'real'), alias = path.join(home, 'alias'), name = path.basename(file)
+  fs.mkdirSync(folder)
+  fs.symlinkSync(folder, alias, 'dir')
+  for (const target of [folder + '/../' + name, folder + '/./' + name, folder + '//' + name, alias + '/' + name, alias + '/../' + name]) {
+    refuse(/실제 폴더/, target)
+    refuse(/실제 폴더/, '--sequence', target)
+  }
+  assert.deepEqual(fs.readdirSync(folder), [])
+  assert.equal(fs.existsSync(file), false)
+})
+
+test('decision-session reader는 그리는 사이 폴더가 링크로 바뀌면 저장 직전에 멈춘다', t => {
+  const { home, cli, refused, file } = readerFixture(t)
+  const folder = path.join(home, 'real'), elsewhere = path.join(home, 'elsewhere')
+  fs.mkdirSync(folder)
+  fs.mkdirSync(elsewhere)
+  const preload = [
+    "import { registerHooks } from 'node:module'",
+    "import { rmdirSync, symlinkSync } from 'node:fs'",
+    "registerHooks({ load(url, context, next) {",
+    "  if (url.endsWith('/egdesk-ontology-reader-export.mjs')) {",
+    "    rmdirSync(process.env.FIXTURE_FOLDER)",
+    "    symlinkSync(process.env.FIXTURE_ELSEWHERE, process.env.FIXTURE_FOLDER, 'dir')",
+    "  }",
+    "  return next(url, context)",
+    "} })",
+  ].join('\n')
+  refused(/실제 폴더/, cli(['reader', path.join(folder, path.basename(file))], {
+    command: [process.execPath, '--no-warnings', '--import', 'data:text/javascript,' + encodeURIComponent(preload), path.join(PLUGIN_ROOT, 'bin/egdesk-dev-wiki.mjs')],
+    extra: { FIXTURE_FOLDER: folder, FIXTURE_ELSEWHERE: elsewhere },
+  }))
+  assert.equal(fs.lstatSync(folder).isSymbolicLink(), true, '그리는 도중에 실제로 바뀌었다')
+  assert.deepEqual(fs.readdirSync(elsewhere), [])
+})
+
+test('decision-session reader는 공개 구성을 그리지 못하면 경로와 스택 없이 까닭만 알린다', t => {
+  const { cli, refused, file } = readerFixture(t)
+  const preload = [
+    "import { registerHooks } from 'node:module'",
+    "registerHooks({ load(url, context, next) {",
+    "  if (!url.endsWith('/egdesk-ontology-reader-export.mjs')) return next(url, context)",
+    "  return { format: 'module', shortCircuit: true, source: 'export const renderWikiConversationSnapshot = ({ env }) => { throw new Error(env.EGDESK_DEV_WIKI_READER_ROOT + \"/private.sqlite\") }' }",
+    "} })",
+  ].join('\n')
+  const result = cli(['reader', file], { command: [process.execPath, '--no-warnings', '--import', 'data:text/javascript,' + encodeURIComponent(preload), path.join(PLUGIN_ROOT, 'bin/egdesk-dev-wiki.mjs')] })
+  refused(/^egdesk-dev-wiki: 사본에 넣을 공개 구성을 읽지 못했어요[^\n]*\n$/, result)
+  assert.equal(fs.existsSync(file), false)
+})
+
+test('decision-session은 읽기 전용에서 조회만 허용하고 저장소와 대화 기록에 한 바이트도 쓰지 않는다', t => {
+  const { cli, refused, file, env, root } = readerFixture(t)
+  const extra = { EGDESK_DEV_WIKI_READONLY: 'on' }
+  const read = (args, options) => {
+    const result = cli(args, options)
+    assert.equal(result.status, 0, result.stderr)
+    return JSON.parse(result.stdout)
+  }
+  // cli가 부를 때마다 색인, 정본, 온톨로지와 대화 기록의 목록과 바이트를 앞뒤로 견준다.
+  assert.deepEqual(read(['status'], { extra }), { optedIn: true, enabled: false, source: 'off' }, '저장된 동의는 보이고 결정 모델은 꺼져 있다')
+  for (const args of [['trace'], ['trace', '--sequence']]) {
+    const seen = read(args, { extra })
+    assert.equal(seen.status, 'available')
+    assert.deepEqual(seen, read(args), '쓰기가 되는 환경의 조회와 같다')
+  }
+  assert.deepEqual(read(['recover'], { extra }), read(['recover']))
+  for (const args of [['on'], ['off'], ['recover', '--apply', 'a'.repeat(64)]]) refused(/읽기 전용에서는 대화 설정/, cli(args, { extra }))
+  for (const args of [['reader', file], ['reader', '--sequence', file]]) refused(/읽기 전용에서는 개인용 사본/, cli(args, { extra }))
+  assert.equal(fs.existsSync(file), false)
+  // 다른 프로세스가 색인을 열어 두어 WAL이 남아 있어도 데이터베이스와 WAL은 그대로다.
+  const { indexPath, mainPath } = storagePaths(env)
+  const writer = openDevWikiStore({ env })
+  try {
+    writer.rootKey = rootKeyOf(root)
+    writer.setCodexPromptOptIn('another-session', true)
+    const bytes = () => [indexPath, indexPath + '-wal', mainPath].map(name => fs.readFileSync(name).toString('base64'))
+    const before = bytes()
+    assert.ok(before[1].length > 0)
+    for (const action of ['status', 'trace', 'recover']) {
+      const result = spawnSync(WRAPPER, ['decision-session', action], { cwd: root, env: { ...env, ...extra }, encoding: 'utf8' })
+      assert.equal(result.status, 0, result.stderr)
+      assert.deepEqual(bytes(), before, action)
+    }
+  } finally { writer.close() }
+})
+
+test('decision-session은 읽기 전용에서 색인이 없으면 만들지 않고 확인할 수 없다고 답한다', t => {
+  const { cli, home, root } = readerFixture(t)
+  const empty = path.join(home, 'empty-data')
+  const extra = { EGDESK_DEV_WIKI_READONLY: 'on', EGDESK_DATA_DIR: empty }
+  for (const [action, expected] of [['status', { status: 'unavailable' }], ['trace', { status: 'unavailable', entries: [] }], ['recover', { status: 'unavailable' }]]) {
+    const result = cli([action], { extra })
+    assert.equal(result.status, 0, result.stderr)
+    assert.deepEqual(JSON.parse(result.stdout), expected)
+  }
+  assert.equal(fs.existsSync(empty), false)
+  // 저장소 밖에서 불러도 EGDESK_DEV_WIKI_ROOT의 작업 폴더를 본다. 지정이 없으면 거절한다.
+  const outside = path.join(home, 'outside')
+  fs.mkdirSync(outside)
+  assert.match(cli(['status'], { cwd: outside }).stderr, /작업 폴더/)
+  const status = cli(['status'], { cwd: outside, extra: { EGDESK_DEV_WIKI_READONLY: 'on', EGDESK_DEV_WIKI_ROOT: root } })
+  assert.equal(JSON.parse(status.stdout).optedIn, true)
+  assert.equal(JSON.parse(cli(['trace'], { cwd: outside, extra: { EGDESK_DEV_WIKI_ROOT: root } }).stdout).status, 'available')
 })
 
 // Both pins use the same temporary checkout, consent and host rollout.
@@ -1220,10 +1330,11 @@ test('decision-session recover는 검토한 조건만 원래 시각으로 한 �
   // An upgrade from the previous store has no fence for the active task.
   db.exec('DELETE FROM session_condition_fences')
   db.close()
+  const call = (args,extra) => spawnSync(WRAPPER,['decision-session','recover',...args],{
+    cwd:f.root,env:{...f.env,TMPDIR:f.home,PATH:'/usr/bin:/bin',...extra},encoding:'utf8',timeout:15000,
+  })
   function run(...args) {
-    const r = spawnSync(WRAPPER,['decision-session','recover',...args],{
-      cwd:f.root,env:{...f.env,TMPDIR:f.home,PATH:'/usr/bin:/bin'},encoding:'utf8',timeout:15000,
-    })
+    const r = call(args)
     assert.equal(r.status,0,r.stderr)
     for (const token of [session,f.home,f.root,f.first,f.scope,question,title,context,'fixture-private-']) {
       assert.ok(!r.stdout.includes(token))
@@ -1232,6 +1343,18 @@ test('decision-session recover는 검토한 조건만 원래 시각으로 한 �
   }
   const candidate = run()
   assert.equal(candidate.status,'candidate')
+  // 읽기 전용에서는 같은 후보를 보여 주지만 확인값이 맞아도 저장하지 않는다.
+  const readonly = {EGDESK_DEV_WIKI_READONLY:'on'}
+  const saved = () => fs.readdirSync(storagePaths(f.env).rootDir).sort().map(name =>
+    [name,fs.readFileSync(path.join(storagePaths(f.env).rootDir,name)).toString('base64')])
+  const bytes = saved()
+  const preview = call([],readonly)
+  assert.equal(preview.status,0,preview.stderr)
+  assert.deepEqual(JSON.parse(preview.stdout),candidate)
+  const blocked = call(['--apply',candidate.proof],readonly)
+  assert.deepEqual([blocked.status,blocked.stdout],[1,''])
+  assert.match(blocked.stderr,/읽기 전용/)
+  assert.deepEqual(saved(),bytes)
   assert.deepEqual(run('--apply','a'.repeat(64)),{status:'unavailable'})
   assert.deepEqual(run('--apply',candidate.proof),{status:'restored',deadline:true,tier:true})
   assert.deepEqual(run('--apply',candidate.proof),{status:'unchanged'})
@@ -1382,6 +1505,67 @@ test('후속 사건 안내 뒤 같은 본문의 응답과 첫 외부 요청·반
   }
   assert.deepEqual(measure(...speech, call, output, event(16, 'user_message', { message: question })),
     { ...expected, returnedAt: output.timestamp })
+})
+
+test('후속 사건 내부 명령의 파일 URL은 작업 폴더와 앱 저장소 루트에서만 외부 요청과 반환을 잇는다', () => {
+  const { measure, options, call, output, nested } = followingFixture()
+  const here = pathToFileURL(options.cwd).href
+  const checkout = pathToFileURL(path.resolve(import.meta.dirname, '../../..')).href
+  const request = { requestedAt: call.timestamp, requestKind: 'other' }
+  const command = cwd => nested('CommandExecution', { source: 'unified_exec_startup', cwd })
+  for (const cwd of [here, checkout]) {
+    const inner = command(cwd)
+    assert.deepEqual(measure(call, inner), request)
+    assert.deepEqual(measure(call, inner, output), { ...request, returnedAt: output.timestamp })
+  }
+  for (const [label, change] of [
+    ['작업 폴더 하위', p => { p.item.cwd = here + '/sub' }],
+    ['저장소 하위', p => { p.item.cwd = checkout + '/apps' }],
+    ['다른 루트', p => { p.item.cwd = pathToFileURL(options.cwd + '-other').href }],
+    ['비정규 경로', p => { p.item.cwd = here + '/sub/..' }],
+    ['외부 URL', p => { p.item.cwd = 'https://example.invalid/checkout' }],
+    ['명령 출처 누락', p => { delete p.item.source }],
+    ['다른 대화', p => { p.thread_id = uuid(born, 71) }],
+    ['다른 턴', p => { p.turn_id = uuid(born, 72) }],
+    ['외부 요청 ID 재사용', p => { p.item.id = call.payload.call_id }],
+    ['요청 전 시작', p => { p.started_at_ms = Date.parse(call.timestamp) - 1 }],
+    ['기록 뒤 완료', p => { p.completed_at_ms++ }],
+  ]) {
+    const inner = command(here)
+    change(inner.payload)
+    assert.equal(measure(call, inner, output), null, label)
+  }
+  const mcp = nested('McpToolCall', { server: 'local', tool: 'read', status: 'completed', cwd: here })
+  assert.equal(measure(call, mcp, output), null)
+  mcp.payload.item.source = 'unified_exec_startup'
+  assert.equal(measure(call, mcp, output), null)
+})
+
+test('후속 사건 시간 안내 뒤의 진행 신호는 발화로 세지 않고 검증된 외부 요청과 반환만 남긴다', () => {
+  const { measure, clock, event, call, output, prefix } = followingFixture()
+  const start = Date.parse(clock.timestamp)
+  const progress = event(10, 'item_completed', {
+    started_at_ms: start, completed_at_ms: start + 1,
+    item: { type: 'Reasoning', id: 'rs_fixture1', summary_text: [], raw_content: [] },
+  })
+  const request = { requestedAt: call.timestamp, requestKind: 'other' }
+  assert.equal(measure(clock, progress), null)
+  assert.deepEqual(measure(clock, progress, call), request)
+  assert.deepEqual(measure(clock, progress, call, output), { ...request, returnedAt: output.timestamp })
+  assert.equal(measure(clock, progress, progress, call, output), null)
+  for (const [label, change] of [
+    ['다른 대화', p => { p.thread_id = uuid(born, 73) }],
+    ['다른 턴', p => { p.turn_id = uuid(born, 74) }],
+    ['대화 누락', p => { delete p.thread_id }],
+    ['완료 아님', p => { p.type = 'item_started' }],
+    ['식별자 누락', p => { delete p.item.id }],
+    ['수신 전 시작', p => { p.started_at_ms = Date.parse(prefix[3].timestamp) - 1 }],
+    ['기록 뒤 완료', p => { p.completed_at_ms++ }],
+  ]) {
+    const invalid = structuredClone(progress)
+    change(invalid.payload)
+    assert.equal(measure(clock, invalid, call, output), null, label)
+  }
 })
 
 test('후속 사건 함수 요청 뒤의 응답을 구분하고 내부 작업자 활동은 외부 반환으로 세지 않는다', () => {
@@ -1793,4 +1977,407 @@ test('request boundary · 일반 요청의 중복 timestamp가 역행을 가리�
   assert.deepEqual(read(valid), [{ ...next.matched, following }, earlier])
   const duplicate = valid.replace(/^\{/, '{"timestamp":"' + first.matched.receivedAt + '",')
   assert.deepEqual(read(duplicate), [next.matched, earlier])
+})
+
+function attachTraceImage(part, image_url = 'data:image/png;base64,QUJD') {
+  part.rows[0].payload.content.push({ type:'input_image', image_url, detail:'original' })
+  part.rows[1].payload.item.content.push({ type:'image', image_url })
+}
+
+test('이미지 첨부 · 두 행이 합쳐서 384KiB를 넘어도 이미 읽은 범위 안에서 수신과 다음 발화를 확인한다', t => {
+  const f = fixture(t)
+  const first = steer(f, 1), next = steer(f, 2)
+  attachTraceImage(next, 'data:image/png;base64,' + 'QUJD'.repeat(56 * KiB))
+  const pair = next.rows.slice(0, 2)
+  assert.ok(pair.every(row => Buffer.byteLength(jsonl([row])) < 512 * KiB))
+  assert.ok(Buffer.byteLength(jsonl(pair)) > 384 * KiB)
+  first.prepare(Buffer.byteLength(jsonl([f.meta])))
+  next.prepare(Buffer.byteLength(jsonl([f.meta, ...first.rows])))
+  const [agent, reply] = f.prompt(2).rows.slice(9, 11)
+  agent.payload.turn_id = next.rows[1].payload.turn_id
+  f.write([...first.rows, ...next.rows, agent, reply])
+  assert.deepEqual(f.read(), available(next.matched, first.matched))
+  const read = () => currentPromptTrace({ env:f.env, root:f.root, store:f.store, now:born + 60_000, includeSequence:true })
+  const result = read()
+  assert.deepEqual(result.entries, [
+    { ...next.matched, following:{ replyAt:reply.timestamp } },
+    { ...first.matched, following:{ nextSubmittedAt:next.matched.submittedAt } },
+  ])
+  const output = JSON.stringify(result)
+  for (const value of ['image_url', 'data:image', 'QUJD', question, title, '첨부 본문']) assert.ok(!output.includes(value))
+
+  // The same pair now straddles the end of the only earlier read span.
+  appendWindow(f.file, [], tailBytes)
+  assert.deepEqual(read().entries, [next.prepared, first.matched])
+})
+
+test('이미지 첨부 · 입력과 완료의 본문, 한 장의 인라인 이미지와 개발자 안내가 모두 맞아야 한다', t => {
+  const f = fixture(t)
+  const first = steer(f, 1), next = steer(f, 2)
+  attachTraceImage(next)
+  first.prepare(Buffer.byteLength(jsonl([f.meta])))
+  next.prepare(Buffer.byteLength(jsonl([f.meta, ...first.rows])))
+  const read = rows => requestBoundarySequence(f, [...first.rows, ...rows])
+  assert.deepEqual(read(next.rows)[0], next.matched)
+  for (const [label, change] of [
+    ['이미지 불일치', (a, b) => { b[1].image_url = 'data:image/png;base64,QUJE' }],
+    ['입력에서 생략', a => a.pop()],
+    ['완료에서 생략', (a, b) => b.pop()],
+    ['같은 외부 링크', (a, b) => { a[1].image_url = b[1].image_url = 'https://example.invalid/image.png' }],
+    ['순서 뒤바뀜', (a, b) => { a.reverse(); b.reverse() }],
+    ['두 장', (a, b) => { a.push(a[1]); b.push(b[1]) }],
+    ['다른 상세 수준', a => { a[1].detail = 'auto' }],
+    ['다른 완료 본문', (a, b) => { b[0].text += '다른 입력' }],
+    ['다른 개발자 안내', (a, b, wiki) => { wiki[0].text += '다른 안내' }],
+  ]) {
+    const rows = structuredClone(next.rows)
+    change(rows[0].payload.content, rows[1].payload.item.content, rows[2].payload.content)
+    assert.deepEqual(read(rows), [next.prepared, first.matched], label)
+  }
+})
+
+test('이미지 첨부 · 위임 완료 알림에 이미지를 덧붙이면 정상 알림이나 직접 수신으로 인정하지 않는다', t => {
+  const f = fixture(t)
+  const first = steer(f, 1), copy = steer(f, 2, batchNotice), notice = priorCompletion(f, 3, batchNotice)
+  attachTraceImage(copy)
+  const prefix = [...first.rows, ...copy.rows]
+  first.prepare(Buffer.byteLength(jsonl([f.meta])))
+  copy.prepare(Buffer.byteLength(jsonl([f.meta, ...first.rows])))
+  notice.prepare(Buffer.byteLength(jsonl([f.meta, ...prefix])))
+  f.write([...prefix, ...notice.rows])
+  assert.deepEqual(f.read(), available({ ...notice.prepared, origin:'t3Completion' }, copy.prepared, first.matched))
+  attachTraceImage(notice)
+  f.write([...prefix, ...notice.rows])
+  assert.deepEqual(f.read(), available(notice.prepared, copy.prepared, first.matched))
+})
+
+const traceMetadata = 'internal_chat_message_metadata_passthrough'
+
+function setTraceOrigin(entry, turn_id, ...origins) {
+  entry.metadata = { client_authored: false }
+  entry.payload[traceMetadata] = { turn_id, content_item_metadata: origins.map(provenance => ({ provenance })) }
+}
+
+function hookOriginFixture(t) {
+  const f = fixture(t)
+  const first = steer(f, 1), next = steer(f, 2)
+  first.prepare(Buffer.byteLength(jsonl([f.meta])))
+  next.prepare(Buffer.byteLength(jsonl([f.meta, ...first.rows])))
+  const [user, done, wiki] = next.rows
+  const turnId = done.payload.turn_id
+  setTraceOrigin(user, turnId, { type: 'user' })
+  setTraceOrigin(wiki, turnId, { type: 'harness', hook: true })
+  const read = (rows, ...events) => requestBoundarySequence(f, [...first.rows, ...rows, ...events])
+  return { f, first, next, turnId, read }
+}
+
+test('훅 출처 · 같은 턴의 사용자 입력과 훅 안내가 확인되면 순서 조회에만 수신 근거를 붙인다', t => {
+  const { f, first, next, turnId, read } = hookOriginFixture(t)
+  const earlier = { ...first.matched, following: { nextSubmittedAt: next.matched.submittedAt } }
+  const verified = { ...next.matched, hookReceipt: true }
+  assert.deepEqual(read(next.rows), [verified, earlier])
+  assert.deepEqual(f.read(), available(next.matched, first.matched))
+  assert.deepEqual(currentPromptTrace({
+    env: f.env, root: f.root, store: f.store, now: born + 60_000, includeSequence: 'true',
+  }).entries, [next.matched, first.matched])
+  const legacy = structuredClone(next.rows)
+  for (const entry of [legacy[0], legacy[2]]) {
+    delete entry.metadata
+    delete entry.payload[traceMetadata]
+  }
+  assert.deepEqual(read(legacy), [next.matched, earlier])
+
+  const reject = (rows, label) => {
+    const entry = read(rows).find(item => item.at === next.prepared.at)
+    assert.ok(entry, label)
+    assert.equal(Object.hasOwn(entry, 'hookReceipt'), false, label)
+  }
+  for (const [label, change] of [
+    ['안내만 출처 있음', u => { delete u.payload[traceMetadata] }],
+    ['입력만 출처 있음', (u, d) => { delete d.payload[traceMetadata] }],
+    ['작성 주체 생략', u => { delete u.metadata }],
+    ['모델 입력', u => { u.payload[traceMetadata].content_item_metadata[0].provenance.type = 'model' }],
+    ['도구 역할', (u, d) => { d.payload.role = 'tool' }],
+    ['도구 출처', (u, d) => { d.payload[traceMetadata].content_item_metadata[0].provenance.type = 'tool' }],
+    ['훅 아님', (u, d) => { d.payload[traceMetadata].content_item_metadata[0].provenance.hook = false }],
+    ['클라이언트 작성', (u, d) => { d.metadata.client_authored = true }],
+    ['사용자 턴 불일치', u => { u.payload[traceMetadata].turn_id = uuid(born, 81) }],
+    ['안내 턴 불일치', (u, d) => { d.payload[traceMetadata].turn_id = uuid(born, 82) }],
+    ['둘 다 다른 턴', (u, d) => { u.payload[traceMetadata].turn_id = d.payload[traceMetadata].turn_id = uuid(born, 83) }],
+  ]) {
+    const rows = structuredClone(next.rows)
+    change(rows[0], rows[2])
+    reject(rows, label)
+  }
+  attachTraceImage(next)
+  setTraceOrigin(next.rows[0], turnId, { type: 'user' }, { type: 'user' })
+  assert.deepEqual(read(next.rows), [verified, earlier])
+  next.rows[0].payload[traceMetadata].content_item_metadata[1].provenance.type = 'model'
+  reject(next.rows, '이미지 출처 불일치')
+})
+
+test('훅 출처 · 외부 함수 요청과 같은 호출의 반환 사이에서 확인된 온톨로지 근거 안내만 건너뛴다', t => {
+  const { f, next, turnId, read } = hookOriginFixture(t)
+  const { response } = f.prompt(2)
+  const call_id = 'call_fixture_read'
+  const call = response(13, 'function_call', { name: 'Read', call_id, arguments: '{}' })
+  const proof = response(14, 'message', { role: 'developer', id: 'msg_' + uuid(born + 2014, 85),
+    content: [{ type: 'input_text', text: 'EG-Desk 온톨로지 근거\n- 본문' }] })
+  setTraceOrigin(proof, turnId, { type: 'harness', hook: true })
+  const output = response(15, 'function_call_output', { call_id, output: 'fixture-private-output' })
+  const request = { requestedAt: call.timestamp, requestKind: 'read' }
+  const measure = (...events) => read(next.rows, call, ...events)[0]
+  assert.deepEqual(measure(proof), { ...next.matched, hookReceipt: true, following: request })
+  assert.deepEqual(measure(proof, output), { ...next.matched, hookReceipt: true,
+    following: { ...request, returnedAt: output.timestamp } })
+  assert.equal(measure(proof, response(15, 'function_call_output', { call_id: 'other', output: '' })).following?.returnedAt, undefined)
+  for (const [label, change] of [
+    ['출처 없음', e => { delete e.payload[traceMetadata] }],
+    ['훅 아님', e => { e.payload[traceMetadata].content_item_metadata[0].provenance.hook = false }],
+    ['클라이언트 작성', e => { e.metadata.client_authored = true }],
+    ['다른 턴', e => { e.payload[traceMetadata].turn_id = uuid(born, 86) }],
+    ['다른 대화', e => { e.payload.thread_id = uuid(born, 87) }],
+    ['요청 전 안내', e => { e.timestamp = iso(Date.parse(call.timestamp) - 1) }],
+    ['다른 제목', e => { e.payload.content[0].text = '기타 안내\n- 본문' }],
+    ['목록 아님', e => { e.payload.content[0].text = 'EG-Desk 온톨로지 근거\n본문' }],
+    ['추가 본문', e => { e.payload.content.push({ type: 'input_text', text: '추가' }) }],
+  ]) {
+    const invalid = structuredClone(proof)
+    change(invalid)
+    assert.equal(measure(invalid, output).following?.returnedAt, undefined, label)
+  }
+})
+
+function addFirstImageEvidence(part) {
+  const [user, done, wiki] = part.rows.slice(4, 7)
+  attachTraceImage({ rows: [user, done] })
+  setTraceOrigin(user, part.turn_id, { type: 'user' }, { type: 'user' })
+  wiki.payload.id = 'msg_' + uuid(part.start + 8, 1)
+  setTraceOrigin(wiki, part.turn_id, { type: 'harness', hook: true })
+  part.rows.splice(8, 0, part.event(10, 'item_completed', {
+    started_at_ms: part.start + 9, completed_at_ms: part.start + 10,
+    item: { type: 'Reasoning', id: 'rs_fixture1', summary_text: [], raw_content: [] },
+  }))
+}
+
+test('첫 질문 근거 · 이미지와 진행 신호 뒤의 인용과 호출은 유지하고 reader --sequence에만 훅 수신을 표시한다', t => {
+  const { run, checkPublic, file, part } = readerFixture(t, { withFirstImage: true })
+  const { matched } = part
+  const expected = {
+    status: 'matched', at: Date.parse(matched.at), prepared: Date.parse(matched.preparedAt),
+    submit: Date.parse(matched.submittedAt), received: Date.parse(matched.receivedAt),
+    route: stages.route, selected: stages.selected, included: stages.included,
+    steps: [stages.pick_s1, stages.pick_s2, stages.classify_turn],
+    cited: Date.parse(matched.citedAt), request: Date.parse(matched.requestedAt),
+    kind: matched.requestKind, output: Date.parse(matched.returnedAt),
+  }
+  for (const sequence of [false, true]) {
+    const target = sequence ? file + '.sequence.html' : file
+    const result = sequence ? run('--sequence', target) : run(target)
+    assert.equal(result.status, 0, result.stderr)
+    assert.deepEqual(JSON.parse(result.stdout), { status: 'saved', count: 1 })
+    const html = fs.readFileSync(target, 'utf8')
+    checkPublic(html)
+    assert.doesNotMatch(html, /data:image\/png;base64,QUJD|rs_fixture1/)
+    const data = html.match(/,null,null,(?:true|false),(\{.*?\}),function mountConversationTrace\(/)
+    assert.ok(data)
+    assert.deepEqual(JSON.parse(data[1]).entries, [sequence ? { ...expected, hookReceipt: true } : expected])
+  }
+})
+
+test('첫 질문 근거 · 준비가 없거나 이미지 쌍, 출처, 진행 신호의 대화·턴·시각이 어긋나면 수신을 인정하지 않는다', t => {
+  const f = fixture(t)
+  const part = f.prompt(1)
+  f.write(part.rows)
+  assert.deepEqual(f.read(), available(part.host))
+  addFirstImageEvidence(part)
+  // Stop at the delivery so that a later progress event cannot explain the rejection.
+  assert.deepEqual(requestBoundarySequence(f, part.rows.slice(0, 7)), [])
+  assert.deepEqual(f.read(), available())
+  f.prepare(part)
+  assert.deepEqual(requestBoundarySequence(f, part.rows), [{ ...part.matched, hookReceipt: true }])
+  assert.deepEqual(f.read(), available(part.matched))
+  for (const [label, change] of [
+    ['입력과 같은 안내 ID', (u, d, w) => { w.payload.id = u.payload.id }],
+    ['메시지 접두어가 달라도 같은 ID', (u, d, w) => { w.payload.id = 'msg_' + d.payload.item.id }],
+    ['다른 루트의 훅 표시', (u, d, w) => { w.payload[traceMetadata].rootTurnId = uuid(born, 93) }],
+    ['중계받은 입력 표시', u => { u.payload[traceMetadata].content_item_metadata[0].provenance.delegated = true }],
+    ['완료에만 이미지', u => {
+      u.payload.content.pop()
+      u.payload[traceMetadata].content_item_metadata.pop()
+    }],
+    ['입력에만 이미지', (u, d) => d.payload.item.content.pop()],
+    ['다른 이미지', (u, d) => { d.payload.item.content[1].image_url = 'data:image/png;base64,QUJE' }],
+    ['같은 외부 이미지', (u, d) => {
+      u.payload.content[1].image_url = d.payload.item.content[1].image_url = 'https://example.invalid/image.png'
+    }],
+    ['다른 턴의 완료', (u, d) => { d.payload.turn_id = uuid(born, 90) }],
+    ['다른 완료 본문', (u, d) => { d.payload.item.content[0].text += '다른 입력' }],
+    ['다른 개발자 안내', (u, d, w) => { w.payload.content[0].text += '다른 안내' }],
+    ['이미지 출처', u => { u.payload[traceMetadata].content_item_metadata[1].provenance.type = 'model' }],
+    ['안내 출처', (u, d, w) => { w.payload[traceMetadata].content_item_metadata[0].provenance.hook = false }],
+    ['진행 신호 대화', (u, d, w, p) => { p.thread_id = uuid(born, 91) }],
+    ['진행 신호 턴', (u, d, w, p) => { p.turn_id = uuid(born, 92) }],
+    ['수신 전 시작', (u, d, w, p) => { p.started_at_ms = Date.parse(w.timestamp) - 1 }],
+    ['기록 뒤 완료', (u, d, w, p) => { p.completed_at_ms++ }],
+  ]) {
+    const rows = structuredClone(part.rows)
+    change(rows[4], rows[5], rows[6], rows[8].payload)
+    assert.deepEqual(requestBoundarySequence(f, rows), [part.prepared], label)
+  }
+})
+
+test('위키 판 연결 · 실제 훅이 반환한 글 순서가 같은 대화의 수신에서만 확인된다', async t => {
+  const f = await savedPromptFixture(t)
+  const { wiki } = await f.submit('semantic zoom 문턱값과 미니맵')
+  const [user,done] = f.rows.slice(-3)
+  const text = wiki.payload.content[0].text
+  const headers = [...text.matchAll(/^## .*\[([^\],]+), (\d+)판\]$/gm)]
+  assert.ok(headers.length)
+  const store = f.open()
+  const inspect = () => currentPromptTrace({ ...f, store, includeSequence:true }).entries[0]
+  assert.equal(inspect().editions, undefined)
+  // The host records the two origins independently. The preceding bytes,
+  // the stored hook result and the original prompt remain unchanged.
+  setTraceOrigin(user, done.payload.turn_id, {type:'user'})
+  setTraceOrigin(wiki, done.payload.turn_id, {type:'harness',hook:true})
+  f.write(f.rows)
+  const received = inspect()
+  assert.equal(received.hookReceipt, true)
+  assert.deepEqual(received.editions?.map(entry => entry.rev), headers.map(match => Number(match[2])))
+  assert.ok(received.editions.every(entry => Object.keys(entry).sort().join() === 'rev,stale'))
+  for (const [,page] of headers) assert.ok(!JSON.stringify(received).includes(page))
+  assert.equal(currentPromptTrace({ ...f, store }).entries[0].editions, undefined)
+  wiki.payload.content[0].text += '\n추가된 글'
+  f.write(f.rows)
+  assert.equal(inspect().editions, undefined)
+})
+
+function editionFixture(t) {
+  const f = fixture(t)
+  const rows = []
+  let number = 0
+  function ask(pages, { start, hook = true, legacy = false, delivered = true } = {}) {
+    const part = f.prompt(++number, start)
+    const [user, , wiki] = part.rows.slice(4, 7)
+    const blocks = []
+    // Equal titles and bodies must not identify two different pages.
+    const editions = pages.map(([key, rev, stale = false, digestRev = rev]) => {
+      const page = 'concept/fixture-' + key
+      const body = '시험용 첨부 본문'
+      blocks.push('## 참고 자료: ' + title + ' [' + page + ', ' + rev + '판]\n- ' + body)
+      return { pageHash: promptDigest(f.scope, id, 'page', page), rev,
+        editionHash: promptDigest(f.scope, id, 'edition', [page, digestRev, title, body]), stale }
+    })
+    const text = 'EG-Desk 개발 위키에서 이 질문과 이어지는 글이에요.\n\n' + blocks.join('\n\n')
+    wiki.payload.content[0].text = text
+    if (hook) {
+      setTraceOrigin(user, part.turn_id, { type: 'user' })
+      wiki.payload.id = 'msg_' + uuid(part.start + 8, number)
+      setTraceOrigin(wiki, part.turn_id, { type: 'harness', hook: true })
+    }
+    f.prepare(part, { included: pages.length, textHash: promptDigest(f.scope, id, 'context', text),
+      ...(legacy ? {} : { editions }) })
+    if (delivered) rows.push(...part.closed)
+    return { ...part, editions }
+  }
+  function sequence(onValidate) {
+    f.write(rows)
+    return currentPromptTrace({ ...f, now: born + 60_000, includeSequence: true, onValidate })
+  }
+  return { ...f, ask, sequence }
+}
+
+test('위키 판 연결 · 같은 글을 받은 가장 가까운 질문의 원래 순번만 개인용 순서에 남긴다', t => {
+  const f = editionFixture(t)
+  const first = f.ask([['a', 1], ['b', 2, true]])
+  const next = f.ask([['b', 3], ['c', 1]])
+  const last = f.ask([['a', 1, true], ['b', 3]])
+  const trace = f.sequence()
+  assert.equal(trace.status, 'available')
+  assert.deepEqual(trace.entries.map(row => row.editions), [
+    [{ rev: 1, stale: true, prior: { ...first.receipt, slot: 1 } },
+      { rev: 3, stale: false, prior: { ...next.receipt, slot: 1 } }],
+    [{ rev: 3, stale: false, prior: { ...first.receipt, slot: 2 } }, { rev: 1, stale: false }],
+    [{ rev: 1, stale: false }, { rev: 2, stale: true }],
+  ])
+  assert.ok(trace.entries.every(row => row.status === 'matched' && row.hookReceipt === true))
+  assert.deepEqual(f.read(), available(...trace.entries.map(({ editions, hookReceipt, ...plain }) => plain)))
+  const output = JSON.stringify(trace)
+  assert.doesNotMatch(output, /pageHash|editionHash|[a-f0-9]{64}/)
+  for (const value of [id, f.home, first.turn_id, next.turn_id, last.turn_id, question, title, 'concept/fixture', '첨부 본문']) {
+    assert.ok(!output.includes(value))
+  }
+  for (const includeConditions of [false, true]) {
+    const read = options => f.store.promptTraces(id, f.scope, { includeConditions, ...options })
+    assert.ok(read().every(row => !Object.hasOwn(row, 'editions')))
+    assert.deepEqual(read({ includeEditions: true }).map(row => row.editions), [last.editions, next.editions, first.editions])
+  }
+})
+
+test('위키 판 연결 · 훅 표시가 없는 수신과 예전 기록, 준비만 한 질문에서는 앞선 판을 추정하지 않는다', t => {
+  const f = editionFixture(t)
+  f.ask([['a', 1]], { hook: false })
+  f.ask([['b', 1]], { legacy: true })
+  f.ask([['c', 1]], { delivered: false })
+  f.ask([['a', 2], ['b', 2], ['c', 2]])
+  const [last, waiting, legacy, unverified] = f.sequence().entries
+  assert.equal(waiting.status, 'prepared')
+  assert.equal(legacy.hookReceipt, true)
+  assert.equal(unverified.status, 'matched')
+  assert.equal(unverified.hookReceipt, undefined)
+  for (const row of [waiting, legacy, unverified]) assert.equal(Object.hasOwn(row, 'editions'), false)
+  assert.deepEqual(last.editions, Array(3).fill({ rev: 2, stale: false }))
+})
+
+test('위키 판 연결 · 제출 시각이 겹치거나 앞선 수신과 다음 제출이 동시에 일어나면 연결하지 않는다', t => {
+  const f = editionFixture(t)
+  f.ask([['a', 1]])
+  const duplicate = f.ask([['a', 2], ['b', 1]])
+  f.ask([['c', 1]], { start: duplicate.start })
+  const previous = f.ask([['b', 2], ['d', 1]])
+  f.ask([['d', 2]], { start: previous.start + 1 })
+  const { entries } = f.sequence()
+  assert.equal(entries.length, 5)
+  assert.equal(entries.filter(row => row.submittedAt === duplicate.receipt.submittedAt).length, 2)
+  assert.equal(entries[0].submittedAt, entries[1].receivedAt)
+  for (const row of entries) {
+    assert.equal(row.hookReceipt, true)
+    assert.equal(row.editions.length, row.included)
+    assert.ok(row.editions.every(mark => !Object.hasOwn(mark, 'prior')))
+  }
+})
+
+test('위키 판 연결 · 판 번호와 지문이 엇갈리면 더 오래된 같은 글로 건너뛰지 않는다', t => {
+  const f = editionFixture(t)
+  const first = f.ask([['a', 1], ['b', 1]])
+  f.ask([['a', 2], ['b', 2]])
+  f.ask([['a', 2, false, 3], ['b', 3, false, 2]])
+  const [last, previous] = f.sequence().entries
+  assert.deepEqual(previous.editions.map(mark => mark.prior), [
+    { ...first.receipt, slot: 1 }, { ...first.receipt, slot: 2 },
+  ])
+  assert.deepEqual(last.editions, [{ rev: 2, stale: false }, { rev: 3, stale: false }])
+})
+
+test('위키 판 연결 · 사본을 만들기 전에 앞선 판 기록만 사라져도 재검증에서 감지한다', async t => {
+  const { DatabaseSync } = await import('node:sqlite')
+  const f = editionFixture(t)
+  const first = f.ask([['a', 1]])
+  f.ask([['a', 2]])
+  let validate
+  const trace = f.sequence(fn => { validate = fn })
+  assert.deepEqual(trace.entries[0].editions[0].prior, { ...first.receipt, slot: 1 })
+  assert.equal(validate(), true)
+  const before = f.store.promptTraces(id, f.scope)
+  const db = new DatabaseSync(storagePaths(f.env).indexPath)
+  try {
+    assert.equal(db.prepare('DELETE FROM session_prompt_editions WHERE serial = ?').run(before[1].serial).changes, 1)
+  } finally { db.close() }
+  assert.deepEqual(f.store.promptTraces(id, f.scope), before)
+  assert.equal(validate(), false)
+  const [last, earlier] = f.sequence().entries
+  assert.deepEqual(last.editions, [{ rev: 2, stale: false }])
+  assert.equal(earlier.hookReceipt, true)
+  assert.equal(Object.hasOwn(earlier, 'editions'), false)
 })

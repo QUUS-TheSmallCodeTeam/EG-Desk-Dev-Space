@@ -218,6 +218,39 @@ test('Option A scroll rail hides when inactive, appears only when active & scrol
   ctrl.dispose();
 });
 
+test('the file rail identifies what it scrolls, and disappears when the file and list fit', async () => {
+  const card = makeMockNode('section', {
+    id: 'file-card', className: 'egd-canvas-card egd-file-card',
+    style: { left: '120px', top: '100px', width: '480px', height: '252px' },
+  });
+  const editor = makeMockNode('div', { id: 'file-editor', className: 'cm-scroller', clientHeight: 95, scrollHeight: 180 });
+  const list = makeMockNode('section', { className: 'egdesk-file-tree-panel', clientHeight: 45, scrollHeight: 81 });
+  card.append(editor, list);
+  const ctrl = createDeskCardScrollRailController({
+    document: { createElement: tag => makeMockNode(tag), getElementById: () => card },
+    window: { getComputedStyle: () => ({ overflowY: 'auto' }) },
+    layer: makeMockNode('div'), state: { activeEntityId: card.id, zoom: 1, surface: {} },
+  });
+  const rail = ctrl.element;
+  const track = rail.children[1];
+  try {
+    await ctrl.syncImmediate();
+    assert.equal(rail.hidden, false);
+    assert.equal(rail.getAttribute('title'), '파일 본문 스크롤');
+    assert.equal(track.getAttribute('aria-label'), '파일 본문 스크롤');
+    assert.equal(track.getAttribute('aria-controls'), editor.id);
+    editor.scrollHeight = editor.clientHeight;
+    await ctrl.syncImmediate();
+    assert.equal(rail.getAttribute('title'), '파일 목록 스크롤');
+    list.scrollHeight = list.clientHeight;
+    await ctrl.syncImmediate();
+    assert.equal(rail.hidden, true);
+    assert.equal(rail.getAttribute('title'), null);
+  } finally {
+    ctrl.dispose();
+  }
+});
+
 test('surface JS wires Option A unified canvas wheel, Focus exemption, actor registration, and CSS rail contract', () => {
   assert.match(SURFACE_JS, /function deskCanvasWheelUnifiedOn\(\)/);
   assert.match(SURFACE_JS, /EGDeskCardScrollRail\.sys\.mjs/);

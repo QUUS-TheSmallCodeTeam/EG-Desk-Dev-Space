@@ -819,6 +819,8 @@ Headless browser mode should not be treated as the model for EG-Desk background-
 
 Default creation should search for empty space in the current viewport, then place the card on top of the active Board region as a dirty overlay change.
 
+툴바에서 새 메모를 열면 지금 보이는 곳의 빈자리를 먼저 찾는다. 빈자리가 없으면 다른 창을 가장 덜 가리는 곳에 메모를 얹는다. 연결할 창을 고르지 않았고 가리는 면적이 거의 같은 자리끼리는 누른 도구에 가까운 자리로 놓는다. 책상의 시점과 기존 창의 자리는 그대로다.
+
 ```text
 create card
   -> inspect current viewport

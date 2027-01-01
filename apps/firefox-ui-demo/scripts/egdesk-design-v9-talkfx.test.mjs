@@ -140,6 +140,14 @@ test('helper: a mark whose target is never drawn runs out; another id is not tou
   w.pass(T.TALKFX_PULSE_MS); assert.equal(card.classes.size, 0);
 });
 
+test('a reopened card gets the quiet mark and returns to its usual edge', () => {
+  const w = world(), card = node();
+  assert.equal(w.fx.pulse(card, { quiet: true }), true);
+  assert.deepEqual([...card.classes], [T.TALKFX_QUIET_PULSE_CLASS]);
+  w.pass(T.TALKFX_PULSE_MS);
+  assert.equal(card.classes.size, 0);
+});
+
 test('helper: a receipt line comes in the first time it is drawn, continues when drawn again at once, and never again', () => {
   const w = world(), line = node();
   assert.equal(w.fx.enter(line, 'r/1'), true); assert.deepEqual(line.writes, [`add ${T.TALKFX_IN_CLASS}`]);

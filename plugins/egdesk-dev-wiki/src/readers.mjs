@@ -23,6 +23,21 @@ function realish(target) {
   }
 }
 
+/**
+ * EGDESK_DEV_WIKI_ROOT로 지정한 폴더의 진짜 경로. 지정하지 않았거나 비웠으면 null이다.
+ * findRepo는 없는 경로를 만나면 윗자리로 올라간다. 지정이 틀렸을 때 우연히 현재 저장소를 고르지 않게 여기서 멈춘다.
+ */
+export function pinnedFolder(env, cwd) {
+  const named = env.EGDESK_DEV_WIKI_ROOT
+  if (!named) return null
+  try {
+    // 링크 뒤의 ..은 링크가 가리키는 폴더에서 풀어야 하므로 path.resolve로 먼저 접지 않는다.
+    const dir = named.trim() && fs.realpathSync.native(path.isAbsolute(named) ? named : cwd + path.sep + named)
+    if (dir && fs.statSync(dir).isDirectory()) return dir
+  } catch { /* 없거나 읽을 수 없는 자리 */ }
+  throw new Error('EGDESK_DEV_WIKI_ROOT에 적은 폴더를 찾을 수 없어요. 실제로 있는 저장소나 worktree 폴더로 고치거나 이 변수를 지워 주세요')
+}
+
 /** 이 자리를 품은 저장소. 없으면 null. known은 EG-Desk 개발 저장소인지. */
 export function findRepo(target) {
   let dir = realish(target)
@@ -186,9 +201,10 @@ function ontologyFile(env, { evidence = false } = {}) {
   try { profiles = fs.readdirSync(ontologyDir, { withFileTypes: true }).filter(entry => entry.isDirectory()) }
   catch { return null }
   if (evidence) {
-    const choices = profiles.filter(p => /^[a-f0-9]{64}$/.test(p.name))
-    if (choices.length !== 1) return null
-    return path.join(ontologyDir, choices[0].name, 'ontology.sqlite')
+    // 앱은 온톨로지가 없는 프로필 폴더도 남긴다. 실제 파일이 하나뿐일 때만 어느 것인지 정할 수 있다.
+    const choices = profiles.filter(p => /^[a-f0-9]{64}$/.test(p.name)).map(p => path.join(ontologyDir, p.name, 'ontology.sqlite'))
+      .filter(file => fs.lstatSync(file, { throwIfNoEntry: false })?.isFile())
+    return choices.length === 1 ? choices[0] : null
   }
   const files = profiles.map(({ name }) => { const file = path.join(ontologyDir, name, 'ontology.sqlite'); return { file, info: fs.lstatSync(file, { throwIfNoEntry: false }) } })
   return files.filter(({ info }) => info?.isFile()).sort((a, b) => b.info.mtimeMs - a.info.mtimeMs)[0]?.file
@@ -260,19 +276,42 @@ export const codexHookStage = e => e.provider === 'codex' && e.feature === 'hook
 
 export const isCapabilityName = text => typeof text === 'string' && /^[a-z][a-z0-9-]{0,39}$/.test(text)
 
+// A count and its stated result must agree, including a measured zero.
+export function consistentCounts({state,observedCount:observed,expectedCount:expected}) {
+  return Number.isSafeInteger(expected) && expected>0 && Number.isSafeInteger(observed) &&
+    !Object.is(observed,-0) && observed>=0 && observed<=expected &&
+    state===(observed===expected ? 'yes' : observed===0 ? 'no' : 'unknown')
+}
+
+const hasCounts=e=>e.observedCount!=null || e.expectedCount!=null
+
 // Only checked stages of this composition enter the map. A matching list
 // elsewhere in the tree cannot stand in for a stage's immediate parent.
 function validHookStages(stages,refs) {
-  const matches=(a,b)=>a.version===b.version && a.at===b.at && a.sourceHash===b.sourceHash &&
-    a.expectedCount===b.expectedCount
-  const counted=[...stages.values()].find(e=>e.expectedCount!=null)
+  const matches=(a,b)=>a.version===b.version && a.at===b.at && a.sourceHash===b.sourceHash
+  const probe=[...stages.values()].find(hasCounts)
   for (const [id,stage] of stages) {
-    if (counted && !matches(counted,stage)) return false
+    // An empty listing leaves approval and activation unresolved. Only such
+    // an unknown stage may lack the total that its probe recorded.
+    const unresolved=!hasCounts(stage) && stage.aspect!=='presence' && stage.state==='unknown'
+    if (hasCounts(stage) && !consistentCounts(stage)) return false
+    if (probe && (!matches(probe,stage) || (!unresolved && stage.expectedCount!==probe.expectedCount))) return false
     if (stage.aspect==='presence') continue
     const list=stages.get(refs.get(id).parentRef)
     if (list?.aspect!=='presence' || !matches(list,stage)) return false
   }
   return true
+}
+
+// A saved label names only what was checked. Add any result other than a
+// confirmation, so that listing a part never reads as finding it.
+function checkedLabel(title,e) {
+  if (e.state==='yes') return title
+  const listing=codexHookStage(e) && e.aspect==='presence'
+  const result=hasCounts(e) ? (listing ? '이 목록에 ' : '')+e.observedCount+'/'+e.expectedCount+'개' :
+    listing ? (e.state==='no' ? '이 목록에서 보이지 않았음' : '목록에 표시됐는지 미확인') :
+    e.state==='no' ? '없음' : '미확인'
+  return title+': '+result
 }
 
 function capabilityRowsIn(db,workspace,visible) {
@@ -421,7 +460,8 @@ function systemHistory(s,prior,frame,before) {
 const comparisonFields=['feature','target','provider','version','environment','aspect','layer']
 
 // Only verified systems from this workspace participate. Each open frame
-// already has positive, non-simulated proofs of the right kind and slice.
+// already has non-simulated proofs of the right kind and slice. An observed
+// part can be absent or unresolved, which never fulfils a planned one.
 // A later observation can be compared without becoming the plan's basis.
 function compareOpenPlans(snapshots,systems,planMatches) {
   const subjects=new Map()
@@ -445,7 +485,7 @@ function compareOpenPlans(snapshots,systems,planMatches) {
       const current=byRole.get(part.role)
       if (!current || matched.get(part.parentRef)!==current.parentRef) continue
       const goal=expected.bindings.get(part.refId), proof=actual.bindings.get(current.refId)
-      if (proof.at>plan.evidenceAt && same(goal,proof,comparisonFields) &&
+      if (proof.state==='yes' && proof.at>plan.evidenceAt && same(goal,proof,comparisonFields) &&
           (proof.aspect!=='execution' || proof.source==='runtime')) {
         matched.set(part.refId,current.refId)
         planMatches?.set(part,current)
@@ -456,6 +496,24 @@ function compareOpenPlans(snapshots,systems,planMatches) {
     plan.planComparison={observedAt:observed.evidenceAt,matched:matched.size-1,total:plan.refs.length-1,
       relationsMatched,relationsTotal:expected.local.length}
   }
+}
+
+const ISO_UTC = /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/
+const isIsoTimestamp = value => typeof value === 'string' && ISO_UTC.test(value) &&
+  Number.isFinite(Date.parse(value)) && new Date(value).toISOString() === value
+
+// Allow paired single inline backticks around short code/path tokens (such as
+// `EG-Desk Firefox Overlay (\`apps/firefox-ui-demo/overlay/\`)`) while blocking
+// control characters, `<>{}`, multi-backtick code fences, unbalanced/prose
+// backticks, secrets, and personal traces.
+function safeOntologyLabel(value) {
+  if (typeof value !== 'string' || value.length > 160 || !value.trim()) return null
+  if (/[\p{C}<>{}]|\x60{2,}/u.test(value)) return null
+  const cleaned = value.replace(/\x60([A-Za-z0-9_./:@+-]{1,80})\x60/g, '$1')
+  if (/\x60/.test(cleaned)) return null
+  if (containsSecret(value) || containsSecret(cleaned)) return null
+  if (scrubPersonal(value) !== value || scrubPersonal(cleaned) !== cleaned) return null
+  return cleaned.trim()
 }
 
 // A development hook reads a composition only from the explicitly selected
@@ -470,9 +528,22 @@ export function readOntologyTimeline(env, root, verify, onProof) {
       const access=ontologyAccess(db,workspace)
       if (!access) return null
       const {visible,envelope}=access
+      const loggedSubjects = new Set()
+      const loggedSnapshots = new Set()
+      for (const entry of listOf(envelope.membrainLog)) {
+        if (!isObject(entry) || entry.revertedAt || isForbidden(entry)) continue
+        if (typeof entry.subjectId === 'string' && entry.subjectId) loggedSubjects.add(entry.subjectId)
+        if (typeof entry.snapshotId === 'string' && entry.snapshotId) loggedSnapshots.add(entry.snapshotId)
+        for (const list of [entry.added, entry.changes]) {
+          for (const item of listOf(list)) {
+            if ((item?.collection === 'snapshots' || item?.collection === 'nodes') && typeof item.key === 'string') {
+              loggedSnapshots.add(item.key)
+            }
+          }
+        }
+      }
       let proofs
-      const label = value => typeof value==='string' && value.length<=160 && value.trim() &&
-        !/[\p{C}<>{}\x60]/u.test(value) && !containsSecret(value) && scrubPersonal(value)===value ? value.trim() : null
+      const label = safeOntologyLabel
       const concepts = new Map()
       const get = db.prepare('SELECT type,source_path,payload_json FROM ontology_concepts WHERE id=?')
       const concept = id => {
@@ -487,7 +558,7 @@ export function readOntologyTimeline(env, root, verify, onProof) {
       const members=db.prepare('SELECT ref_id,concept_id,parent_ref,layer,relation,payload_json FROM ontology_occurrences WHERE snapshot_id=? ORDER BY position LIMIT 129')
       const relations=db.prepare('SELECT * FROM ontology_reference_edges WHERE declared_by=? ORDER BY position LIMIT 257')
       const snapshots=new Map(), systems=new Map(), ordinaryRefs=new Set(), candidates=[]
-      const snapKeys=['id','subjectId','snapshotId','rootRef','timeSlice','continuesFrom','wikiWorkspace','capabilitySubject','evidenceAt']
+      const snapKeys=['id','subjectId','snapshotId','rootRef','timeSlice','continuesFrom','wikiWorkspace','capabilitySubject']
       const keys=['refId','parentRef','conceptId','layer','relation','label','order','evidenceId','role']
       const frameKeys=['snapshotDocId','subjectId','snapshotId','timeSlice','status']
       // Select visible workspaces before applying the limit. A backfilled direct
@@ -503,14 +574,20 @@ export function readOntologyTimeline(env, root, verify, onProof) {
       ) ORDER BY position DESC`)
       for (const row of sources.iterate(workspace,workspace,workspace,workspace)) {
         const s=JSON.parse(row.payload_json), doc=concept(row.document_id)
-        if (!doc || !visible(s) || !same(s,doc,snapKeys) || s.id!==row.document_id || s.subjectId!==row.subject_id ||
+        const measured=typeof s?.id==='string' && s.id.startsWith('capability-system.')
+        // Measured capability frames must mirror evidenceAt on both snapshot and
+        // document copies. Earlier dev-space snapshots wrote evidenceAt on the
+        // snapshot row alone, so accept an omitted doc copy only for ordinary snapshots.
+        const evidenceMatch=measured
+          ? s.evidenceAt===doc?.evidenceAt
+          : (doc?.evidenceAt!==undefined ? s.evidenceAt===doc.evidenceAt : (s.evidenceAt==null || isIsoTimestamp(s.evidenceAt)))
+        if (!doc || !visible(s) || !same(s,doc,snapKeys) || !evidenceMatch || s.id!==row.document_id || s.subjectId!==row.subject_id ||
             s.snapshotId!==row.snapshot_id || s.rootRef!==row.root_ref || (s.continuesFrom??null)!==row.continues_from ||
             s.timeSlice!==row.time_slice || s.status!==row.status || s.status!==doc.snapshotStatus ||
             !({past:['historical','superseded','cancelled'],present:['observed'],future:['planned']}[s.timeSlice]?.includes(s.status))) continue
         const parts=members.all(s.snapshotId)
         if (!parts.length || parts.length>128 || ![doc,s].every(x=>Array.isArray(x.occurrences) && x.occurrences.length===parts.length)) continue
         const refs=new Map()
-        const measured=s.id.startsWith('capability-system.')
         if (measured!==Boolean(s.capabilitySubject) || (measured && (s.wikiWorkspace!==workspace || parts.length>25 || !verify))) continue
         if (measured && !proofs) proofs=verify(capabilityRowsIn(db,workspace,visible))
         const bindings=new Map()
@@ -531,19 +608,22 @@ export function readOntologyTimeline(env, root, verify, onProof) {
                 ![s.occurrences[index],doc.occurrences[index]].every(n=>matches(n) &&
                   frameKeys.every(k=>!Object.hasOwn(n,k) || n[k]===o[k]))) break
           } else if (![s,doc].every(x=>x.occurrences.some(matches))) break
-          let hookProvider, hookAspect
+          let hookProvider, hookAspect, shownLabel=title
           if (measured && o.parentRef!==null) {
             const proof=proofs.get(o.evidenceId)
+            // A plan only states what it intends. An observation can also
+            // record that a part was absent or could not be confirmed.
+            const plan=s.timeSlice==='future' || s.status==='cancelled'
             if (!proof || proof.id!==o.evidenceId || proof.layer!==o.layer || proof.conceptId!==o.conceptId ||
-                proof.state!=='yes' || proof.environment==='simulation' ||
-                proof.kind!==(s.timeSlice==='future' || s.status==='cancelled'?'plan':'observation') ||
+                !(proof.state==='yes' || (!plan && (proof.state==='no' || proof.state==='unknown'))) ||
+                proof.environment==='simulation' || proof.kind!==(plan?'plan':'observation') ||
                 (s.timeSlice!=='past' && (proof.timeSlice!==s.timeSlice || proof.stale)) ||
                 (s.timeSlice==='past' && proof.timeSlice==='future' && s.status!=='cancelled') ||
                 proof.label!==title || !proof.refId) break
             if (turn !== ['receipt','citation'].includes(proof.aspect)) break
             if (turn) {
               firstTurnProof ??= proof
-              if (s.timeSlice!=='past' || s.status!=='historical' || o.parentRef!==s.rootRef ||
+              if (proof.state!=='yes' || s.timeSlice!=='past' || s.status!=='historical' || o.parentRef!==s.rootRef ||
                   o.role!==proof.aspect || proof.aspect!==['receipt','citation'][bindings.size] ||
                   firstTurnProof.sourceHash!==proof.sourceHash || firstTurnProof.provider!==proof.provider ||
                   firstTurnProof.version!==proof.version || firstTurnProof.at>proof.at) break
@@ -553,12 +633,13 @@ export function readOntologyTimeline(env, root, verify, onProof) {
               hookProvider=proof.provider
               hookAspect=proof.aspect
             }
+            shownLabel=checkedLabel(title,proof)
             bindings.set(o.refId,proof)
             if(proof.at>lastAt) lastAt=proof.at
           } else if(o.evidenceId!=null) break
           refs.set(o.refId,{refId:o.refId,conceptId:o.conceptId,parentRef:o.parentRef,layer:o.layer,
             ...(hookProvider ? {hookProvider,hookAspect}:{}),
-            label:title,concept:name,order:o.order,snapshotId:s.snapshotId,role:measured?o.role:null})
+            label:shownLabel,concept:name,order:o.order,snapshotId:s.snapshotId,role:measured?o.role:null})
         }
         // A missing parent or hidden child would turn a partial composition into
         // a claim about the whole. Omit that snapshot and its edges instead.
@@ -575,9 +656,12 @@ export function readOntologyTimeline(env, root, verify, onProof) {
           return false
         }
         if (![...refs.values()].every(rooted)) continue
-        const snapshot={evidenceAt:measured?lastAt:null,subjectId:s.subjectId,snapshotId:s.snapshotId,timeSlice:s.timeSlice,status:s.status,
-          rootRef:s.rootRef,continuesFrom:s.continuesFrom,example:!measured && (envelope.sourceRoot==='ontology' || s.example===true),
-          refs:[...refs.values()].sort((a,b)=>a.order-b.order)}
+        const observedAt=measured ? lastAt : (isIsoTimestamp(s.evidenceAt) ? s.evidenceAt : null)
+        const recorded=measured || s.example===false || Boolean(observedAt) ||
+          loggedSnapshots.has(s.snapshotId) || loggedSnapshots.has(s.id) || loggedSubjects.has(s.subjectId)
+        const snapshot={evidenceAt:observedAt,subjectId:s.subjectId,snapshotId:s.snapshotId,timeSlice:s.timeSlice,status:s.status,
+          rootRef:s.rootRef,continuesFrom:s.continuesFrom,example:s.example===true || (!recorded && envelope.sourceRoot==='ontology'),
+          refs:[...refs.values()].sort((a,b)=>(a.order??Infinity)-(b.order??Infinity))}
         const rows=relations.all(s.id)
         if (measured) {
           const frame=systemLinks(s,doc,refs,bindings,rows,visible)
@@ -625,16 +709,248 @@ export function readOntologyTimeline(env, root, verify, onProof) {
   })
 }
 
+const CODE_LINK_RELATIONS = new Set(['implemented_in', 'documented_in', 'tested_by', 'configured_in', 'affects', 'verified_by', 'refers_to'])
+const CODE_LINK_STATUSES = new Set(['active', 'stale'])
+
+function normalizeCodeLinkFile(raw, realRoot) {
+  if (typeof raw !== 'string' || !raw.trim() || raw.length > 500 || /[\p{C}<>{}\x60]/u.test(raw) || containsSecret(raw)) return null
+  let value = raw.trim().normalize('NFC')
+  if (path.isAbsolute(value)) {
+    if (!realRoot) return null
+    const located = locateFile(value, realRoot)
+    if (!located.known || located.root !== realRoot) return null
+    value = located.path
+  }
+  value = value.replaceAll('\\', '/').replace(/^\.\//, '').replace(/\/+/g, '/')
+  if (!value || value.startsWith('/') || value.split('/').some(part => !part || part === '.' || part === '..')) return null
+  if (scrubPersonal(value) !== value) return null
+  return value
+}
+
+function escapeLike(text) {
+  return text.replace(/[\\%_]/g, ch => '\\' + ch)
+}
+
+function cleanLinkText(value, max) {
+  if (typeof value !== 'string') return null
+  const text = scrubPersonal(value.normalize('NFC').replace(/[\p{C}<>{}\x60]/gu, ' ').replace(/\s+/g, ' ').trim())
+  if (!text || containsSecret(text)) return null
+  return clip(text, max)
+}
+
+/**
+ * 온톨로지 코드 연결(ontology_code_links)을 읽기 전용으로 조회한다.
+ * 표가 없는 이전 DB나 지정되지 않은 프로필에서도 던지지 않고 빈 배열을 돌려준다.
+ */
+export function readOntologyCodeLinks(env, root, { filePaths, conceptIds, repoId, limit = 16 } = {}) {
+  const file = ontologyFile(env, { evidence: true })
+  if (!file) return []
+  const cap = Number.isSafeInteger(limit) && limit > 0 ? Math.min(limit, 64) : 16
+  let realRoot = null
+  if (root) {
+    try { realRoot = fs.realpathSync(root) } catch { return [] }
+  }
+  const hasFileFilter = Array.isArray(filePaths)
+  const hasConceptFilter = Array.isArray(conceptIds)
+  const exactFiles = []
+  const baseFiles = []
+  if (hasFileFilter) {
+    for (const entry of filePaths) {
+      const clean = normalizeCodeLinkFile(entry, realRoot)
+      if (!clean) continue
+      if (clean.includes('/')) exactFiles.push(clean)
+      else if (/^[A-Za-z0-9._-]{1,120}$/.test(clean)) baseFiles.push(clean)
+    }
+  }
+  const cleanConcepts = hasConceptFilter
+    ? [...new Set(conceptIds.filter(id => typeof id === 'string' && id.trim() && id.length <= 160 && !/[\p{C}<>{}\x60]/u.test(id) && !containsSecret(id)).map(id => id.trim()))]
+    : []
+  if ((hasFileFilter || hasConceptFilter) && !exactFiles.length && !baseFiles.length && !cleanConcepts.length) return []
+  const cleanRepo = typeof repoId === 'string' && repoId.trim() && repoId.length <= 128 && !/[\p{C}]/u.test(repoId) && !containsSecret(repoId) ? repoId.trim() : null
+  const workspace = realRoot ? createHash('sha256').update(realRoot).digest('hex') : null
+
+  return readOther(file, db => {
+    db.exec('BEGIN')
+    try {
+      const table = db.prepare("SELECT type FROM sqlite_master WHERE name='ontology_code_links'").get()
+      if (table?.type !== 'table') return []
+      const access = ontologyAccess(db, workspace)
+      if (!access) return []
+      const { blocked, visible } = access
+
+      const matchClauses = []
+      const params = []
+      if (exactFiles.length) {
+        matchClauses.push(`file_path IN (${exactFiles.map(() => '?').join(',')})`)
+        params.push(...exactFiles)
+      }
+      for (const base of baseFiles) {
+        matchClauses.push("(file_path = ? OR file_path LIKE ? ESCAPE '\\')")
+        params.push(base, '%/' + escapeLike(base))
+      }
+      if (cleanConcepts.length) {
+        matchClauses.push(`concept_id IN (${cleanConcepts.map(() => '?').join(',')})`)
+        params.push(...cleanConcepts)
+      }
+      const where = ["status IN ('active','stale')"]
+      if (cleanRepo) {
+        where.push('repo_id = ?')
+        params.push(cleanRepo)
+      }
+      if (matchClauses.length) where.push(`(${matchClauses.join(' OR ')})`)
+
+      const rows = db.prepare(
+        `SELECT id, concept_id, repo_id, node_id, file_path, symbol_name, relation, note, status, confirmation, declared_by, stale_reason, updated_at
+         FROM ontology_code_links WHERE ${where.join(' AND ')}
+         ORDER BY CASE status WHEN 'active' THEN 0 ELSE 1 END,
+           CASE confirmation WHEN 'confirmed' THEN 0 ELSE 1 END,
+           file_path COLLATE BINARY ASC, concept_id COLLATE BINARY ASC, id COLLATE BINARY ASC
+         LIMIT 128`
+      ).all(...params)
+      if (!rows.length) return []
+
+      const getConcept = db.prepare('SELECT id, type, layer, source_path, payload_json FROM ontology_concepts WHERE id = ?')
+      const getOccLayers = db.prepare(`SELECT o.layer, o.payload_json, s.time_slice, s.payload_json AS snap_json
+        FROM ontology_occurrences o JOIN ontology_snapshots s ON s.snapshot_id = o.snapshot_id
+        WHERE o.concept_id = ?
+        ORDER BY CASE s.time_slice WHEN 'present' THEN 0 WHEN 'future' THEN 1 ELSE 2 END, o.position DESC LIMIT 16`)
+      const conceptCache = new Map()
+      const resolveConcept = id => {
+        if (conceptCache.has(id)) return conceptCache.get(id)
+        const row = getConcept.get(id)
+        if (!row) { conceptCache.set(id, null); return null }
+        const payload = JSON.parse(row.payload_json)
+        if (!isProductConcept({ ...row, payload }) || !visible(payload) || blocked.has(id) ||
+            payload.capability || id.startsWith('capability-evidence.') ||
+            containsSecret([id, row.source_path, payload.label, payload.aliases])) {
+          conceptCache.set(id, null)
+          return null
+        }
+        const label = safeOntologyLabel(payload.label ?? id)
+        if (!label) { conceptCache.set(id, null); return null }
+        let layer = null
+        for (const occ of getOccLayers.all(id)) {
+          if (!['physical', 'virtual'].includes(occ.layer)) continue
+          const o = JSON.parse(occ.payload_json), s = JSON.parse(occ.snap_json)
+          if (visible(o) && visible(s)) { layer = occ.layer; break }
+        }
+        if (!layer) {
+          if (payload.layer === 'physical' || payload.layer === 'virtual') layer = payload.layer
+          else if (row.layer === 'physical' || row.layer === 'virtual') layer = row.layer
+          else layer = row.type === 'hardware_resource' ? 'physical' : 'virtual'
+        }
+        const resolved = { id, label, layer, type: row.type }
+        conceptCache.set(id, resolved)
+        return resolved
+      }
+
+      const exactSet = new Set(exactFiles)
+      const baseSet = new Set(baseFiles)
+      const out = []
+      for (const row of rows) {
+        if (!CODE_LINK_RELATIONS.has(row.relation) || !CODE_LINK_STATUSES.has(row.status)) continue
+        if (blocked.has(row.id) || blocked.has(row.concept_id) || (row.declared_by && blocked.has(row.declared_by))) continue
+        const cleanFile = normalizeCodeLinkFile(row.file_path, null)
+        if (!cleanFile) continue
+        if (containsSecret([row.id, row.concept_id, row.node_id, row.file_path, row.symbol_name, row.relation, row.note, row.stale_reason])) continue
+        const symbol = row.symbol_name == null ? null : (
+          typeof row.symbol_name === 'string' && row.symbol_name.length <= 120 &&
+          !/[\p{C}<>{}\x60]/u.test(row.symbol_name) && scrubPersonal(row.symbol_name) === row.symbol_name
+            ? row.symbol_name.trim() || null : undefined
+        )
+        if (symbol === undefined) continue
+        const concept = resolveConcept(row.concept_id)
+        if (!concept) continue
+        const fileMatched = exactSet.has(cleanFile) || baseSet.has(path.posix.basename(cleanFile))
+        out.push({
+          id: row.id,
+          conceptId: concept.id,
+          conceptLabel: concept.label,
+          layer: concept.layer,
+          repoId: row.repo_id,
+          nodeId: row.node_id,
+          filePath: cleanFile,
+          symbolName: symbol,
+          relation: row.relation,
+          status: row.status,
+          confirmation: row.confirmation === 'confirmed' ? 'confirmed' : 'proposed',
+          note: cleanLinkText(row.note, 120),
+          staleReason: row.status === 'stale' ? cleanLinkText(row.stale_reason, 80) : null,
+          updatedAt: row.updated_at,
+          _fileMatched: fileMatched,
+        })
+      }
+      out.sort((a, b) =>
+        Number(b._fileMatched) - Number(a._fileMatched) ||
+        Number(a.status !== 'active') - Number(b.status !== 'active') ||
+        Number(a.confirmation !== 'confirmed') - Number(b.confirmation !== 'confirmed') ||
+        a.filePath.localeCompare(b.filePath) ||
+        a.conceptId.localeCompare(b.conceptId) ||
+        a.id.localeCompare(b.id)
+      )
+      return out.slice(0, cap).map(({ _fileMatched, ...item }) => item)
+    } finally { db.exec('ROLLBACK') }
+  }) ?? []
+}
+
+// 기존 프로필의 영어 표제어도 한국어로 찾는다. 별칭으로 개념을 만들거나
+// 접근 범위를 넓히지 않는다. DB에서 허용된 제품 개념에만 붙인다.
+const productTerms = new Map([
+  ['egdesk.card', ['카드', '캔버스 카드', '실물 카드', '파일 카드']],
+  ['egdesk.desk', ['책상', '데스크']],
+  ['egdesk.agenda', ['보드', '아젠다', '어젠다']],
+  ['egdesk.dev.firefox_overlay', ['오버레이', '파이어폭스 화면', '이지데스크 화면']],
+  ['egdesk.dev.helper_bridge', ['브리지', '헬퍼 브리지', '이지데스크 서버']],
+  ['egdesk.dev.membrain_wiki', ['기억 지도', '개발 위키', '온톨로지 위키']],
+  ['egdesk.dev.decision_engine_v2', ['결정 모델', '판단 모델']],
+  ['egdesk.dev.unified_mcp', ['통합 MCP', '이지데스크 MCP']],
+  ['egdesk.dev.rust_native', ['네이티브 런타임', '러스트 헬퍼']],
+  ['source.ref', ['원본 참조', '원문 참조', '출처 참조', '소스 참조']],
+  ['egdesk.ontology.index', ['온톨로지']],
+  ['egdesk.ontology.schema', ['온톨로지 스키마']],
+  ['egdesk.ontology.canvas_rendering_plan', ['온톨로지 캔버스 렌더링 계획']],
+  ['egdesk.run_bubble', ['실행 말풍선']], ['egdesk.run_playback', ['실행 재생']],
+  ['ontology.canonical_concept', ['표준 개념', '대표 개념']],
+  ['ontology.binding_type', ['결합 유형', '바인딩 유형']],
+  ['ontology.facet', ['패싯']], ['ontology.projection', ['투영']],
+  ['entity.chat_memory', ['대화 기억']], ['entity.llm_chat_session', ['대화 세션']],
+  ['axis.time', ['시간축']], ['axis.space', ['공간축']], ['axis.virtual', ['가상축']],
+  ['time.future', ['미래 시점']], ['time.present', ['현재 시점']], ['time.past', ['과거 시점']],
+])
+
+function nearby(edges, id, endpoint, picked) {
+  const other = endpoint === 'source' ? 'target' : 'source'
+  const rank = edge => (picked.has(edge[other]) ? 0 : 2) + Number(edge.relation === 'wiki_link')
+  const seen = new Set()
+  const result = []
+  for (const edge of edges.filter(edge => edge[endpoint] === id).sort((a, b) => rank(a) - rank(b))) {
+    const key = edge[other]
+    if (seen.has(key) && edge.relation === 'wiki_link') continue
+    if (result.some(item => item[other] === key && item.relation === edge.relation)) continue
+    seen.add(key)
+    result.push(edge)
+    if (result.length === 5) break
+  }
+  return result
+}
+
 export function searchOntology(env, query, limit = 5, root) {
   const ontology = readOntology(env,root)
   if (!ontology) return null
   const items = ontology.concepts.map(row => ({
-    id: row.id, row, title: `${row.payload.label ?? ''} ${row.id.replaceAll('.', ' ')}`, aliases: Array.isArray(row.payload.aliases) ? row.payload.aliases.filter(alias => typeof alias === 'string') : [],
+    id: row.id, row, title: `${row.payload.label ?? ''} ${row.id.replaceAll('.', ' ')}`,
+    aliases: [...new Set([...(Array.isArray(row.payload.aliases) ? row.payload.aliases.filter(alias => typeof alias === 'string') : []),
+      ...(productTerms.get(row.id) ?? [])])],
     readWhen: String(row.payload.summary ?? ''), summary: '', body: row.body ?? '', rankTier: 4,
   }))
-  return searchItems(items, query, limit).map(({ id, row, readWhen }) => ({
+  const hits = searchItems(items, query, limit)
+  const picked = new Set(hits.map(item => item.id))
+  return hits.map(({ id, row, readWhen }) => ({
     id, type: row.type, layer: row.layer, path: row.source_path, summary: clip(scrubPersonal(readWhen), 240),
-    edges: ontology.edges.filter(edge => edge.source === id).slice(0, 5).map(edge => scrubPersonal(`${edge.relation} -> ${edge.target}`)),
+    edges: nearby(ontology.edges, id, 'source', picked).map(edge => scrubPersonal(`${edge.relation} -> ${edge.target}`)),
+    incomingEdges: nearby(ontology.edges, id, 'target', picked).map(edge => ({
+      source: scrubPersonal(edge.source), relation: scrubPersonal(edge.relation),
+    })),
   }))
 }
 
@@ -650,5 +966,3 @@ export function readCodeMap(env, repo) {
 
 /** 이 파일이나 그 윗폴더에 걸린 메모. 파일에 가까운 것부터. */
 export const notesFor = (notes, file, limit = 5) => notes.filter(note => note.path === file || note.path === '.' || file.startsWith(`${note.path}/`)).sort((a, b) => b.path.length - a.path.length).slice(0, limit)
-
-export const searchNotes = (notes, query, limit = 5) => searchItems(notes.map((note, i) => ({ id: String(i), note, title: note.text, aliases: [], readWhen: '', summary: '', body: note.path, rankTier: 4 })), query, limit).map(item => item.note)

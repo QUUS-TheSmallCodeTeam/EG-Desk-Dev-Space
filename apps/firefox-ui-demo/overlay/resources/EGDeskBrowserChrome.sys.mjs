@@ -25,10 +25,11 @@ const SECURITY_ICONS = Object.freeze({ secure: 'lock', insecure: 'alert', local:
  */
 export function browserSecurityKind(url, documentUrl = '') {
   if (/^about:(?:neterror|certerror|httpsonlyerror|blocked)(?:[?#]|$)/i.test(String(documentUrl || ''))) return 'site';
-  let protocol = '';
-  try { protocol = new URL(String(url || '')).protocol; } catch { return 'site'; }
+  let protocol = '', hostname = '';
+  try { ({ protocol, hostname } = new URL(String(url || ''))); } catch { return 'site'; }
   if (protocol === 'https:') return 'secure';
-  if (protocol === 'http:') return 'insecure';
+  // Like Firefox itself: nothing leaves this computer, so there is nothing to warn about.
+  if (protocol === 'http:') return /^(?:127(?:\.\d+){3}|\[::1\]|(?:.+\.)?localhost)$/.test(hostname) ? 'local' : 'insecure';
   if (protocol === 'file:') return 'local';
   if (protocol === 'about:') return 'internal';
   return 'site';

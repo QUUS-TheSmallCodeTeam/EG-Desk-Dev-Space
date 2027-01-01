@@ -195,11 +195,14 @@ test('memo sync is quiet: repeating it with nothing changed rewrites no text, so
   // Its window closes: the texts change once, then stay quiet again.
   cards = [];
   sync();
-  assert.deepEqual([root.dataset.memoAnchor, badge.textContent, root._memoMissing.row.hidden, root._memoMissing.label.textContent, root._memoMissing.relink.textContent],
-    ['missing', '대상 없음', false, '원래 창: 보고서 폴더', '다시 연결']);
+  assert.deepEqual([root.dataset.memoAnchor, badge.hidden, root._memoMissing.row.hidden, root._memoMissing.label.textContent, root._memoMissing.relink.textContent],
+    ['missing', true, false, '닫힘 · 보고서 폴더', '다시 연결']);
   writes.length = 0;
   sync();
   assert.deepEqual(writes, [], 'an unchanged 대상 없음 memo writes nothing');
+  cards = [card];
+  sync();
+  assert.deepEqual([root.dataset.memoAnchor, badge.hidden, root._memoMissing.row.hidden], ['attached', false, true]);
 });
 
 test('memo follow: a moved window re-places its memos, a moved memo only re-aims its line, and a memo being dragged is not pulled back', () => {
@@ -248,19 +251,47 @@ test('memo follow: a moved window re-places its memos, a moved memo only re-aims
   assert.equal(collected, 3, 'anchor candidates are collected once per full pass and never for a memo-only move');
 });
 
+test('window activation grants a memo target only after a direct selection', () => {
+  const map = new Map(['map', 'table'].map(id => [id, { id, isConnected: true, classList: { add() {} } }]));
+  const state = {};
+  const document = { getElementById: id => map.get(id), querySelectorAll: () => [] };
+  const noop = () => {};
+  const activate = Function('state', 'document', 'syncViewportAgendaRail', 'syncBrowserCardWheelLock',
+    `${surfaceFunction('setActiveEntity')}\nreturn setActiveEntity;`)(state, document, noop, noop);
+  activate(map.get('map'));
+  assert.equal(state.memoSelectedWindow, null, 'an Agent or restoration can activate a card');
+  activate(map.get('map'), { userSelection: true });
+  assert.equal(state.memoSelectedWindow, map.get('map'), 'an already-active window can be chosen directly');
+  activate(map.get('table'));
+  assert.equal(state.memoSelectedWindow, null, 'automatic activation drops the prior choice');
+  activate(map.get('table'), { userSelection: true });
+  activate(null);
+  activate(map.get('map'));
+  assert.equal(state.memoSelectedWindow, null, 'closing the selected card does not choose its neighbor');
+});
+
 test('memo open: Dock [메모] opens beside the selected window in a free spot and stays attached to it', () => {
   const selected = fakeNode({ id: 'egd-card-1', class: 'egd-canvas-card', geometry: { ...card.rect } });
   const chat = fakeNode({ id: 'egd-card-2', class: 'egd-canvas-card', geometry: { x: 724, y: 100, width: 400, height: 600 } });
-  let spawned = null, revealed = null, focused = null;
+  let spawned = null, editorFocus = null;
+  const state = { activeEntityId: selected.id };
+  const layer = { id: 'egd-canvas-layer' };
+  selected.parentNode = chat.parentNode = layer;
+  let safe = { left: 0, top: 0, right: 1600, bottom: 900 };
+  let occupied = [selected, chat];
   const scope = {
-    state: { activeEntityId: 'egd-card-1' }, MemoState: Memo, SurfaceState,
-    document: { getElementById: id => id === selected.id ? selected : null, querySelectorAll: () => [selected, chat] },
+    state, MemoState: Memo, SurfaceState,
+    document: { getElementById: id => id === selected.id ? selected : null, querySelectorAll: () => occupied },
     persistentEntityGeometry: node => node.geometry, cardLabelForViewportRail: () => card.label,
-    safeViewportWorldRect: () => ({ left: 0, top: 0, right: 1600, bottom: 900 }),
-    spawnMemoCard: options => { spawned = options; return { querySelector: () => ({ focus() {} }) }; },
-    focusCanvasCard: root => { focused = root; }, revealPlacedCanvasCard: (root, placement) => { revealed = placement; },
+    safeViewportWorldRect: () => safe,
+    viewportToCanvasPoint: (x, y) => ({ x, y }),
+    spawnMemoCard: options => { spawned = options; return { querySelector: () => ({ focus: opts => { editorFocus = opts; } }) }; },
+    revealPlacedCanvasCard: () => assert.fail('opening a Dock memo must not move the camera'),
   };
-  const open = Function(...Object.keys(scope), `${surfaceFunction('spawnMemoFromDock')}\nreturn spawnMemoFromDock;`)(...Object.values(scope));
+  const open = Function(...Object.keys(scope), `${surfaceFunction('memoDockAnchor')}\n${surfaceFunction('spawnMemoFromDock')}\nreturn spawnMemoFromDock;`)(...Object.values(scope));
+  open();
+  assert.equal(spawned.target, null, 'automatic activation is not a direct window choice');
+  state.memoSelectedWindow = selected;
   open();
   assert.deepEqual(spawned.target, { id: 'egd-card-1', label: card.label, rect: card.rect });
   const memoRect = { ...spawned.point, ...Memo.MEMO_FRAME.folded };
@@ -268,18 +299,42 @@ test('memo open: Dock [메모] opens beside the selected window in a free spot a
     && memoRect.y < other.y + other.height + 24 && memoRect.y + memoRect.height + 24 > other.y;
   assert.equal(overlaps(selected.geometry), false, 'the memo does not cover the window it is about');
   assert.equal(overlaps(chat.geometry), false, 'nor the Chat next to it');
-  assert.equal(revealed.inView, true);
-  assert.ok(focused);
+  assert.deepEqual(editorFocus, { preventScroll: true });
   const memo = Memo.createMemoRecord({ id: 'memo-1', point: spawned.point, target: spawned.target });
   assert.equal(memo.anchor.cardId, 'egd-card-1');
   assert.ok(Memo.memoTetherSegment(memoRect, card.rect), 'a line can be drawn back to the selected window');
   // Nothing selected: a free memo in an empty spot of the visible Canvas.
-  scope.state.activeEntityId = null;
+  state.activeEntityId = null;
   open();
   assert.equal(spawned.target, null);
   const freeRect = { ...spawned.point, ...Memo.MEMO_FRAME.folded };
   assert.equal([selected.geometry, chat.geometry].some(other => freeRect.x < other.x + other.width && freeRect.x + freeRect.width > other.x
     && freeRect.y < other.y + other.height && freeRect.y + freeRect.height > other.y), false);
+  // There is no room beside this card. Use the visible edge with the least overlap.
+  safe = { left: 100, top: 100, right: 780, bottom: 500 };
+  occupied = [selected];
+  state.activeEntityId = selected.id;
+  state.memoSelectedWindow = null;
+  open();
+  assert.equal(spawned.target, null);
+  assert.equal(spawned.freeAnchor, true, 'overlap is not an implicit pin');
+  assert.deepEqual(spawned.point, { x: 540, y: 220 });
+  safe = { left: 0, top: 0, right: 480, bottom: 160 };
+  occupied = [fakeNode({ id: 'full', class: 'egd-canvas-card', geometry: { x: 0, y: 0, width: 480, height: 160 } })];
+  open({ getBoundingClientRect: () => ({ x: 420, y: 180, width: 20, height: 24 }) });
+  assert.deepEqual(spawned.point, { x: 192, y: 0 }, 'when all spots cover the same area, the dock press is the reference, short of the close button');
+});
+
+test('memo fallback prefers a nearby spot only within a small difference in coverage', () => {
+  const safe = { left: 0, top: 0, right: 480, bottom: 160 };
+  const near = { x: 180, y: 0 };
+  const base = [{ x: 0, y: 0, width: 480, height: 160 }];
+  assert.deepEqual(Memo.leastCoveredMemoPoint(safe, near, [...base, { x: 419, y: -60, width: 61, height: 160 }], true), near);
+  assert.deepEqual(Memo.leastCoveredMemoPoint(safe, near, [...base, { x: 330, y: 0, width: 150, height: 160 }], true), { x: 90, y: 0 });
+  // Covering a little more of the card's head is better than covering the button that closes it.
+  const page = { x: 734, y: 252, width: 564, height: 461 };
+  const point = Memo.leastCoveredMemoPoint({ left: 112, top: 106, right: 1416, bottom: 380 }, { x: 600, y: 700 }, [{ x: 174, y: 154, width: 360, height: 226 }, { x: 419, y: 226, width: 360, height: 225 }, page], true);
+  assert.ok(point.x + Memo.MEMO_FRAME.folded.width <= page.x + page.width - 48 || point.y + Memo.MEMO_FRAME.folded.height <= page.y, JSON.stringify(point));
 });
 
 test('memo CSS: folded title is not squeezed by the Board menu text, the tether is a token-coloured line and hides with annotations', () => {
@@ -334,7 +389,7 @@ test('memo 대상 없음: the row names the closed window and [다시 연결] pi
   const parts = root._memoMissing;
 
   api.syncMemoLinkUi(root);
-  assert.deepEqual([parts.row.hidden, parts.label.textContent, parts.relink.textContent, parts.remove.hidden], [false, '원래 창: 닫힌 창', '다시 연결', false]);
+  assert.deepEqual([parts.row.hidden, parts.label.textContent, parts.relink.textContent, parts.remove.hidden], [false, '닫힘 · 닫힌 창', '다시 연결', false]);
   assert.equal(parts.relink.attrs['aria-pressed'], 'false');
 
   // Waiting for a window: the row says what to do, Esc cancels and nothing changes.
@@ -344,7 +399,7 @@ test('memo 대상 없음: the row names the closed window and [다시 연결] pi
   assert.equal(dispatch('keydown', { key: 'a' }).prevented, false, 'other keys pass through');
   const escape = dispatch('keydown', { key: 'Escape' });
   assert.deepEqual([escape.prevented, escape.stopped, parts.relink.focused], [true, true, 1], 'Esc closes only this mode and returns focus to the button');
-  assert.deepEqual([parts.label.textContent, parts.relink.textContent, rootAttrs.has('data-egd-memo-relinking'), root._memoRecord], ['원래 창: 닫힌 창', '다시 연결', false, lost]);
+  assert.deepEqual([parts.label.textContent, parts.relink.textContent, rootAttrs.has('data-egd-memo-relinking'), root._memoRecord], ['닫힘 · 닫힌 창', '다시 연결', false, lost]);
   assert.equal(dispatch('mousedown', { button: 0, target: { closest: () => windowCard } }).prevented, false, 'a press after Esc is an ordinary press');
 
   // The button again cancels too; a press inside the memo itself is not a choice.

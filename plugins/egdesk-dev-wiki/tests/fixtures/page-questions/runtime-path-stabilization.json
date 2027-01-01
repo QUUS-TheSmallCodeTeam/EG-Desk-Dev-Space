@@ -1,0 +1,6 @@
+[
+  {
+    "query": "설치된 Firefox에 손대기 전에 새 프로필에서만 책상이 처음 열리는지 볼 수 있어?",
+    "page": "protocol/firefox-clean-profile-smoke"
+  }
+]

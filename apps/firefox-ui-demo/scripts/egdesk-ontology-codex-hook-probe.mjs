@@ -2,9 +2,11 @@
 // A fresh app-server listing only. Neither enabled nor trusted proves delivery.
 import childProcess from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { realpathSync, statSync } from 'node:fs'
+import { readFileSync, realpathSync, statSync } from 'node:fs'
 import path from 'node:path'
 import { findRepo, mainCheckoutForHooks } from '../../../plugins/egdesk-dev-wiki/src/readers.mjs'
+import { fileText, installHome, privateDir, releaseState, stat } from '../../../plugins/egdesk-dev-wiki/src/install/paths.mjs'
+import { configuredPaths } from '../../../plugins/egdesk-dev-wiki/src/install/release.mjs'
 import { validateCapability } from '../helper/egdesk-ontology-capabilities.mjs'
 export { probeCodexWikiHooks } from '../helper/egdesk-ontology-capabilities.mjs'
 
@@ -39,6 +41,33 @@ function report(version, error, rows = events.map(eventName => ({ eventName, ...
 }
 
 const wrapperFile = 'plugins/egdesk-dev-wiki/bin/egdesk-dev-wiki'
+const quoted = file => '"' + file.replace(/["\\$\x60]/g, '\\$&') + '"'
+
+// An installed launcher is outside Git. Recognize only the local installation
+// bound to this exact project config. Never follow a path supplied by hooks/list.
+// Identifying a launcher does not grant trust or demonstrate hook execution.
+function installedWrapper(repo) {
+    try {
+        const base = privateDir(installHome())
+        if (configuredPaths(base, repo).codex !== path.join(repo, '.codex/hooks.json')) return null
+        const { commit } = releaseState(base)
+        const release = privateDir(path.join(base, 'releases', commit))
+        const launcher = path.join(privateDir(path.join(base, 'bin')), 'egdesk-dev-wiki')
+        const owned = (file, executable) => {
+            const info = stat(file)
+            return info?.isFile() && info.nlink === 1 && info.uid === process.getuid() &&
+                !(info.mode & 0o022) && (!executable || (info.mode & 0o100))
+        }
+        if (!owned(launcher, true) || !owned(path.join(base, 'node'), true)) return null
+        for (const name of ['src/install/launcher.sh', 'bin/managed-hook.mjs', 'bin/egdesk-dev-wiki.mjs']) {
+            const file = path.join(release, 'plugins/egdesk-dev-wiki', name)
+            const expected = readFileSync(new URL('../../../plugins/egdesk-dev-wiki/' + name, import.meta.url), 'utf8')
+            if (!owned(file, false) || fileText(file) !== expected) return null
+            if (name.endsWith('/launcher.sh') && fileText(launcher) !== expected) return null
+        }
+        return releaseState(base)?.commit === commit ? quoted(launcher) : null
+    } catch { return null }
+}
 
 // Only an operator-supplied checkout is inspected here. A sibling must link back
 // to the same main repository, and neither its root nor its wrapper may be an alias.
@@ -102,8 +131,8 @@ export function validateCodexHookList(result, { cwd, root, mainRoot, wikiRoot, v
 
     const configs = new Map([[path.join(root, '.codex/hooks.json'), 'local']])
     if (mainRoot && mainRoot !== root) configs.set(path.join(mainRoot, '.codex/hooks.json'), 'main')
-    const wrappers = [root, mainRoot, wikiRoot].filter(Boolean).map(dir =>
-        '"' + path.join(dir, wrapperFile).replace(/["\\$\x60]/g, '\\$&') + '"')
+    const wrappers = [root, mainRoot, wikiRoot].filter(Boolean).map(dir => quoted(path.join(dir, wrapperFile)))
+    const byOrigin = new Map()
 
     const rows = events.map(eventName => {
         const counts = { local: 0, main: 0, otherSource: 0, wrongCommand: 0 }
@@ -115,7 +144,12 @@ export function validateCodexHookList(result, { cwd, root, mainRoot, wikiRoot, v
                 counts.otherSource++
                 continue
             }
-            const kind = commandKind(h, wrappers)
+            let kind = commandKind(h, wrappers)
+            if (kind === 'unverifiedRoot' && h.command.includes('/.local/share/egdesk-dev-wiki/bin/egdesk-dev-wiki"')) {
+                if (!byOrigin.has(origin)) byOrigin.set(origin, installedWrapper(origin === 'main' ? mainRoot : root))
+                const managed = byOrigin.get(origin)
+                if (managed) kind = commandKind(h, [managed])
+            }
             if (kind === 'match') {
                 counts[origin]++
                 match = h

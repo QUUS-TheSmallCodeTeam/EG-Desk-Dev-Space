@@ -478,7 +478,7 @@ function resolveLiveFileCardLabel(card) {
       card._fileView?.snapshot?.()?.path || card._fileRecord?.path || card._sourceRef?.path || card._filePath || '',
       { pathLike: true },
     ),
-    () => pickClean(card._fileRecord?.root?.name)
+    () => pickClean(card._fileRecord?.name) || pickClean(card._fileRecord?.root?.name)
       || pickClean(card.querySelector?.('.egd-file-card-title, .egd-file-card-name, .egd-desk-window-title')?.textContent),
   ];
   for (const read of candidates) {

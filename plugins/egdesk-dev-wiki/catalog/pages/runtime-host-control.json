@@ -1,0 +1,89 @@
+{
+  "version": 3,
+  "about": "Desk 밖에서 누가 조작하는지 보고 입력권을 넘기는 기준",
+  "pages": [
+    {
+      "id": "protocol/host-activity-observation",
+      "kind": "protocol",
+      "area": "runtime",
+      "rankTier": 4,
+      "docStatus": "Locked",
+      "title": "Desk 밖에서 누가 앱을 조작 중인지 보기",
+      "readWhen": "설정의 Desk 밖 조작 보기, 앱 이름, Codex 조작 기록과 수집 범위를 확인할 때",
+      "aliases": [
+        "Desk 밖 조작",
+        "host.activity",
+        "GET /host/activity",
+        "EGDeskHostActivityView"
+      ],
+      "summary": "관찰 창은 현재 조작자와 입력권을 보여 주고 화면 내용과 입력값은 수집하지 않는다.",
+      "body": [
+        "- 설정 → 계정 → 컴퓨터 조작 → Desk 밖 조작 보기로 열며 Desk에 한 창만 띄운다. 이 창은 저장에 넣지 않는다. EG-Desk Agent, Codex 컴퓨터 조작, 사람, 없음 중 현재 주체와 앞 앱 이름·bundle id·pid를 표시한다.",
+        "- lease와 gate의 상태·차례·이유, 관찰 도우미 상태, 앞 앱·조작 서비스·양보·중지·Agent 동작 영수증을 볼 수 있다. 화면, 창 제목, 입력 글자와 좌표는 수집과 표시에서 제외한다.",
+        "- 첫 `GET /host/activity?sinceAt=&limit=` 호출이 관찰 전용 도우미를 시작한다. SSE `host.activity {row}`와 `host.control {control}`은 새 관찰과 입력권 상태를 따로 전달한다."
+      ],
+      "sources": [
+        {
+          "path": "apps/firefox-ui-demo/docs/host-activity-control.md",
+          "headings": [
+            "Desk 밖 조작 보기 (CU-01 · CU-02 · CU-05)",
+            "보이는 것",
+            "브리지"
+          ],
+          "sha256": "0e919b5dbfef41fadd5e3cf83e21571d3a98ffd85d62ebf9930861b65f8805c6"
+        }
+      ],
+      "links": [
+        "rule/bridge-engines"
+      ]
+    },
+    {
+      "id": "protocol/host-input-gate-epoch",
+      "kind": "protocol",
+      "area": "runtime",
+      "rankTier": 4,
+      "docStatus": "Locked",
+      "title": "Desk 밖 입력을 멈춰 직접 쓰고 Agent에게 돌려주기",
+      "readWhen": "관찰 창의 일시중지·직접 입력·긴급 중지 동작을 고치거나, 입력권을 돌려줄 때 오래된 감시 신호를 거절하는지 확인할 때.",
+      "aliases": [
+        "HOST_CONTROL_STALE_EPOCH",
+        "gateEpoch",
+        "createEmergencyStopShortcut",
+        "host input gate",
+        "Desk 밖 조작 보기",
+        "일시중지 내가 쓰기",
+        "Agent에게 돌려주기",
+        "제어 회수"
+      ],
+      "summary": "관찰 창에서 일시중지 · 내가 쓰기로 다음 Agent 입력을 막고, Agent에게 돌려주기는 현재 대상·입력권과 게이트를 다시 확인한다.",
+      "body": [
+        "- [컴퓨터 사용 범위]에서 PC·대상 앱·입력 방식·관찰 범위를 확인하고 지금 입력을 소유한 쪽을 표시한다. [일시중지 · 내가 쓰기]는 lease.takeOver(), [이 앱만 중지]는 lease.stopApp(target), [모두 중지]는 게이트를 닫고 lease.stopAll()을 호출한다. 모두 중지는 차례 번호가 없어도 집행한다.",
+        "- POST /host/control의 handBack은 게이트가 열린 상태나 한 앱 재개에서도 epoch와 gateEpoch를 함께 확인한다. 빠지거나 바뀌면 409 HOST_CONTROL_STALE_EPOCH로 양보·중지를 유지한다. 갱신 신호가 필요한 전체 재개에서 신호가 없으면 ok: false다.",
+        "- 게이트는 닫힌 채 시작한다. 1.5초 감시 신호 만료·역행, 모르는 lease 상태, 중지는 차례를 올린다. 새 신호만으로 열리지 않는다. EG-Desk 창에 초점이 있을 때 Ctrl+Alt+Shift+.로 긴급 중지한다. 다른 앱 초점의 전역 단축키와 별도 감시 프로세스는 현재 범위 밖이다.",
+        "- 제어 회수, 중지 요청, 종료 확인과 관찰 닫기·공유 끝내기·기록 중지는 각각 별도다. [결과 확인]은 입력 로그와 별개로 대상에서 관찰한 상태와 시각을 확인한다. 원격 관찰·제어 인프라의 승인은 이 로컬 입력권 경로와 구분한다."
+      ],
+      "sources": [
+        {
+          "path": "apps/firefox-ui-demo/docs/host-activity-control.md",
+          "headings": [
+            "버튼",
+            "브리지",
+            "입력 게이트 (CU-05, 순수 상태 기계)"
+          ],
+          "sha256": "1368df690ca243fd89a3dd6b9a4cb249c6c55525abca664291ec8535d3a25d53"
+        },
+        {
+          "path": "ideas/confirmed/EGDESK_PRODUCT_INTERACTION_TRACE_ATLAS.md",
+          "headings": [
+            "CU-01. 물리적 입력 충돌 없는 Desk 외부 computer-use"
+          ],
+          "sha256": "9545771bd3561793d6c0810db2e7d8cfad9adf8dc61fea84e56d35e606e09709"
+        }
+      ],
+      "links": [
+        "protocol/host-activity-observation",
+        "protocol/atlas-runtime-diagnosis"
+      ]
+    }
+  ]
+}

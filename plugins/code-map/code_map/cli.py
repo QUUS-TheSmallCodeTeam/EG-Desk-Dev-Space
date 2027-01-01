@@ -26,8 +26,9 @@ def open_repo(cwd):
 
 def codex_config(entry=None):
     """Snippets for ~/.codex/config.toml (MCP) and ~/.codex/hooks.json or <repo>/.codex/hooks.json (hooks), with this checkout's paths."""
+    launcher = os.environ.get('CODE_MAP_LAUNCHER') if entry is None else None
     entry = ENTRY if entry is None else entry
-    command = 'python3 %s hook' % shlex.quote(entry)
+    command = shlex.quote(launcher) + ' hook' if launcher else 'python3 %s hook' % shlex.quote(entry)
     hooks_json = {'hooks': {
         'SessionStart': [{'matcher': 'startup|resume|clear|compact', 'hooks': [{'type': 'command', 'command': command + ' SessionStart', 'timeout': 30}]}],
         'UserPromptSubmit': [{'hooks': [{'type': 'command', 'command': command + ' UserPromptSubmit', 'timeout': 10}]}],
@@ -35,7 +36,8 @@ def codex_config(entry=None):
         'PostToolUse': [{'matcher': 'apply_patch|Edit|Write', 'hooks': [{'type': 'command', 'command': command + ' PostToolUse', 'timeout': 10}]}],
         'Stop': [{'hooks': [{'type': 'command', 'command': command + ' Stop', 'timeout': 10}]}],
     }}
-    toml = '[mcp_servers.code_map]\ncommand = "python3"\nargs = [%s, "mcp"]\n' % json.dumps(entry)
+    executable, args = (launcher, ['mcp']) if launcher else ('python3', [entry, 'mcp'])
+    toml = '[mcp_servers.code_map]\ncommand = %s\nargs = %s\n' % (json.dumps(executable), json.dumps(args))
     return '# ~/.codex/config.toml (or a trusted <repo>/.codex/config.toml)\n' + toml + \
            '\n# ~/.codex/hooks.json (or a trusted <repo>/.codex/hooks.json); review them once in /hooks\n' + json.dumps(hooks_json, indent=2) + '\n'
 
@@ -139,6 +141,7 @@ def main(argv):
     p.add_argument('key', choices=('stop-check',))
     p.add_argument('value', nargs='?', choices=('on', 'off'))
     sub.add_parser('codex-config')
+    sub.add_parser('wiki-note', help='write a versioned note from the EG-Desk development wiki (JSON on stdin)')
     args = parser.parse_args(argv)
     cwd = args.cwd or os.getcwd()
 
@@ -158,6 +161,9 @@ def main(argv):
     if args.command == 'codex-config':
         sys.stdout.write(codex_config())
         return 0
+    if args.command == 'wiki-note':
+        from .wiki_note import write_wiki_note
+        return write_wiki_note(cwd, _read_bounded_stdin(32 * 1024))
     if args.command is None:
         parser.print_help()
         return 2
@@ -175,6 +181,12 @@ def main(argv):
             print(scan_mod.db_path(info))
         elif args.command == 'scan':
             result = scan_mod.scan(store, root)
+            if result.get('skipped_foreign_extractor'):
+                sys.stderr.write(
+                    'refused: this map is managed by Rust code-map (symbol_extractor=%s); Python v0 will not overwrite it\n'
+                    % result['skipped_foreign_extractor']
+                )
+                return 1
             print('scanned %s: %d files, %d symbols, %d folders, %d edges (%d parsed, %d reused); %d notes became stale'
                   % (root, result['files'], result['symbols'], result['folders'], result['edges'], result['parsed'], result['reused'], result['newly_stale']))
         elif args.command == 'status':

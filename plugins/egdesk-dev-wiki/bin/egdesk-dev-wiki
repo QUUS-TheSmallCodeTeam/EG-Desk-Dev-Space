@@ -49,6 +49,11 @@ if [ "${1:-}" = hook ] || [ "${1:-}" = hook-agy ]; then
   exit 0
 fi
 
+if [ "${1:-}" = hook-team-wake ]; then
+  if [ -n "$node" ]; then exec "$node" --no-warnings "$here/egdesk-dev-wiki.mjs" "$@"; fi
+  exit 0
+fi
+
 if [ -z "$node" ]; then
   echo "egdesk-dev-wiki: Node를 찾지 못했어요. EGDESK_NODE에 Node 24 실행 파일을 적거나 apps/firefox-ui-demo/scripts/install-egdesk-node.mjs로 고정 Node를 받아 주세요." >&2
   exit 127

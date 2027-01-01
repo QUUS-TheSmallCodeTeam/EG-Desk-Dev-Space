@@ -64,7 +64,7 @@ const FIELDS = Object.freeze({
   search: ['rootId', 'query', 'limit', 'maxVisits', 'maxDepth', 'includeIgnored'], readFile: ['fileId', 'unlessStamp'],
   searchContents: ['rootId', 'query', 'limit', 'caseSensitive'],
   gitStatus: ['rootId'], gitChanges: ['rootId', 'scope'], gitFileDiff: ['changeId'],
-  createDraft: ['fileId', 'replaces', 'expectedHead', 'operationId'], readDraft: ['draftId'],
+  createDraft: ['fileId', 'replaces', 'expectedHead', 'operationId', 'copyOf'], readDraft: ['draftId'],
   updateDraft: ['draftId', 'expectedHead', 'text', 'operationId', 'openedAs'],
   saveDraft: ['draftId', 'expectedHead', 'bufferRevision', 'operationId'],
   diffDraft: ['draftId'], sourceStatus: ['draftId'],

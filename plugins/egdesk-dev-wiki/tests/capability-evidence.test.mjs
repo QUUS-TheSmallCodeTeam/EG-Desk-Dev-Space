@@ -1,17 +1,20 @@
 import assert from 'node:assert/strict'
-import { spawnSync } from 'node:child_process'
+import childProcess, { spawnSync } from 'node:child_process'
 import { DatabaseSync } from 'node:sqlite'
 import { createHash } from 'node:crypto'
+import { EventEmitter } from 'node:events'
 import fs from 'node:fs'
 import path from 'node:path'
+import { PassThrough } from 'node:stream'
 import test from 'node:test'
 import { openOntologyStore } from '../../../apps/firefox-ui-demo/helper/egdesk-ontology-store.mjs'
-import { bindHostObservation, capabilityWorkspace, inspectHookDeclaration, planCapabilityChange, planCapabilitySnapshot } from '../../../apps/firefox-ui-demo/helper/egdesk-ontology-capabilities.mjs'
+import { bindHostObservation, capabilityWorkspace, inspectHookDeclaration, inspectHookSettings, planCapabilityChange, planCapabilitySnapshot,
+  probeCodexWikiHooks, projectWikiReaderGraph } from '../../../apps/firefox-ui-demo/helper/egdesk-ontology-capabilities.mjs'
 import { readCapabilityRows, readOntology, readOntologyTimeline } from '../src/readers.mjs'
 import { capabilityContext, questionProjection, timelineProofs } from '../src/capability-evidence.mjs'
 import { questionContext } from '../src/ontology-context.mjs'
 import { openDevWikiStore } from '../src/store.mjs'
-import { fixtureRepo, hookRunner, isolatedEnv, mcpClient, REPO_ROOT, WRAPPER } from './helpers.mjs'
+import { fixtureRepo, hookRunner, isolatedEnv, mcpClient, REPO_ROOT, skipMeasuring, WRAPPER } from './helpers.mjs'
 
 const readme = fs.readFileSync(path.join(REPO_ROOT,'plugins/egdesk-dev-wiki/README.md'))
 const base = { feature:'hooks',provider:'antigravity',target:'egdesk-dev-wiki',aspect:'declaration',layer:'virtual',version:'checkout',
@@ -23,6 +26,7 @@ function open(t) {
   const profiles = path.join(env.EGDESK_DATA_DIR,'ontology','profiles')
   const name='b'.repeat(64)
   fs.mkdirSync(path.join(profiles,name),{recursive:true,mode:0o700})
+  skipMeasuring(env,name)
   const dbPath=fs.realpathSync(path.join(profiles,name))+'/ontology.sqlite'
   const store=openOntologyStore({dbPath})
   t.after(()=>store.close())
@@ -46,28 +50,25 @@ function open(t) {
   return {env,hook,agy,store,add,profiles,name,dbPath,doc,proof}
 }
 
-test('session, prompt, and file hooks attribute the README and the local declaration separately', t=>{
+test('a hook question attributes the README and the local declaration separately, files and commands get neither', t=>{
   const {env,hook,store}=open(t)
   const before=store.status().graphHash
   assert.equal(readCapabilityRows(env).length,2)
   const start=hook('SessionStart',{source:'startup'})
-  assert.match(start,/EG-Desk 온톨로지 근거/)
-  assert.ok(start.length<=4500)
+  assert.doesNotMatch(start,/온톨로지 근거/)
   const text=hook('UserPromptSubmit',{prompt:'훅은?'})
   assert.match(text,/문서와 관측 불일치/)
   assert.match(text,/문서 · README/)
   assert.match(text,/관측 · 등록 파일/)
-  assert.match(text,/별도 근거/)
+  assert.match(text,/따로 확인/)
   assert.ok(!text.includes(REPO_ROOT))
   assert.doesNotMatch(hook('UserPromptSubmit',{prompt:'훅은?'}),/온톨로지 근거/)
-  const filename='plugins/egdesk-dev-wiki/README.md'
-  const file=hook.tool('Read',{file_path:filename})
-  assert.match(file,/문서와 관측 불일치/)
-  assert.ok(file.length<=4000)
-  assert.doesNotMatch(hook.tool('Read',{file_path:filename}),/온톨로지 근거/)
-  const shell=hook.tool('exec_command',{cmd:'cat '+filename},{session_id:'codex'})
-  assert.match(shell,/관측 · 등록 파일/)
-  assert.ok(shell.length<=2000)
+  // 훅 파일을 열거나 훅을 고치는 명령은 훅이 도는지 묻는 말이 아니다. 근거를 아직 받지 않은 대화에서도 붙지 않는다.
+  const filename='plugins/egdesk-dev-wiki/hooks/hooks.json'
+  for(const file_path of ['plugins/egdesk-dev-wiki/README.md','plugins/egdesk-dev-wiki/src/readers.mjs',filename])
+    assert.doesNotMatch(hook.tool('Read',{file_path},{session_id:'files'}),/온톨로지 근거/)
+  for(const cmd of ['cat '+filename,'git log --oneline -3 -- '+filename])
+    assert.doesNotMatch(hook.tool('exec_command',{cmd},{session_id:'codex'}),/온톨로지 근거/)
   assert.equal(store.status().graphHash,before)
 })
 
@@ -81,8 +82,8 @@ test('a Codex session list records visibility only in that list across hook and 
   const mcp=mcpClient(t,{env,cwd:REPO_ROOT})
   const result=await mcp.call('wiki_search',{query})
   const boot=await mcp.call('wiki_bootstrap',{topic:query})
-  for (const text of [hook('SessionStart',{source:'startup'}),hook('UserPromptSubmit',{prompt:query}),
-    agy('PreInvocation',{invocationNum:0,lastUserInput:query}),result.data.capabilityEvidence,boot.data.capabilityEvidence]) {
+  for (const text of [hook('UserPromptSubmit',{prompt:query}),agy('PreInvocation',{invocationNum:0,lastUserInput:query}),
+    result.data.capabilityEvidence,boot.data.capabilityEvidence]) {
     const line=text.split('\n').find(s=>s.includes('codex-hook-list'))
     assert.ok(line)
     assert.match(line,/0\.180\.0 \/ 세션 \u2014 이 목록에서 보이지 않았음/)
@@ -202,6 +203,7 @@ function relationFixture(t) {
   const env=isolatedEnv(), root=env.HOME
   env.EGDESK_DEV_WIKI_ONTOLOGY_PROFILE='b'.repeat(64)
   const dir=path.join(env.EGDESK_DATA_DIR,'ontology','profiles',env.EGDESK_DEV_WIKI_ONTOLOGY_PROFILE)
+  skipMeasuring(env,env.EGDESK_DEV_WIKI_ONTOLOGY_PROFILE)
   fs.mkdirSync(dir,{recursive:true,mode:0o700})
   const dbPath=path.join(dir,'ontology.sqlite')
   const store=openOntologyStore({dbPath})
@@ -409,7 +411,7 @@ test('each capability identity field and the role must agree even when the other
   assert.deepEqual(result.planComparison,{observedAt:measuredAt(2),matched:0,total:8,relationsMatched:0,relationsTotal:0})
 })
 
-test('missing peers, equal timestamps, incompatible roots and private or unverified observations have no comparison',t=>{
+test('missing peers, equal timestamps, incompatible roots and private or invalid observations have no comparison',t=>{
   const {env,root,parts,save,direct,edit}=relationFixture(t)
   const goal=parts(1,'future'), current=parts(2,'present',{'case-a':{at:measuredAt(1)}})
   save('plan-only',goal,[],'future')
@@ -423,18 +425,370 @@ test('missing peers, equal timestamps, incompatible roots and private or unverif
   const now=save('paired',current,[runOn('b')])
   const comparison=graph=>graph.snapshots.find(s=>s.snapshotId===plan.snapshotId)
   assert.equal(comparison(direct()).planComparison.matched,3)
-  for (const change of [{state:'no'},{environment:'simulation'},{stale:true}]) {
-    const graph=readOntologyTimeline(env,root,rows=>{
-      const proofs=timelineProofs(rows,root), id=current[2].evidenceId
-      proofs.set(id,{...proofs.get(id),...change})
-      return proofs
-    })
+  const patched=(id,change)=>readOntologyTimeline(env,root,rows=>{
+    const proofs=timelineProofs(rows,root)
+    proofs.set(id,{...proofs.get(id),...change})
+    return proofs
+  })
+  const host=current[2].evidenceId
+  for (const change of [{environment:'simulation'},{stale:true},{state:'absent'},{state:''},{state:null},{state:true},
+    {state:'toString'},{kind:'plan'}]) {
+    const graph=patched(host,change)
+    assert.ok(!graph.snapshots.some(s=>s.snapshotId===now.snapshotId))
     assert.ok(!Object.hasOwn(comparison(graph),'planComparison'))
+  }
+  // A checked absence or an unresolved result stays in the composition. It
+  // matches neither its own role nor the parts below it.
+  for (const [state,text] of [['no','없음'],['unknown','미확인']]) {
+    const graph=patched(host,{state})
+    const frame=graph.snapshots.find(s=>s.snapshotId===now.snapshotId)
+    assert.equal(frame.refs.length,6)
+    assert.equal(frame.refs.find(r=>r.role==='host-b').label,'lab · case-b · 1.0 · 존재: '+text)
+    assert.deepEqual(comparison(graph).planComparison,
+      {observedAt:measuredAt(2),matched:0,total:5,relationsMatched:0,relationsTotal:1})
+    assert.deepEqual(comparison(patched(current[4].evidenceId,{state})).planComparison,
+      {observedAt:measuredAt(2),matched:2,total:5,relationsMatched:1,relationsTotal:1})
+    // A plan has no measured absence, so its own state must stay positive.
+    assert.ok(!patched(goal[0].evidenceId,{state}).snapshots.some(s=>s.snapshotId===plan.snapshotId))
   }
   const db=edit()
   db.prepare("UPDATE ontology_reference_edges SET payload_json=json_set(payload_json,'$.scope','private') WHERE declared_by=? AND relation='runs_on'").run(now.id)
   db.prepare("UPDATE ontology_snapshots SET payload_json=json_set(payload_json,'$.planComparison.matched',99) WHERE snapshot_id=?").run(plan.snapshotId)
   assert.ok(!Object.hasOwn(comparison(direct()),'planComparison'))
+})
+
+test('a composition keeps absent and unresolved parts in place without listing them as present',t=>{
+  const {env,root,store,parts,save,direct,project}=relationFixture(t)
+  const found=save('shared',parts(1),[runOn('a')])
+  const goal=save('shared',parts(2,'future'),[runOn('a')],'future')
+  const items=parts(3,'present',{'case-a':{state:'no'},'same-os':{state:'unknown'},'lab-hook':{state:'no'}})
+  const now=save('shared',items,[runOn('a')])
+  const expected=['lab · case-a · 1.0 · 존재: 없음','lab · same-os · 1.0 · 존재: 미확인','lab · case-b · 1.0 · 존재',
+    'lab · same-os · 1.0 · 존재: 미확인','codex · lab-hook · 1.0 · 설치: 없음']
+  const ids=[found,goal,now].map(s=>s.snapshotId).sort()
+  const comparison=snapshots=>snapshots.find(s=>s.snapshotId===goal.snapshotId).planComparison
+  for (const graph of [direct(),project(false).graph,project(true).graph]) {
+    assert.deepEqual(graph.snapshots.map(s=>s.snapshotId).sort(),ids)
+    // Only the second host was found, so nothing on or below the others counts.
+    assert.deepEqual(comparison(graph.snapshots),
+      {observedAt:measuredAt(3),matched:1,total:5,relationsMatched:0,relationsTotal:1})
+    const frame=graph.snapshots.find(s=>s.snapshotId===now.snapshotId)
+    assert.deepEqual(frame.refs.slice(1).map(r=>r.label),expected)
+    assert.ok(graph.snapshots.find(s=>s.snapshotId===found.snapshotId).refs.every(r=>!/없음|미확인/.test(r.label)))
+    assert.ok(graph.edges.some(e=>e.relation==='runs_on' && e.sourceRef===now.rootRef+'.os-a'))
+  }
+  // The app's reader must reach the same view from the same saved graph.
+  const app=projectWikiReaderGraph({...store.readGraph(),wikiWorkspaces:[capabilityWorkspace(root)]},{root})
+    .snapshots.filter(s=>s.id.startsWith('capability-system.'))
+  assert.deepEqual(app.map(s=>s.snapshotId).sort(),ids)
+  assert.deepEqual(comparison(app),comparison(direct().snapshots))
+  const general=questionContext({env,root},'shared 구성의 과거와 현재는?').timeline
+  const current=general.split('\n').find(line=>line.includes('현재 관측'))
+  assert.match(current,/case-a · 1\.0 · 존재: 없음\[물리\].*same-os · 1\.0 · 존재: 미확인\[가상\].*lab-hook · 1\.0 · 설치: 없음\[가상\]/)
+  assert.match(general,/과거 기록.*case-a · 1\.0 · 존재\[물리\]/)
+  // Short hook names would otherwise claim that the device or OS exists.
+  const hook=questionContext({env,root},'Codex 훅 설치는?')
+  const path=hook.timeline.split('\n').find(line=>line.includes('현재 관측'))
+  assert.match(path,/기기 lab case-b\[물리\].*same-os · 1\.0 · 존재: 미확인\[가상\].*lab-hook · 1\.0 · 설치: 없음\[가상\]/)
+  assert.doesNotMatch(path,/OS lab same-os|설치\[가상\]/)
+  assert.doesNotMatch(hook.timeline+hook.evidence,/설치 있음/)
+})
+
+// The reply comes from a synthetic process, never from an installed CLI. Four
+// of the listed hooks are trusted and none is enabled.
+async function codexStages(t,listed) {
+  const {env,root,dir}=fixtureRepo()
+  env.EGDESK_DEV_WIKI_ONTOLOGY_DIR=path.join(dir,'world')
+  env.EGDESK_DEV_WIKI_ONTOLOGY_PROFILE='e'.repeat(64)
+  const folder=path.join(env.EGDESK_DEV_WIKI_ONTOLOGY_DIR,env.EGDESK_DEV_WIKI_ONTOLOGY_PROFILE)
+  fs.mkdirSync(folder,{recursive:true,mode:0o700})
+  const store=openOntologyStore({dbPath:path.join(folder,'ontology.sqlite')})
+  t.after(()=>store.close())
+  store.importGraph({schemaVersion:1,nodes:[],edges:[],snapshots:[],occurrences:[],referenceEdges:[]})
+  const names=['SessionStart','UserPromptSubmit','PreToolUse','SubagentStart','PostToolUse','Stop']
+  const hooks=!listed ? [] : names.map((name,i)=>({handlerType:'command',eventName:name[0].toLowerCase()+name.slice(1),
+    command:'"'+path.join(root,'plugins/egdesk-dev-wiki/bin/egdesk-dev-wiki')+'" hook '+name,source:'project',
+    sourcePath:path.join(root,'.codex/hooks.json'),isManaged:false,enabled:false,trustStatus:i<4?'trusted':'untrusted',
+    key:String(i),currentHash:'example',displayOrder:i,timeoutSec:10}))
+  const launch=t.mock.method(childProcess,'spawn',()=>{
+    const child=Object.assign(new EventEmitter(),{stdin:new PassThrough(),stdout:new PassThrough()})
+    child.stdin.on('finish',()=>child.emit('close'))
+    child.stdin.on('data',chunk=>{
+      const {id}=JSON.parse(chunk)
+      if (!id) return
+      const result=id===1?{userAgent:'Fixture/1.2.3'}:{data:[{cwd:root,hooks,errors:[],warnings:[]}]}
+      queueMicrotask(()=>child.stdout.write(JSON.stringify({id,result})+'\n'))
+    })
+    return child
+  })
+  try {
+    const {error,records}=await probeCodexWikiHooks({cwd:root,launch})
+    assert.equal(error,null)
+    const frame=store.recordCapabilitySnapshot({subject:'project-wiki',concept:'dev-wiki',layer:'virtual',timeSlice:'present',
+      parts:records.map(observation=>({key:observation.aspect,observation,
+        parentKey:observation.aspect==='presence'?null:'presence'})),expectedGraphHash:store.status().graphHash},{root})
+    return {env,root,store,frame}
+  } finally { launch.mock.restore() }
+}
+
+test('partial approval, zero activation and an empty Codex listing reach the hook with their exact counts',async t=>{
+  for (const [listed,labels,line] of [
+    [true,['존재','신뢰: 4/6개','활성화: 0/6개'],/세션 훅 목록에 표시 6\/6개\[가상\] \(신뢰 승인 4\/6개\[가상\], 활성화 0\/6개\[가상\]\)/],
+    [false,['존재: 이 목록에 0/6개','신뢰: 미확인','활성화: 미확인'],
+      /세션 훅 목록에 표시 0\/6개\[가상\] \(신뢰 승인 미확인 \(개수 미기록\)\[가상\], 활성화 미확인 \(개수 미기록\)\[가상\]\)/],
+  ]) {
+    const {env,root,store,frame}=await codexStages(t,listed)
+    const hash=store.status().graphHash
+    const verify=rows=>timelineProofs(rows,root)
+    const read=change=>readOntologyTimeline(env,root,rows=>{
+      const proofs=verify(rows)
+      if (change) for (const [id,proof] of proofs) if (change[proof.aspect]) proofs.set(id,{...proof,...change[proof.aspect]})
+      return proofs
+    }).snapshots.map(s=>s.snapshotId)
+    const [saved]=readOntologyTimeline(env,root,verify).snapshots
+    assert.equal(saved.snapshotId,frame.snapshotId)
+    assert.deepEqual(saved.refs.slice(1).map(r=>r.label.split(' · ').at(-1)),labels)
+    const {timeline}=questionContext({env,root},'Codex 훅 목록과 승인, 활성화는?')
+    assert.match(timeline,line)
+    assert.match(timeline,/실행·수신은 별도 확인/)
+    assert.doesNotMatch(timeline,/표시 \(개수 미기록\)|신뢰 승인 \(개수 미기록\)|활성화 \(개수 미기록\)/)
+    const text=hookRunner(env,root)('UserPromptSubmit',{prompt:'Codex 훅 목록과 승인, 활성화는?'})
+    assert.match(text,line)
+    assert.doesNotMatch(text,/신뢰 승인 있음|활성화 있음|승인 6\/6개|활성화 6\/6개/)
+    // The reader checks the pair again, even if the evidence module did not.
+    const aspect=listed?'trust':'presence'
+    for (const bad of [{state:'yes'},{state:'absent'},{state:listed?'no':'unknown'},{observedCount:7},{observedCount:'0'},
+      {observedCount:-1},{observedCount:6},{expectedCount:0},{expectedCount:undefined},
+      // This pair is sound by itself but disagrees with the listing's total.
+      ...(listed?[{expectedCount:4},{expectedCount:5}]:[])]) {
+      assert.deepEqual(read({[aspect]:bad}),[],JSON.stringify(bad))
+    }
+    assert.deepEqual(read(),[frame.snapshotId])
+    // Only an unresolved result can lack a total that the listing recorded.
+    const uncounted={observedCount:undefined,expectedCount:undefined}
+    assert.deepEqual(read({activation:{...uncounted,state:'unknown'}}),[frame.snapshotId])
+    for (const state of ['yes','no']) assert.deepEqual(read({activation:{...uncounted,state}}),[])
+    // The listing itself always needs its total once a stage below has one.
+    if (listed) for (const state of ['yes','unknown']) assert.deepEqual(read({presence:{...uncounted,state}}),[])
+    assert.equal(store.status().graphHash,hash)
+  }
+})
+
+test('uncounted Codex stages say that approval was absent or unresolved instead of only omitting the count',t=>{
+  const {env,root,store}=relationFixture(t)
+  const stage=(aspect,state)=>({key:aspect,parentKey:aspect==='presence'?null:'presence',observation:bindHostObservation({
+    feature:'hooks',provider:'codex',target:aspect==='presence'?'codex-hook-list':'codex-wiki-hooks',version:'1.2.3',
+    environment:'session',layer:'virtual',aspect,kind:'observation',source:'inspection',state,at:measuredAt(1),
+    sourceHash:'a'.repeat(64),timeSlice:'present'},root)})
+  store.recordCapabilitySnapshot({subject:'project-wiki',concept:'dev-wiki',layer:'virtual',timeSlice:'present',
+    parts:[stage('presence','yes'),stage('trust','no'),stage('activation','unknown')],
+    expectedGraphHash:store.status().graphHash},{root})
+  const {timeline}=questionContext({env,root},'Codex 훅 승인과 활성화는?')
+  assert.match(timeline,/목록에 표시 \(개수 미기록\)\[가상\] \(신뢰 승인 없음 \(개수 미기록\)\[가상\], 활성화 미확인 \(개수 미기록\)\[가상\]\)/)
+  const general=readOntologyTimeline(env,root,rows=>timelineProofs(rows,root)).snapshots[0].refs.map(r=>r.label)
+  assert.deepEqual(general.slice(1).map(s=>s.split(' · ').at(-1)),['존재','신뢰: 없음','활성화: 미확인'])
+})
+
+const conflictLine=(text,source)=>text.split('\n').find(line=>line.includes('· '+source+','))
+
+test('current observations from separate sources coexist and every disagreement names both kinds of source',t=>{
+  const {env,store}=open(t)
+  const root=REPO_ROOT, at='2024-02-01T00:00:00.000Z'
+  const runtime={provider:'codex',target:'wiki-runtime',version:'1.2.3',environment:'session',aspect:'activation'}
+  const save=change=>{
+    const e={...base,...runtime,...change}
+    return store.recordCapability({record:e.kind==='observation'?bindHostObservation(e,root):e,
+      expectedGraphHash:store.status().graphHash})
+  }
+  const watch={kind:'observation',at}
+  const query='Codex wiki-runtime 훅 활성화는?'
+  const ask=(q=query,max=4000)=>capabilityContext({env,root},{phase:'question',query:q,max})
+  save({...watch,source:'inspection',state:'yes'})
+  save({...watch,source:'runtime',state:'no',at:'2024-01-01T00:00:00.000Z'})
+  let text=ask()
+  assert.match(conflictLine(text,'점검'),/^- 관측끼리 불일치 · .*활성화 있음/)
+  assert.match(conflictLine(text,'실행 기록'),/^- 관측끼리 불일치 · .*활성화 없음/)
+  assert.doesNotMatch(text,/문서와 관측 불일치|문서끼리 불일치/)
+  // Records dated between the two sides must not use up a short budget.
+  for (let i=1;i<9;i++) save({...watch,source:'inspection',target:'other-tool-'+i,state:'yes',at:'2024-01-15T00:00:00.000Z'})
+  const short=ask(query,700)
+  assert.match(conflictLine(short,'점검'),/관측끼리 불일치 · .*wiki-runtime.*활성화 있음/)
+  assert.match(conflictLine(short,'실행 기록'),/관측끼리 불일치 · .*wiki-runtime.*활성화 없음/)
+  assert.ok(!short.includes('other-tool-1 '))
+  // An unresolved source is current too, but it does not contradict anyone.
+  save({...watch,source:'device',state:'unknown'})
+  assert.match(conflictLine(ask(),'기기'),/^- codex .*활성화 미확인/)
+  const manual=save({source:'manual',state:'no'})
+  save({source:'release_notes',state:'yes',at})
+  text=ask()
+  assert.match(conflictLine(text,'설명서'),/^- 문서와 관측 불일치 · 문서끼리 불일치 · .*활성화 없음/)
+  assert.match(conflictLine(text,'판올림 기록'),/^- 문서와 관측 불일치 · 문서끼리 불일치 · .*활성화 있음/)
+  for (const source of ['점검','실행 기록']) assert.match(conflictLine(text,source),/^- 문서와 관측 불일치 · 관측끼리 불일치 · /)
+  // The next revision only replaces the record of its own source.
+  save({...watch,source:'runtime',state:'yes',at:'2024-03-01T00:00:00.000Z'})
+  store.revertChange(manual.changeId)
+  text=ask('Codex wiki-runtime 훅 활성화의 과거와 현재는?')
+  assert.doesNotMatch(text,/불일치/)
+  assert.equal(text.split('\n').filter(line=>line.includes('wiki-runtime') && line.includes('현재 기록 · 관측')).length,3)
+  assert.match(text,/활성화 없음 \(가상 · 과거 · 관측 · 실행 기록/)
+})
+
+test('a short budget keeps every side of a leading conflict before newer records, notes and hints',t=>{
+  const {env,root:home,store}=relationFixture(t)
+  const query='Codex 훅 활성화가 승인됐고 실제로 적용됐어?'
+  const at=month=>'2024-0'+month+'-01T00:00:00.000Z'
+  const conflicts=text=>text.split('\n').filter(line=>line.includes('불일치 · '))
+  const states=lines=>lines.map(line=>/활성화 (있음|없음)/.exec(line)[1])
+  // The repository adds several general notes that an empty folder does not have.
+  for (const root of [home,REPO_ROOT]) {
+    const save=change=>{
+      const e={feature:'hooks',provider:'codex',target:'wiki-runtime',version:'1.2.3',environment:'session',aspect:'activation',
+        layer:'virtual',kind:'observation',source:'inspection',state:'yes',at:at(2),sourceHash:'a'.repeat(64),timeSlice:'present',...change}
+      return store.recordCapability({record:e.kind==='observation'?bindHostObservation(e,root):e,
+        expectedGraphHash:store.status().graphHash},{root})
+    }
+    const ask=(max,q=query)=>capabilityContext({env,root},{phase:'question',query:q,max})
+    save({})
+    save({source:'runtime',state:'no',at:at(1)})
+    // As relevant as the pair and newer, but it does not disagree with anything.
+    save({target:'newer-tool',at:at(3)})
+    for (let max=260;max<=1200;max+=20)
+      assert.deepEqual(states(conflicts(ask(max))).sort(),['없음','있음'],(root===home?'home ':'repo ')+max)
+    const whole=ask(1600).split('\n')
+    const place=text=>whole.findIndex(line=>line.includes(text))
+    const first=place('불일치 · ')
+    assert.match(whole[first+1],/불일치 · /)
+    assert.ok(first+1<place('질문에서 지목한 대상') && first+1<place('newer-tool'))
+    assert.ok(place('하나씩 따로 확인하세요')>0)
+    // Two sources against one. The first two lines always oppose each other.
+    save({kind:'document_claim',source:'manual',state:'no',at:at(2)})
+    for (let max=280;max<=1200;max+=20) {
+      const sides=states(conflicts(ask(max)))
+      assert.equal(new Set(sides.slice(0,2)).size,2,String(max))
+      if (max>=400) assert.deepEqual(sides.toSorted(),['없음','없음','있음'],String(max))
+    }
+    const lines=ask(1600).split('\n')
+    const start=lines.findIndex(line=>line.includes('불일치 · '))
+    assert.ok(lines.slice(start,start+3).every(line=>line.includes('불일치 · ')))
+    assert.match(lines[start+3],/질문에서 지목한 대상/)
+    // A plan that the question asks for still comes before the conflict.
+    save({kind:'plan',source:'roadmap',timeSlice:'future',at:at(1)})
+    assert.match(ask(420,'Codex 훅 활성화 계획은?').split('\n')[1],/활성화 계획 있음/)
+  }
+})
+
+test('hints never separate a conflict that follows one more relevant record',t=>{
+  const {env,root,store}=relationFixture(t)
+  const save=change=>store.recordCapability({record:bindHostObservation({feature:'hooks',provider:'codex',target:'wiki-runtime',
+    version:'1.2.3',environment:'session',aspect:'installation',layer:'virtual',kind:'observation',source:'inspection',state:'yes',
+    at:measuredAt(1),sourceHash:'a'.repeat(64),timeSlice:'present',...change},root),expectedGraphHash:store.status().graphHash},{root})
+  save({})
+  for (const source of ['runtime','device']) save({source,state:'no'})
+  save({target:'asked-tool',aspect:'trust',at:measuredAt(2)})
+  const ask=max=>capabilityContext({env,root},{phase:'question',query:'Codex 훅 신뢰 승인은 적용됐어?',max}).split('\n')
+  const whole=ask(1600), first=whole.findIndex(line=>line.includes('asked-tool'))
+  assert.ok(first>0)
+  assert.ok(whole.slice(first+1,first+4).every(line=>line.includes('관측끼리 불일치 · ')))
+  assert.match(whole[first+4],/질문에서 지목한 대상/)
+  for (let max=520;max<=1200;max+=20) {
+    const lines=ask(max)
+    assert.ok(lines.some(line=>line.includes('asked-tool')),String(max))
+    assert.equal(lines.filter(line=>line.includes('불일치 · ')).length,3,String(max))
+  }
+})
+
+test('a composition cannot hide a conflicting current source or the past of that source',t=>{
+  const {env,root,store}=relationFixture(t)
+  const record={feature:'hooks',provider:'codex',target:'lab-hook',version:'1.0',environment:'device',aspect:'installation',
+    layer:'virtual',kind:'observation',source:'inspection',state:'yes',at:measuredAt(2),sourceHash:'a'.repeat(64),timeSlice:'present'}
+  const add=change=>store.recordCapability({record:bindHostObservation({...record,...change},root),
+    expectedGraphHash:store.status().graphHash},{root})
+  const save=id=>store.recordCapabilitySnapshot({subject:'shared',concept:'lab',layer:'virtual',timeSlice:'present',
+    parts:[{key:'hook',evidenceId:id}],expectedGraphHash:store.status().graphHash},{root})
+  save(add({}).id)
+  add({source:'device',state:'no',timeSlice:'past',at:measuredAt(1)})
+  const query='Codex 훅 설치 확인'
+  let {timeline,evidence}=questionContext({env,root},query)
+  assert.match(timeline,/현재 관측.*lab-hook/)
+  assert.doesNotMatch(evidence,/불일치|점검/)
+  // One source's present cannot retire a different source's past.
+  assert.match(evidence,/설치 없음 \(가상 · 과거 · 관측 · 기기/)
+  add({source:'runtime',state:'no',at:measuredAt(1)})
+  ;({timeline,evidence}=questionContext({env,root},query))
+  assert.match(timeline,/현재 관측.*lab-hook · 1\.0 · 설치\[가상\]/)
+  assert.match(conflictLine(evidence,'점검'),/관측끼리 불일치 · .*설치 있음/)
+  assert.match(conflictLine(evidence,'실행 기록'),/관측끼리 불일치 · .*설치 없음/)
+  // A simulation neither confirms nor contradicts a real observation.
+  add({environment:'simulation'})
+  add({environment:'simulation',source:'runtime',state:'no'})
+  assert.ok(questionContext({env,root},query,4000).evidence.split('\n').filter(line=>line.includes('모의 환경'))
+    .every(line=>!line.includes('불일치')))
+})
+
+test('Claude project settings are read like the host does, as a declaration without approval or execution',t=>{
+  const {env,root,dir}=fixtureRepo()
+  env.EGDESK_DEV_WIKI_ONTOLOGY_DIR=path.join(dir,'world')
+  env.EGDESK_DEV_WIKI_ONTOLOGY_PROFILE='f'.repeat(64)
+  const folder=path.join(env.EGDESK_DEV_WIKI_ONTOLOGY_DIR,env.EGDESK_DEV_WIKI_ONTOLOGY_PROFILE)
+  fs.mkdirSync(folder,{recursive:true,mode:0o700})
+  const store=openOntologyStore({dbPath:path.join(folder,'ontology.sqlite')})
+  t.after(()=>store.close())
+  store.importGraph({schemaVersion:1,nodes:[],edges:[],snapshots:[],occurrences:[],referenceEdges:[]})
+  const shared=path.join(root,'.claude/settings.json'), local=path.join(root,'.claude/settings.local.json')
+  fs.mkdirSync(path.dirname(shared),{recursive:true})
+  const put=(file,value)=>fs.writeFileSync(file,typeof value==='string'?value:JSON.stringify(value))
+  const wiki={hooks:{SessionStart:[{matcher:'startup',hooks:[
+    {type:'command',command:'"/outside-name/bin/egdesk-dev-wiki" hook SessionStart'}]}]}}
+  const ask=()=>capabilityContext({env,root},{phase:'question',query:'Claude 위키 훅은 등록됐나?',max:1600})
+  const configured=/이 작업 폴더의 claude 설정에 위키 훅 명령이 있습니다/
+  const fresh=/claude \/ workspace-settings \/ hooks \/ checkout \/ 작업 폴더 .*훅 등록 선언 (?:있음|미확인) \(가상 · 현재 기록 · 관측 · 점검/
+  assert.match(ask(),/claude의 훅을 판단할 공개 근거가 이 범위에 없습니다/)
+  const cases=[
+    [{permissions:{allow:['Read']}},null,'unknown'],
+    [{hooks:{SessionStart:[{hooks:[{type:'command',command:'echo hello'}]}]}},null,'unknown'],
+    [wiki,null,'yes'],
+    [null,wiki,'yes'],
+    [wiki,{permissions:{}},'yes'],
+    [wiki,{disableAllHooks:true},'unknown'],
+    [{...wiki,disableAllHooks:true},{disableAllHooks:false},'yes'],
+  ]
+  let day=1
+  for (const [first,second,state] of cases) {
+    for (const [file,value] of [[shared,first],[local,second]]) value===null ? fs.rmSync(file,{force:true}) : put(file,value)
+    const seen={...inspectHookSettings('claude',root),at:'2025-02-0'+day+++'T00:00:00.000Z'}
+    assert.equal(seen.state,state)
+    store.recordCapability({record:bindHostObservation(seen,root),expectedGraphHash:store.status().graphHash},{root})
+    const text=ask()
+    // Both sides must agree on the hash, or the plugin drops a current record.
+    assert.match(text,fresh,JSON.stringify([first,second]))
+    assert.equal(configured.test(text),state==='yes')
+    assert.doesNotMatch(text,/원본이 바뀌었거나|outside-name|승인 있음|활성화 있음|실행 있음|수신 있음/)
+  }
+  // A switch that is not a boolean cannot be read either way.
+  const broken=['"true"','"false"','null','0','{}'].map(value=>'{"disableAllHooks":'+value+'}')
+  for (const value of ['{"hooks":','[]','{"hooks":[]}',...broken]) {
+    put(local,value)
+    assert.throws(()=>inspectHookSettings('claude',root),{code:'CAPABILITY_SOURCE_UNAVAILABLE'})
+    assert.doesNotMatch(ask(),configured)
+    assert.doesNotMatch(ask(),fresh)
+  }
+  fs.rmSync(local)
+  put(shared,wiki)
+  assert.match(ask(),configured)
+  for (const [first,second] of [[{...wiki,disableAllHooks:'true'},null],[{...wiki,disableAllHooks:null},{disableAllHooks:false}],
+    [{...wiki,disableAllHooks:true},{disableAllHooks:'true'}],[{...wiki,disableAllHooks:true},{disableAllHooks:null}]]) {
+    put(shared,first)
+    if (second) put(local,second)
+    assert.throws(()=>inspectHookSettings('claude',root),{code:'CAPABILITY_SOURCE_UNAVAILABLE',httpStatus:409})
+    assert.doesNotMatch(ask(),configured)
+    assert.doesNotMatch(ask(),fresh)
+    fs.rmSync(local,{force:true})
+  }
+  put(shared,wiki)
+  fs.symlinkSync(shared,local)
+  assert.doesNotMatch(ask(),configured)
+  fs.rmSync(local)
+  assert.match(ask(),/원본이 바뀌었거나/)
 })
 
 test('two otherwise valid open plans or observations prevent a comparison in either order',t=>{
@@ -592,6 +946,8 @@ test('bounded hook context separates listing, trust, actual receipt and use of a
   const trust=ask('Codex 훅 승인됐나?')
   assert.match(trust,/codex-wiki-hooks.*신뢰 승인 있음/)
   assert.match(trust,/codex-wiki-hooks.*활성화 있음/)
+  const activation=ask('Codex 훅 활성화')
+  assert.match(activation,/codex-wiki-hooks.*활성화 있음/)
   const coverage={}
   const gemini=ask('Gemini에 훅이 없어?',coverage)
   assert.match(gemini,/gemini의 훅을 판단할 공개 근거가 이 범위에 없습니다/)
@@ -602,29 +958,33 @@ test('bounded hook context separates listing, trust, actual receipt and use of a
   assert.equal(store.status().graphHash,before)
 })
 
-test('a change of question revives relevant hook evidence without replaying unrelated pages', t=>{
+test('a change of question adds only the hook facts this conversation has not been told', t=>{
   const {hook,store}=open(t)
   const before=store.status().graphHash
   const ask=prompt=>hook('UserPromptSubmit',{prompt})
-  const evidence=/EG-Desk 온톨로지 근거/
+  const evidence=/EG-Desk 온톨로지 근거/, told=/문서 · README|관측 · 등록 파일|하나씩 따로 확인/
   const first=ask('훅은?')
-  assert.match(first,evidence)
+  for(const fact of [/문서 · README/,/관측 · 등록 파일/,/하나씩 따로 확인/]) assert.match(first,fact)
   assert.doesNotMatch(ask('훅은?'),evidence)
   const platform=ask('Gemini는 훅이 없어요? Codex 사용은 승인했어요.')
   assert.match(platform,/공식 문서/)
   assert.match(platform,/신뢰 상태/)
-  assert.match(platform,/관측 · 등록 파일/)
+  assert.doesNotMatch(platform,told)
   const correction=ask('리드미는 당시 상황을 말한 것 아닌가요?')
   assert.match(correction,/README.*시점/)
-  assert.match(correction,/문서 · README/)
+  assert.doesNotMatch(correction,told)
   assert.doesNotMatch(ask('리드미는 당시 상황을 말한 것 아닌가요?'),evidence)
-  assert.match(ask('온톨로지에 구현해서 훅을 연결하자'),/계획.*실행/)
-  for(const q of ['사용량 리셋은 언제예요?', '계정 두 개를 같이 쓰나요?', '이 파일의 README는 현재 어느 판인가요?'])
+  // 훅을 만들라는 말과 다른 이야기에는 훅이 도는지에 대한 근거가 답을 바꾸지 않는다.
+  for(const q of ['온톨로지에 구현해서 훅을 연결하자', '사용량 리셋은 언제예요?', '계정 두 개를 같이 쓰나요?', '이 파일의 README는 현재 어느 판인가요?'])
     assert.doesNotMatch(ask(q),evidence)
   const assessment=ask('훅이 정말 작동하나요? 답변에 활용했는지 따로 평가하나요?')
   assert.match(assessment,/전달.*답변/)
-  assert.match(assessment,/문서와 관측 불일치/)
+  assert.doesNotMatch(assessment,told)
   assert.doesNotMatch(ask('훅이 정말 작동하나요? 답변에 활용했는지 따로 평가하나요?'),evidence)
+  assert.doesNotMatch(ask('훅은?'),evidence)
+  // 대화가 요약돼 앞의 글이 사라지면 다시 준다.
+  hook('SessionStart',{source:'compact'})
+  assert.match(ask('훅은?'),/관측 · 등록 파일/)
   assert.equal(store.status().graphHash,before)
 })
 
@@ -644,10 +1004,12 @@ test('a short document follow-up is local to one question, agent, session, epoch
   hook('SessionStart',{source:'compact'})
   assert.doesNotMatch(ask(brief),evidence)
   const invoke=lastUserInput=>agy('PreInvocation',{lastUserInput,invocationNum:0})
-  assert.match(invoke('위키 훅이 있나요?'),evidence)
+  const start=invoke('위키 훅이 있나요?')
+  assert.match(start,/관측 · 등록 파일/)
+  assert.match(start,/공식 문서/)
   const follow=invoke(brief)
   assert.match(follow,/README.*시점/)
-  assert.match(follow,/관측 · 등록 파일/)
+  assert.doesNotMatch(follow,/관측 · 등록 파일/)
   assert.doesNotMatch(invoke('이제 README 설명을 요약하세요.'),evidence)
   invoke('위키 훅은?')
   assert.doesNotMatch(invoke('그럼 다른 컴퓨터에 회의 앱을 설치해요.'),evidence)
@@ -657,11 +1019,25 @@ test('a short document follow-up is local to one question, agent, session, epoch
   invoke('위키 훅은?')
   assert.match(invoke('그럼 지금 적용돼?'),/적용.*확인/)
   invoke('위키 훅은?')
-  assert.match(invoke('그럼 Gemini도 지원해?'),/공식 문서/)
+  assert.match(invoke('그럼 Gemini도 지원해?'),/지목한 대상은 Gemini/)
   invoke('위키 훅은?')
-  assert.match(invoke('그럼 Codex도 지원하나요?'),/공식 문서/)
+  assert.match(invoke('그럼 Codex도 지원하나요?'),/지목한 대상은 Codex/)
   invoke('위키 훅은?')
   assert.doesNotMatch(invoke('그럼 Gemini도 사용량 초기화해?'),evidence)
+})
+
+test('a delegated T3 task gets hook evidence for a question about the hooks, not for naming them',t=>{
+  const {env}=open(t)
+  const evidence=/온톨로지 근거|온톨로지 구성/
+  const named='훅이 붙이는 글에서 되풀이를 걷어 낸다. 시험은 `tests/antigravity-hooks.test.mjs`를 돌린다. 온톨로지 창의 글자는 건드리지 않는다.'
+  const asked='훅이 붙이는 글을 읽는다.\nCodex 훅이 지금 승인됐는지 확인해 줘.'
+  for (const extra of [{},{CLAUDE_PROJECT_DIR:REPO_ROOT}]) {
+    const hook=hookRunner({...env,...extra},REPO_ROOT)
+    const assign=(task,id)=>hook('UserPromptSubmit',{session_id:id+Object.keys(extra).length,
+      prompt:'[T3 Code: the agent in T3 thread "mcp:test" sent this message, not the user.]\n\nAct as the implementation sub-agent for this task.\n\n'+task})
+    assert.doesNotMatch(assign(named,'named'),evidence)
+    assert.match(assign(asked,'asked'),/온톨로지 근거[^]*신뢰 상태/)
+  }
 })
 
 test('topic hints expire, cannot store free text and do not count as deliveries',t=>{
@@ -701,19 +1077,24 @@ test('a new evidence revision is delivered without repeating old pages or confla
   assert.doesNotMatch(hook('UserPromptSubmit',{prompt:'새 카드의 색상은 어떻게 바꿔요?',session_id:'other'}),/온톨로지 근거/)
 })
 
-test('Antigravity delivers a queued topic once, reading permissions again at invocation',t=>{
+test('Antigravity brings hook evidence to a question alone, reading permissions again at invocation',t=>{
   const {agy,dbPath,proof}=open(t)
-  const file={toolCall:{name:'read_file',args:{Path:path.join(REPO_ROOT,'plugins/egdesk-dev-wiki/README.md')}}}
-  assert.match(agy('SessionStart'),/온톨로지 근거/)
-  assert.match(agy('PreInvocation',{invocationNum:0,lastUserInput:'훅은?'}),/문서와 관측 불일치/)
-  assert.equal(agy('PreToolUse',file),'')
+  const evidence=/온톨로지 근거/
+  const file={toolCall:{name:'read_file',args:{Path:path.join(REPO_ROOT,'plugins/egdesk-dev-wiki/hooks/hooks.json')}}}
+  const shell={toolCall:{name:'run_command',args:{CommandLine:'cat plugins/egdesk-dev-wiki/hooks/hooks.json',Cwd:REPO_ROOT}}}
+  assert.doesNotMatch(agy('SessionStart'),evidence)
+  for (const [n,call] of [file,shell].entries()) {
+    assert.equal(agy('PreToolUse',call),'')
+    assert.doesNotMatch(agy('PreInvocation',{invocationNum:n+1}),evidence)
+  }
   const db=new DatabaseSync(dbPath)
   try {
     db.prepare("UPDATE ontology_occurrences SET payload_json=json_set(payload_json, '$.scope', 'private') WHERE snapshot_id=?").run(proof.snapshotId)
   } finally {db.close()}
-  const reply=agy('PreInvocation',{invocationNum:1})
+  const reply=agy('PreInvocation',{invocationNum:0,lastUserInput:'훅은?'})
   assert.match(reply,/문서 · README/)
   assert.doesNotMatch(reply,/문서와 관측 불일치|관측 · 등록 파일/)
+  assert.doesNotMatch(agy('PreInvocation',{invocationNum:1}),evidence)
   assert.equal(agy('PreInvocation',{invocationNum:2}),'')
 })
 
@@ -724,7 +1105,7 @@ test('explicit MCP lookups use the same scope and current permissions without co
   const before=store.status().graphHash
   for (const [name,args,limit] of [
     ['wiki_bootstrap',{topic:query},8000],
-    ['wiki_bootstrap',{files:['plugins/egdesk-dev-wiki/README.md']},8000],
+    ['wiki_bootstrap',{files:['plugins/egdesk-dev-wiki/hooks/hooks.json']},8000],
     ['wiki_search',{query},10000],
     ['wiki_search',{query},10000],
   ]) {
@@ -756,7 +1137,12 @@ test('explicit MCP lookups use the same scope and current permissions without co
 
 test('ambiguous profiles and unrelated worktrees cannot supply live observations',t=>{
   const {profiles,env,name}=open(t)
-  fs.mkdirSync(path.join(profiles,'c'.repeat(64)))
+  const second=path.join(profiles,'c'.repeat(64))
+  fs.mkdirSync(second)
+  // 앱은 온톨로지를 쓰지 않은 프로필에도 폴더와 옛 그래프 파일을 남긴다.
+  fs.writeFileSync(path.join(second,'legacy-graph.json'),'{}')
+  assert.equal(readCapabilityRows(env).length,2)
+  fs.writeFileSync(path.join(second,'ontology.sqlite'),'')
   assert.deepEqual(readCapabilityRows(env),[])
   assert.deepEqual(readCapabilityRows({...env,EGDESK_DEV_WIKI_ONTOLOGY_PROFILE:'missing'}),[])
   const bound={...env,EGDESK_DEV_WIKI_ONTOLOGY_PROFILE:name}
@@ -790,31 +1176,23 @@ test('a dedicated wiki ontology uses only the explicitly pinned profile without 
   assert.equal(read(personal.env).length,2)
 })
 
-test('command evidence follows the explicit working directory across checkouts and symlinks', t=>{
+test('a command or a file brings no hook evidence, whichever checkout it runs in', t=>{
   const {env,hook,agy}=open(t)
   const other=fixtureRepo()
-  const cmd='cat plugins/egdesk-dev-wiki/README.md'
+  const file='plugins/egdesk-dev-wiki/hooks/hooks.json', cmd='cat '+file, evidence=/온톨로지 근거|관측 · 등록 파일/
   const alias=path.join(other.root,'sibling')
   fs.symlinkSync(REPO_ROOT,alias,'dir')
   const foreign=hookRunner(env,other.root)
-  const live=/관측 · 등록 파일|문서와 관측 불일치/
-  for(const [key,workdir] of [['workdir',other.root],['cwd',other.root],['workdir',path.join(other.root,'missing')]]) {
-    assert.doesNotMatch(hook.tool('exec_command',{cmd,[key]:workdir},{session_id:'elsewhere-'+key}),live)
-  }
-  assert.doesNotMatch(hook.tool('exec_command',{cmd,cwd:other.root,workdir:REPO_ROOT},{session_id:'ambiguous'}),live)
-  assert.match(foreign.tool('exec_command',{cmd,workdir:REPO_ROOT},{session_id:'explicit'}),live)
-  assert.match(foreign.tool('shell',{command:cmd,cwd:'sibling'},{session_id:'linked'}),live)
-  const subdirLink=path.join(other.root,'linked-plugins')
-  fs.symlinkSync(path.join(REPO_ROOT,'plugins'),subdirLink,'dir')
-  assert.match(foreign.tool('exec_command',{cmd,workdir:'linked-plugins/..'},{session_id:'physical-parent'}),live)
-  assert.doesNotMatch(hook.tool('exec_command',{cmd,workdir:alias+'/../'},{session_id:'outside'}),live)
-  assert.match(foreign.tool('Read',{file_path:subdirLink+'/../plugins/egdesk-dev-wiki/README.md'},{session_id:'physical-file'}),live)
-  const agyShell=Cwd=>({toolCall:{name:'run_command',args:{CommandLine:cmd,Cwd}}})
-  assert.equal(agy('PreToolUse',agyShell(other.root)),'')
-  assert.doesNotMatch(agy('PreInvocation',{invocationNum:1}),live)
-  assert.equal(agy('PreToolUse',{...agyShell(subdirLink+'/..'),cwd:other.root}),'')
-  assert.match(agy('PreInvocation',{invocationNum:2}),live)
-  assert.doesNotMatch(agy('PreInvocation',{invocationNum:3}),live)
+  for (const [n,[run,name,input]] of [
+    [hook,'exec_command',{cmd,workdir:other.root}], [hook,'Bash',{command:cmd}],
+    [foreign,'exec_command',{cmd,workdir:REPO_ROOT}], [foreign,'shell',{command:cmd,cwd:'sibling'}],
+    [foreign,'Read',{file_path:path.join(alias,file)}],
+  ].entries()) assert.doesNotMatch(run.tool(name,input,{session_id:'tool-'+n}),evidence)
+  assert.equal(agy('PreToolUse',{toolCall:{name:'run_command',args:{CommandLine:cmd,Cwd:alias}},cwd:other.root}),'')
+  assert.doesNotMatch(agy('PreInvocation',{invocationNum:1}),evidence)
+  // 물을 때는 그 대화가 도는 작업 폴더의 것만 온다.
+  assert.match(hook('UserPromptSubmit',{prompt:'훅은?'}),evidence)
+  assert.doesNotMatch(foreign('UserPromptSubmit',{prompt:'훅은?',session_id:'elsewhere'}),/관측 · 등록 파일/)
 })
 
 test('a changed README loses its conflict and another publication never inherits its warning',t=>{
@@ -836,7 +1214,7 @@ test('an Antigravity topic cannot cross a worktree boundary within one conversat
   fs.mkdirSync(path.join(other.root,'.agents'),{recursive:true})
   fs.writeFileSync(path.join(other.root,'.agents/hooks.json'),JSON.stringify({'egdesk-dev-wiki':{SessionStart:[
     {type:'command',command:'"/different/bin/egdesk-dev-wiki" hook-agy SessionStart'}]}}))
-  assert.equal(agy('PreToolUse',{toolCall:{name:'read_file',args:{Path:path.join(REPO_ROOT,'plugins/egdesk-dev-wiki/README.md')}}}),'')
+  assert.equal(agy('PreToolUse',{toolCall:{name:'read_file',args:{Path:path.join(REPO_ROOT,'plugins/egdesk-dev-wiki/hooks/hooks.json')}}}),'')
   const reply=agy('PreInvocation',{invocationNum:1,cwd:other.root,workspacePaths:[other.root]})
   assert.doesNotMatch(reply,/온톨로지 근거|작업 폴더의 antigravity 설정/)
 })
@@ -851,6 +1229,7 @@ test('an unchanged disabled declaration stays unknown rather than reporting a ch
   const measurement=inspectHookDeclaration('antigravity',root)
   assert.equal(measurement.state,'unknown')
   const dir=path.join(env.EGDESK_DATA_DIR,'ontology','profiles','a'.repeat(64))
+  skipMeasuring(env,'a'.repeat(64))
   fs.mkdirSync(dir,{recursive:true,mode:0o700})
   const dbPath=path.join(fs.realpathSync(dir),'ontology.sqlite')
   const store=openOntologyStore({dbPath})
@@ -862,7 +1241,7 @@ test('an unchanged disabled declaration stays unknown rather than reporting a ch
   const hook=hookRunner(env,root)
   const text=hook('UserPromptSubmit',{prompt:'훅은?'})
   assert.match(text,/훅 등록 선언 미확인/)
-  assert.doesNotMatch(text,/원본이 바뀌었거나|antigravity 훅 선언을 확인/)
+  assert.doesNotMatch(text,/원본이 바뀌었거나|antigravity에 거는 훅이 적혀/)
   fs.rmSync(file)
   const next=hook('UserPromptSubmit',{prompt:'훅은?'})
   assert.match(next,/원본이 바뀌었거나/)
@@ -881,7 +1260,7 @@ test('a local hook setting can point at a different checkout without proving a r
   const text=hook('UserPromptSubmit',{prompt:'훅은?'})
   assert.match(text,/작업 폴더의 antigravity 설정/)
   assert.doesNotMatch(text,/이 저장소의 개발 위키 플러그인|another-checkout|관측 · 등록 파일/)
-  assert.match(text,/별도 근거/)
+  assert.match(text,/따로 확인/)
   set(false)
   assert.doesNotMatch(hook('UserPromptSubmit',{prompt:'훅은?',session_id:'check-again'}),/작업 폴더의 antigravity 설정/)
 })
@@ -917,7 +1296,7 @@ test('Codex distinguishes checkout settings from the main project source without
   const both=await inspect(linked)
   assert.match(both,local)
   assert.match(both,candidate)
-  assert.match(both,/별도 근거/)
+  assert.match(both,/따로 확인/)
   assert.doesNotMatch(await inspect(root),candidate)
   fs.unlinkSync(copy)
   assert.doesNotMatch(await inspect(linked),local)

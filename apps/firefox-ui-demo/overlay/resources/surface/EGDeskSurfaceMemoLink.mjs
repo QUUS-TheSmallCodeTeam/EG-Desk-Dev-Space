@@ -36,6 +36,17 @@ export function memoLinkLines(memo, options = {}) {
   return out;
 }
 
+// Navigation follows the ties even when the two windows touch and there is
+// no line to draw. Only the live anchor counts (a restored Board can report
+// it missing even when a card elsewhere has the saved id).
+export function memoNavigationIds(memo, anchorAttached) {
+  const ids = new Set();
+  const add = id => { if (typeof id === 'string' && id && id !== memo?.id) ids.add(id); };
+  if (anchorAttached && memo?.anchor?.kind === 'card') add(memo.anchor.cardId);
+  for (const link of Array.isArray(memo?.links) ? memo.links : []) add(link?.targetViewId);
+  return ids;
+}
+
 // What [연결 끊기] can undo on this memo, in menu order. The anchor window
 // first (the memo stays where it is, now pinned to the Canvas), then every
 // extra link. titleOf(id) names an open window; a closed one keeps its label.
@@ -46,12 +57,12 @@ export function memoUnlinkChoices(memo, options = {}) {
   const out = [];
   if (memo?.anchor?.kind === 'card' && typeof memo.anchor.cardId === 'string' && memo.anchor.cardId) {
     const label = name(memo.anchor.cardId, memo.anchor.label);
-    out.push({ kind: 'anchor', targetId: memo.anchor.cardId, label: `${label}에서 떼기`, title: `${label}과의 연결을 끊습니다. 메모는 지금 자리에 남습니다.` });
+    out.push({ kind: 'anchor', targetId: memo.anchor.cardId, label: `${label}에서 떼기`, title: `${label}에서 메모를 뗍니다. 메모는 지금 자리에 남습니다.` });
   }
   for (const link of Array.isArray(memo?.links) ? memo.links : []) {
     if (!link || typeof link !== 'object' || typeof link.targetViewId !== 'string' || !link.targetViewId) continue;
     const label = name(link.targetViewId, link.label);
-    out.push({ kind: 'link', targetId: link.targetViewId, label: `${label} 연결 끊기`, title: `${label}로 가는 선을 지웁니다.` });
+    out.push({ kind: 'link', targetId: link.targetViewId, label: `${label} 연결 끊기`, title: `${label}에 이어진 선만 지웁니다.` });
   }
   return out;
 }

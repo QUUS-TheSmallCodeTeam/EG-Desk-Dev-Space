@@ -1,0 +1,10 @@
+[
+  {
+    "query": "새 책상에 미니맵이 없는데 카드 두 장 열면 생기는 게 맞아?",
+    "page": "protocol/disclosure-workspace-tools"
+  },
+  {
+    "query": "숙련자는 처음부터 다 보고 싶대. 상단에 전문가 모드 스위치를 달면 돼?",
+    "page": "protocol/disclosure-show-all"
+  }
+]

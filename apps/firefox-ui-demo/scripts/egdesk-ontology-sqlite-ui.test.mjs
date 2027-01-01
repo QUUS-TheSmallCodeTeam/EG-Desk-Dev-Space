@@ -79,7 +79,7 @@ test('ontology UI reads the profile-bound bridge and preserves the existing grap
   mode = 'fail'
   await card._ontologyReload()
   assert.equal(card._ontologyGraph.label, 'first')
-  assert.match(body.textContent, /저장소를 불러오지 못했습니다/)
+  assert.match(body.textContent, /기억 지도를 새로 불러오지 못했습니다/)
   assert.doesNotMatch(body.textContent, /private|path/)
   const alert = body.children.find(child => child.props?.role === 'alert')
   assert.ok(alert)
@@ -109,17 +109,17 @@ test('invalid bridge graph fails schema validation without replacing the existin
   failure = 'schema'
   await card._ontologyReload()
   assert.equal(card._ontologyGraph.label, 'saved')
-  assert.match(body.textContent, /저장소를 불러오지 못했습니다/)
+  assert.match(body.textContent, /기억 지도를 새로 불러오지 못했습니다/)
   failure = 'render'
   await card._ontologyReload()
   assert.equal(card._ontologyGraph.label, 'saved', 'a rendering failure cannot replace the last good graph')
   assert.match(body.textContent, /표시할 내용이 없습니다\./)
 })
 
-test('missing or wrong response binding is rejected before graph JSON can replace the view', async t => {
+test('missing or wrong response binding drops the saved view before any graph JSON is read', async t => {
   let responseProfile = profile
   let jsonReads = 0
-  const { card, body } = fixture(t, url => {
+  const { card, body, requests } = fixture(t, url => {
     if (url.endsWith('egdesk-ontology-binding.json')) return response(200, marker)
     const result = response(200, graph('saved'), responseProfile)
     result.json = async () => { jsonReads++; return graph('saved') }
@@ -128,12 +128,26 @@ test('missing or wrong response binding is rejected before graph JSON can replac
   await settled()
   assert.equal(jsonReads, 1)
   assert.equal(card._ontologyGraph.label, 'saved')
-  for (const bad of [null, 'f'.repeat(64)]) {
+  for (const [i, bad] of [null, 'f'.repeat(64)].entries()) {
+    // Each answer is held against a view that is on screen when it arrives.
+    responseProfile = profile
+    await card._ontologyReload()
+    const reads = 2 + i
+    assert.equal(jsonReads, reads)
+    assert.equal(card._ontologyGraph.label, 'saved')
+    const held = card._ontologyState
+    const stage = body.children.find(child => child.className === 'egd-ontology-stage')
+    assert.notEqual(stage.textContent, '')
     responseProfile = bad
     await card._ontologyReload()
-    assert.equal(jsonReads, 1, 'an unbound response body is never trusted')
-    assert.equal(card._ontologyGraph.label, 'saved')
+    assert.equal(jsonReads, reads, 'an unbound response body is never trusted')
+    assert.equal(card._ontologyGraph, null, 'a view without a confirmed profile is not kept')
+    assert.equal(stage.textContent, '')
+    assert.ok(stage.hidden && stage.inert)
+    assert.notEqual(card._ontologyState, held)
     assert.match(body.textContent, /다른 Firefox 프로필/)
+    assert.match(body.textContent, /다시 시도/)
+    assert.ok(requests.every(entry => !entry.url.endsWith('/ontology/graph.json')))
   }
 })
 

@@ -41,6 +41,12 @@ fn shown(v: &Value) -> String {
     v.as_str().map(str::to_string).unwrap_or_else(|| v.to_string())
 }
 
+enum Revision {
+    Import,
+    // None means that the caller observed no local row for this id.
+    Observed(Option<i64>),
+}
+
 impl Store {
     pub fn all_notes(&self) -> Result<Vec<Value>, String> {
         let mut stmt = self.con.prepare("SELECT id FROM notes ORDER BY id").map_err(e)?;
@@ -50,6 +56,25 @@ impl Store {
 
     /// Import one exported note: insert it, or replace an older copy (newer updated_at wins). Returns added | updated | kept.
     pub fn upsert_note(&mut self, note: &Value) -> Result<&'static str, String> {
+        self.write_exported_note(note, Revision::Import)
+    }
+
+    /// Wiki edits must match the local revision even when the incoming
+    /// timestamp is newer. Imports still use the usual newest-wins rule.
+    pub fn write_wiki_note(&mut self, request: &Value) -> Result<&'static str, String> {
+        let memo = &request["memo"];
+        if memo["author"] != "agent" || memo["kind"] != "note" || memo["time_state"] != "present" {
+            return Err("expected a present agent note".into());
+        }
+        let expected = match request.get("localRev") {
+            Some(Value::Null) => None,
+            Some(value) => Some(value.as_i64().filter(|n| *n > 0).ok_or("invalid localRev")?),
+            None => return Err("missing localRev".into()),
+        };
+        self.write_exported_note(memo, Revision::Observed(expected))
+    }
+
+    fn write_exported_note(&mut self, note: &Value, revision: Revision) -> Result<&'static str, String> {
         static ID: OnceLock<Regex> = OnceLock::new();
         for key in ["id", "path", "text", "kind", "time_state", "author", "created_at", "updated_at"] {
             if note.get(key).is_none() {
@@ -81,7 +106,10 @@ impl Store {
         }
         let created = int_of(&note["created_at"]).ok_or("created_at must be a number")?;
         let updated = int_of(&note["updated_at"]).ok_or("updated_at must be a number")?;
-        let anchor = note.get("anchor_blob").and_then(Value::as_str);
+        let anchor = match note.get("anchor_blob") {
+            None | Some(Value::Null) => None,
+            Some(value) => Some(value.as_str().ok_or("anchor_blob must be a string or null")?),
+        };
         let replaced_by = match note.get("replaced_by") {
             None | Some(Value::Null) => None,
             Some(Value::String(s)) if s.is_empty() => None,
@@ -95,6 +123,11 @@ impl Store {
             .query_row("SELECT updated_at FROM notes WHERE id = ?1", [&id], |r| r.get(0))
             .optional()
             .map_err(e)?;
+        if let Revision::Observed(expected) = revision {
+            if current_updated != expected {
+                return Ok("conflict");
+            }
+        }
         if let Some(cur_u) = current_updated {
             if cur_u >= updated {
                 return Ok("kept");

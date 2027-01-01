@@ -1293,9 +1293,9 @@ test('#D15-1: Wave 20 7-node graph folds to compact serpentine bands, Wave 44/52
 // ============================================================================
 
 test('#D15-2: runWidgetPostPlacementSelfAudit immediately returns { selfAudit: null, autoRepaired: false } for fullscreen cards', () => {
-  const fnStart = SURFACE_JS.indexOf('        const runWidgetPostPlacementSelfAudit = (targetCard, isChromeless) => {');
+  const fnStart = SURFACE_JS.indexOf('        const runWidgetPostPlacementSelfAudit = (');
   assert.ok(fnStart > 0, 'Could not locate runWidgetPostPlacementSelfAudit');
-  const fnSlice = extractFunctionSlice(SURFACE_JS.slice(fnStart), '        const runWidgetPostPlacementSelfAudit = (targetCard, isChromeless) => {');
+  const fnSlice = extractFunctionSlice(SURFACE_JS.slice(fnStart), '        const runWidgetPostPlacementSelfAudit = (');
 
   let auditCalls = 0;
   let applyGeomCalls = 0;

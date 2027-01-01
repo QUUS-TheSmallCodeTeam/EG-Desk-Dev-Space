@@ -9,12 +9,13 @@ import { startEgdeskStdioMcp } from './egdesk-mcp-stdio.mjs'
 const SCRIPT = fileURLToPath(new URL('./egdesk-mcp-stdio.mjs', import.meta.url))
 
 /** Start the server in this process with a fetch that only writes down what it was asked. */
-async function started(t, options) {
+async function started(t, { answerAfterMs = 0, ...options }) {
   const asked = []
   const { server, bridge } = startEgdeskStdioMcp({
     input: new PassThrough(), output: new PassThrough(), ...options,
     fetchImpl: async (url, init = {}) => {
       asked.push({ origin: new URL(url).origin, path: new URL(url).pathname, body: init.body ? JSON.parse(init.body) : null })
+      if (answerAfterMs) await new Promise((resolve, reject) => { setTimeout(resolve, answerAfterMs); init.signal?.addEventListener('abort', () => reject(init.signal.reason)) })
       return new Response('{"ok":true}', { status: 200, headers: { 'content-type': 'application/json' } })
     },
   })
@@ -64,4 +65,10 @@ test('desk_audit_visual passes strictAlignment on to the bridge and refuses anyt
   assert.equal(asked.length, before)
   await run('desk_audit_visual', { cardIds: ['a', 'b'], strictAlignment: true, runDecisionAudit: false })
   assert.deepEqual(asked.at(-1), { origin: 'http://127.0.0.1:41236', path: '/v1/desk/visual-audit', body: { cardIds: ['a', 'b'], strictAlignment: true, runDecisionAudit: false } })
+})
+
+test('desk_audit_visual waits for the board and then the decision model, so a slow model does not lose the overlap and clipping result', async t => {
+  const { run } = await started(t, { env: { EGDESK_BRIDGE_URL: 'http://127.0.0.1:41236' }, timeoutMs: 40, answerAfterMs: 160 })
+  assert.equal((await run('desk_inspect', {})).error, 'Bridge request timed out')
+  assert.equal((await run('desk_audit_visual', { cardIds: ['a'] })).ok, true)
 })

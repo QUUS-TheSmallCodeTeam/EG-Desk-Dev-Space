@@ -47,6 +47,10 @@ function fakeDocument() {
         this.children = [];
         this._text = String(v ?? '');
       },
+      contains(other) {
+        for (let cur = other; cur; cur = cur.parentNode) if (cur === this) return true;
+        return false;
+      },
       append(...items) {
         for (const item of items) {
           if (typeof item === 'string') { this._text += item; continue; }
@@ -909,7 +913,7 @@ test('ERRTEXT2-1: all 12 eg-desk-surface.uc.js boardNotice(*.message) paths rout
     // spawnMemoCard: stageText (oninput L46767), saveText (L46757), replyInput (L46801)
     let memoTextErr = null, memoReplyErr = null;
     const spawnMemoCard = vm.runInNewContext(
-      `(function(el, MemoState, memoCards, ensureMemoAnchorObserver, memoAnchorCandidates, spawnDeskWindowShell, updateMemoRecord, window, syncMemoCardFrame, renderMemoCard, syncMemoCardPosition, markAgendaDirty, setTimeout, clearTimeout, state, boardNotice, ErrorText) { let cardSeq = 0;\n ${extractUcFunction('spawnMemoCard')}\n return spawnMemoCard; })`,
+      `(function(el, MemoState, memoCards, ensureMemoAnchorObserver, memoAnchorCandidates, spawnDeskWindowShell, updateMemoRecord, window, syncMemoCardFrame, renderMemoCard, syncMemoCardPosition, markAgendaDirty, setTimeout, clearTimeout, state, boardNotice, ErrorText, performance, persistDeskSession) { let cardSeq = 0;\n ${extractUcFunction('bindMemoTextHistory')}\n ${extractUcFunction('bindMemoSaveFeedback')}\n ${extractUcFunction('spawnMemoCard')}\n return spawnMemoCard; })`,
     )(
       el,
       {
@@ -931,6 +935,8 @@ test('ERRTEXT2-1: all 12 eg-desk-surface.uc.js boardNotice(*.message) paths rout
       { codex: {} },
       m => notices.push(m),
       ErrorText,
+      performance,
+      () => {},
     );
     const memoCard = spawnMemoCard({ restore: true, record: { id: 'm1', text: '', anchor: { kind: 'canvas', x: 0, y: 0 }, expanded: true, resolved: false, asks: [], replies: [] } });
     const textarea = memoCard.querySelector('[data-testid="memo-text"]');
@@ -1056,8 +1062,8 @@ test('ERRTEXT2-2 (R8-L2): weak typeof ErrorText / FileCardState / RunResult fall
     let listener = null;
     const pending = new Map();
     const mgr = { addMessageListener: (_t, fn) => { listener = fn; }, loadFrameScript() {} };
-    const args = ['browserAgentMessageManager', 'agentBridgeResponseTopic', 'agentBridgePending', 'browserAgentFrameScriptSource', 'window'];
-    const vals = [() => mgr, 'resp', pending, () => '', { clearTimeout() {} }];
+    const args = ['browserAgentMessageManager', 'agentBridgeResponseTopic', 'agentBridgePending', 'browserAgentFrameScriptSource', 'window', 'runtime'];
+    const vals = [() => mgr, 'resp', pending, () => '', { clearTimeout() {} }, null];
     if (injectErrorText) { args.push('ErrorText'); vals.push(ErrorText); }
     const fn = vm.compileFunction(`let agentBridgeInstalled = false;\nconst ensureBrowserAgentBridge = () => {${bridgeMatch[1]}\n};\nreturn ensureBrowserAgentBridge;`, args)(...vals);
     fn();

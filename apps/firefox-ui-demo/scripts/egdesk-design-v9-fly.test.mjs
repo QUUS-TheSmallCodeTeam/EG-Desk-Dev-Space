@@ -125,6 +125,16 @@ test('a flight back (leave) marks nothing; a far end drawn again meanwhile is ma
   assert.ok(redrawn.classes.has(F.FLY_ARRIVE_CLASS) && !entry.classes.has(F.FLY_ARRIVE_CLASS));
 });
 
+test('a close can use the same flight with a shorter limit', () => {
+  const { c, tokens, fx } = make();
+  const from = element(rect(900, 150)), to = element(rect(210, 700));
+  assert.equal(fx.fly({ from, to, maxMs: 400 }), true);
+  assert.equal(tokens[0].plan.ms, 400);
+  c.go(400);
+  assert.equal(tokens[0].removed, true);
+  assert.ok(to.classes.has(F.FLY_ARRIVE_CLASS));
+});
+
 test('either end off screen or missing: nothing at all', () => {
   const { c, tokens, fx } = make();
   const label = element(rect(600, 300)), off = element(rect(-900, 400)), entry = element(rect(10, 400));
@@ -211,7 +221,9 @@ test('the surface wiring: one marked section, three one-line guarded hooks, wind
   const memoFly = js.slice(js.indexOf('  // EGD-DESIGN-V9-MEMOFLY-JS-BEGIN'), js.indexOf('  // EGD-DESIGN-V9-MEMOFLY-JS-END\n') + '  // EGD-DESIGN-V9-MEMOFLY-JS-END\n'.length);
   // round p batch 12 lane JUMPBACK also reuses it (the flight to the zoom bar's back button) from its own marked section and one hook line in the bar
   const jumpFly = js.slice(js.indexOf('  // EGD-DESIGN-V9-JUMPBACK-JS-BEGIN'), js.indexOf('  // EGD-DESIGN-V9-JUMPBACK-JS-END\n') + '  // EGD-DESIGN-V9-JUMPBACK-JS-END\n'.length);
-  const outside = js.replace(section, '').replace(memoFly, '').replace(jumpFly, '').replace(HOOK_JOIN, '').replace(HOOK_LEAVE, '').replace(HOOK_RECEIPT, '');
+  const reopenFly = js.match(/^  \/\/ EGD-DESIGN-V9-REOPEN-JS-BEGIN[\s\S]+?^  \/\/ EGD-DESIGN-V9-REOPEN-JS-END$/m)[0];
+  assert.match(reopenFly, /flyFx\(\)\?\.fly\(\{ from: .*to: chip, maxMs: 400/);
+  const outside = js.replace(section, '').replace(memoFly, '').replace(jumpFly, '').replace(reopenFly, '').replace(HOOK_JOIN, '').replace(HOOK_LEAVE, '').replace(HOOK_RECEIPT, '');
   assert.doesNotMatch(outside, /flyFx|FlyFx|egd-flyfx/, 'nothing else outside the section names the lane');
   assert.ok(js.indexOf(JS_BEGIN) < js.indexOf(HOOK_JOIN) && js.indexOf(HOOK_JOIN) < js.indexOf(HOOK_LEAVE) && js.indexOf(HOOK_LEAVE) < js.indexOf(HOOK_RECEIPT));
   // the hooks sit where the change is made, in the two membership functions the Board menu and the talk path share

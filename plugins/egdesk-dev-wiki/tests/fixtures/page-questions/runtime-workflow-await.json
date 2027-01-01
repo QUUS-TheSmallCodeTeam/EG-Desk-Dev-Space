@@ -1,0 +1,6 @@
+[
+  {
+    "query": "로그인 창을 닫아도 CLI가 기다리게 하고 인증을 마치면 말 안 해도 이어 가게 할 수 있어?",
+    "page": "protocol/workflow-await-runtime-binding"
+  }
+]

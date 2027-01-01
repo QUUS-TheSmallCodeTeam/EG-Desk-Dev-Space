@@ -33,7 +33,7 @@ test('off is the old stylesheet: nothing before the marker names the look', () =
 });
 
 // A part only the new look shows is taken away from the old one by name; every other rule needs the root class.
-const HIDDEN_WITHOUT_THE_LOOK = [':root:not(.egd-design-virtual) .egd-card-head-close'];
+const HIDDEN_WITHOUT_THE_LOOK = [':root:not(.egd-design-virtual) .egd-card-head-close', ':root:not(.egd-design-virtual) .egd-desk-port', ':root:not(.egd-design-virtual) *|*.egd-board-mini'];
 test('every rule of the look is scoped to the root class', () => {
   for (const rule of rules) {
     for (const selector of rule.selectors) {

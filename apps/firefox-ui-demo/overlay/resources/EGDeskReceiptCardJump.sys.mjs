@@ -432,7 +432,7 @@ export function createReceiptCardJumpControl(opts = {}) {
     tabindex: '0',
     title: safeTitle,
     'aria-label': safeAria,
-    data: { testid, cardId, cardKind: normKind || '' },
+    data: { testid, cardId, cardKind: normKind || '', egdLeads: `card:${cardId}` }, // pointed at, it shows that card on the Desk
   }, displayText);
   if (link.style) link.style.cursor = 'pointer';
 

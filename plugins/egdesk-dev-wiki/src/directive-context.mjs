@@ -477,7 +477,7 @@ function actionRequest(text) {
   let aside = false
   const compact = text.replace(inlineName, '해당파일').replace(/[^\S\n]+/g, '')
   if (compact.includes('`')) return null
-  // 파일에 대한 직접 부탁은 한시적인 조건만 만료시킨다. 중단한 작업을 재개하지 않는다.
+  // 파일에 대한 직접 부탁은 여기서 한시적인 조건만 만료시킨다. 새 일을 시킨 말로 중단을 푸는 것은 stop-request.mjs의 startsWork가 본다.
   if (fileRequest.test(compact.replace(/[.!。！]+$/, '').replace(actionLead, '').replace(requestEnding, ''))) return actions
   // 마침표 뒤의 줄바꿈은 문장 경계만 찾기 전에 구분자로 소비한다.
   for (const sentence of compact.split(/\n+|(?<=[해줘봐마춰])[,，]|(?<=[.!?。！？])(?=[^.!?。！？])/)) {
@@ -554,6 +554,18 @@ export function resolveActionDirective(prompt, previous = null) {
   return { paused, readOnly }
 }
 
+const instructionClauses = text => text.replace(/[.!。！]+$/, '').split(/[!。！]+|\.+(?!\d)|\n+|(?<=[해춰마줘봐요단용])[,，]/u)
+  .map(s => s.trim()).filter(Boolean)
+
+/** 나눈 문장 가운데 그것만으로 작업 조건을 정하는 말이 있는지. '표에 마감일 칸을 넣어 줘'에는 없다. */
+export const setsAnyCondition = (prompt, basis) => instructionClauses(prompt.normalize('NFC')).some(clause =>
+  resolveDeadlineDirective(clause, basis) || actionRequest(clause)?.size || resolveWorkerDirective(clause) ||
+  resourceInstruction(clause, { includeCreditHold:true, includeCodexTier:true }))
+
+/** 마감이나 작업자 수만 정하는 말인지. '내일까지 표를 고쳐 줘'처럼 할 일이 함께 있으면 아니다. */
+export const setsConditionsOnly = prompt => !!resolveWorkerDirective(prompt) ||
+  deadlineSubject.test(prompt.normalize('NFC').replace(/\s+/g, '').replace(actionLead, ''))
+
 // All clauses must be direct, complete instructions in their own right.
 // This path combines settings and restrictions. It cannot grant spending,
 // resume paused work, or turn an example into an instruction.
@@ -563,8 +575,7 @@ export function splitWorkingInstructions(prompt, basis = {}) {
   if (/^(?: {4}| *\t)|[\x60?？\r\u2028\u2029]|\p{Default_Ignorable_Code_Point}/mu.test(raw)) return null
   const text = directActionText(raw)
   if (!text || hasAssistantCitation(text) || hasIndirectNotice(text)) return null
-  const parts = text.replace(/[.!。！]+$/, '').split(/[!。！]+|\.+(?!\d)|\n+|(?<=[해춰마줘봐요단용])[,，]/u)
-    .map(s => s.trim()).filter(Boolean)
+  const parts = instructionClauses(text)
   if (parts.length < 2 || parts.length > 4) return null
   const result = {}
   for (const [i,part] of parts.entries()) {
@@ -610,7 +621,8 @@ const koreaTime = /^(?:한국(?:표준)?(?:시각|시간|시)|서울(?:시각|�
 const deadlineDay = /^(?:(오늘|내일|모레|같은날|당일)|(?:(\d{4})년)?(\d{1,2})월(\d{1,2})일)/
 const deadlineClock = /^(오전|오후)?(\d{1,2})(?:시(?:(\d{1,2})분|(반))?|:(\d{2}))(?:\(kst\)|kst)?$/i
 
-function deadlineTime(when, now, activeUntil) {
+/** 빈칸 없이 이은 날과 시각("오늘오후6시")을 읽는다. 지났거나 오전인지 오후인지 모르는 시각이면 null이다. */
+export function deadlineTime(when, now, activeUntil) {
   if (!Number.isFinite(now)) return null
   const text = when.replace(koreaTime, '')
   const day = deadlineDay.exec(text)
@@ -685,14 +697,14 @@ function deadlineClause(line) {
     }
   }
   if (/(?:%|％|퍼센트|까지|\d+시)/.test(work)) return { kind: 'clarify' }
-  const needsTarget = /^(?:해|끝내|마쳐|(?:완성|완료|마무리)해)$/.test(work)
+  // 할 일을 따로 말하지 않은 '끝내줘'는 이 대화의 작업을 가리킨다. 기한은 날짜와 시각만으로 정한다.
+  const finish = /^(?:해|끝내|마쳐|(?:완성|완료|마무리)해)$/.test(work)
   const goal = deadlineGoal.exec(work)
-  if (!deadlineWork.test(work) && !goal && !needsTarget) return null
+  if (!deadlineWork.test(work) && !goal && !finish) return null
   if (goal && /^(?:그거|이거|그것|이것|그일|그작업)(?:을|를)?$/.test(goal[1])) return { kind: 'clarify' }
   return {
     when, remaining: share ? Number(share[1]) : null,
-    timeOnly: !share && !goal && (!!only || needsTarget || /^(?:계속|이어가)/.test(work)),
-    needsTarget,
+    timeOnly: !share && !goal && (!!only || finish || /^(?:계속|이어가)/.test(work)),
   }
 }
 
@@ -707,7 +719,8 @@ export function resolveDeadlineDirective(prompt, { now, current } = {}) {
   if (/\d\s+\d|[\u2028\u2029]/u.test(dated)) return null
   const compact = dated.replace(/[^\S\n]+/gu, '')
   if (/예약|알림|자동턴|위임|전달|인용|번역|영작|예시|예를들|역할극|다른(?:대화|작업|세션)|(?:작업자|워커|에이전트)(?:에게|한테|의)|(?:라|다|냐|자)고(?:했|하|말|들|적|물)/.test(compact)) return null
-  if (/만약|가정|(?:지[는도]?|진)(?:마(?!무리)|말|않)|금지|말고|아니라|(?:하|되|라|다|으|나)면|경우에|(?:일|할|될)때만/.test(compact)) return null
+  // '까지 마쳐·마무리해'의 '지 마'는 하지 말라는 말이 아니다.
+  if (/만약|가정|(?:지[는도]?|진)(?:마(?!무리|쳐)|말|않)|금지|말고|아니라|(?:하|되|라|다|으|나)면|경우에|(?:일|할|될)때만/.test(compact)) return null
   const parts = compact.split(/[!。！]+|\.+(?!\d)|\n+/u).filter(Boolean)
   if (parts.length === 2 && /^(?:인원|작업자수|에이전트수)(?:은|는)?그대로(?:유지해|둬)?$/.test(parts[1])) parts.pop()
   const clauses = parts.map(deadlineClause)
@@ -719,7 +732,6 @@ export function resolveDeadlineDirective(prompt, { now, current } = {}) {
   const at = deadlineInstant(current?.at)
   const end = deadlineInstant(current?.until)
   const active = at <= start && start < end && end - at <= deadlineWindow
-  if (clause.needsTarget && !active) return { kind: 'clarify' }
   const until = deadlineTime(clause.when, start, active ? end : null)
   if (!until) return { kind: 'clarify' }
   const keep = clause.timeOnly && active && Number.isInteger(current.remaining) && current.remaining >= 0 && current.remaining <= 100

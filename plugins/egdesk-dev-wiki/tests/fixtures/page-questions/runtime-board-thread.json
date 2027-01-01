@@ -1,0 +1,10 @@
+[
+  {
+    "query": "보드에 Agent 셋을 초대했어. 이름을 안 부르고 보내면 모두 답해?",
+    "page": "protocol/board-thread-delivery"
+  },
+  {
+    "query": "두 작업자에게 같이 묻고 먼저 나온 최종 답을 아직 작업 중인 상대에게 넣어도 돼?",
+    "page": "protocol/board-active-peer-public-answer"
+  }
+]

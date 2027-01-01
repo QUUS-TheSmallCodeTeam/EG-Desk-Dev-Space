@@ -1,0 +1,129 @@
+{
+  "version": 9,
+  "about": "온톨로지 장면과 층·시간 카메라의 렌더 규약",
+  "pages": [
+    {
+      "id": "concept/ontology-render-identities",
+      "kind": "concept",
+      "area": "ontology",
+      "rankTier": 4,
+      "docStatus": "Locked",
+      "title": "온톨로지 화면에서 실물·개념·노드와 시점 식별하기",
+      "readWhen": "현재와 미래에 같은 이름이 보이거나 화면의 루트·자식·부모 탭이 어느 ref에 붙을지 고칠 때",
+      "aliases": [
+        "concept_id",
+        "ref_id",
+        "subject_id",
+        "snapshot_id",
+        "referenceEdges"
+      ],
+      "summary": "화면 노드는 장면 속 ref를 사용한다. 같은 개념이나 실물은 여러 시점의 다른 자리에 놓인다.",
+      "fileGlobs": [
+        "apps/firefox-ui-demo/overlay/resources/surface/EGDeskSurfaceOntologyReader.mjs"
+      ],
+      "pairedTests": [
+        "apps/firefox-ui-demo/scripts/egdesk-ontology-human-map.test.mjs",
+        "apps/firefox-ui-demo/scripts/egdesk-ontology-reader-export.test.mjs"
+      ],
+      "body": [
+        "- `concept_id`는 재사용하는 개념이고 `ref_id`는 장면 안 한 자리다. `subject_id`는 장면이 바뀌어도 이어지는 실물, `snapshot_id`는 시점별 장면이다. 동일 회사 서버의 현재와 미래는 다른 snapshot·occurrence 트리를 가질 수 있다.",
+        "- runtime은 schema v3의 snapshots, occurrences, referenceEdges를 읽는다. 복합 장면이 없으면 명시적인 빈 상태를 보여 준다. 상위 ref가 없는 항목만 루트에 놓고 가상·물리 경계를 넘는 자손을 새 루트로 올리지 않는다.",
+        "- 선택한 항목은 직계 자식만 펼치고 부모 참조는 breadcrumb로 남긴다. 자식이 있는 항목은 직계 자식마다 작은 정사각형을 쓴다. 로컬 관계의 타입은 데이터에 두고 무한 순환·다시 쓰임·시간 또는 층 사이 연결에만 선을 쓴다. 쉬는 동안에는 선에 관계 이름을 적지 않는다. 짚거나 키보드로 닿으면 같은 시점의 관계가 선 곁에 화살표와 함께 보이고, 고른 항목의 선과 낱말은 손이 떠나도 남는다. 포인터가 움직여 닿은 것만 짚은 것이고, 장면이 다시 그려져 멈춘 포인터 밑에 온 것은 켜지 않는다.",
+        "- 시점을 건너는 선에는 낱말을 적지 않고 모양으로 말한다. 끊기지 않은 선은 같은 것이 이어짐, 선 위의 고리는 새로 마련함, 멈췄다 다시 시작하는 선은 다른 것이 대신함, 이쪽에서 멈춘 짧은 선은 이 시점만 기록함이다. 선이 없으면 두 시점에 다 있지만 같은 것인지 기록이 말하지 않는다. 낱말은 반대쪽 끝의 이름 아래에 적는다. 좁은 카드에는 다른 시점의 이름이 들어갈 자리가 없어, 켜진 것만 켜져 있는 동안 이름과 낱말을 보인다. 그 모양도 스스로 짚을 수 있다.",
+        "- 두 판은 겹쳐 놓여, 놓인 자리만으로는 어느 층의 것인지 알 수 없다. 짚거나 고른 것은 그 층의 이름에 관계의 낱말과 같은 표시가 붙고 그 판에 테두리가 선다. 아래 판의 것을 짚는 동안에는 위 판이 비쳐 보인다. 층의 이름을 짚으면 그 층에 놓인 것이 이 시점과 다른 시점에서 함께 앞으로 나온다."
+      ],
+      "sources": [
+        {
+          "path": "apps/firefox-ui-demo/docs/ONTOLOGY_CANVAS_RENDERING.md",
+          "headings": [
+            "Product boundary",
+            "Model",
+            "Rectangle-first composite"
+          ],
+          "sha256": "8d66a0d23eed7287a582e5f155b9dbe1690e980e14a06248ef7477ee47cf9ec5"
+        }
+      ],
+      "links": [
+        "concept/ontology",
+        "protocol/ontology-snapshot-authoring"
+      ]
+    },
+    {
+      "id": "protocol/ontology-coupled-plane-camera",
+      "kind": "protocol",
+      "area": "ontology",
+      "rankTier": 4,
+      "docStatus": "Locked",
+      "title": "온톨로지 화면의 두 판: 위는 가상, 아래는 물리, 사다리꼴 원근으로 함께 기운다",
+      "readWhen": "온톨로지 화면을 왜 사다리꼴로 기울여 그리는지, 물리를 고르면 시선이 아래로 내려가는 움직임, 시간 날개와 가상에서 물리로 이어지는 선을 묻거나 고칠 때",
+      "aliases": [
+        "cameraByCell",
+        "온톨로지 시간 날개",
+        "paired plane",
+        "물리 가상 평면"
+      ],
+      "summary": "한 시점의 두 평행면은 같은 카메라를 공유하고 원근은 판과 객체·연결점에 함께 적용한다.",
+      "fileGlobs": [
+        "apps/firefox-ui-demo/overlay/resources/surface/EGDeskSurfaceOntologyReader.mjs"
+      ],
+      "pairedTests": [
+        "apps/firefox-ui-demo/scripts/egdesk-ontology-human-map.test.mjs",
+        "apps/firefox-ui-demo/scripts/egdesk-ontology-reader-export.test.mjs"
+      ],
+      "body": [
+        "- 가상은 위, 물리는 아래의 같은 크기 평면이다. 물리를 클릭하면 시야가 아래로 가고 두 판의 순서는 유지된다. 고른 시간은 가운데에 넓고 평평하게 펴고, 앞뒤 시간은 없애지 않고 면·라벨·히트 영역까지 함께 기울여 옆에 남긴다. 그래서 화면에서는 `\\_/` 모양이 된다. 옆 시점은 관련 항목 최대 5개, 초과는 +N으로 표시한다.",
+        "- 선택 시점의 pan/zoom은 각 평면 좌표에서 적용한 뒤 투영한다. 항목은 자기 면에 자르고 두 면 사이 연결에만 합친 클립을 쓴다. 시간 연결의 양 끝과 관련 옆 항목에만 같은 카메라를 적용하고 관련 없는 옆 항목은 고정한다.",
+        "- 시간과 층은 명시 클릭이다. 옆 시점의 항목이나 시점 이름은 짚거나 초점을 두면 그리로 가는 선이 밝아지고 이쪽의 짝이 앞에 남을 뿐 아무것도 움직이지 않는다. 휠과 빈 배경은 개념 필드를 팬하고 Cmd/Ctrl 휠과 핀치는 확대한다. 카드 제목 드래그는 Desk의 창을 옮긴다."
+      ],
+      "sources": [
+        {
+          "path": "apps/firefox-ui-demo/docs/ONTOLOGY_CANVAS_RENDERING.md",
+          "headings": [
+            "Time axis and layer panes",
+            "Interaction contract"
+          ],
+          "sha256": "aea87e8f9e14d9d978d21c1a74fe688c92a6db4ace4a54e15834cbba2d25b398"
+        }
+      ],
+      "links": [
+        "concept/ontology",
+        "concept/ontology-render-identities"
+      ]
+    },
+    {
+      "id": "protocol/ontology-neighborhood-minimap",
+      "kind": "protocol",
+      "area": "ontology",
+      "rankTier": 4,
+      "docStatus": "Locked",
+      "title": "Ontology 창 미니맵에서 현재 시간의 개념 이웃 보기",
+      "readWhen": "Ontology 창 안에서 현재 시간·층의 개념을 찾거나, 작은 지도와 본 무대의 카메라를 맞출 때.",
+      "aliases": [
+        "ontology minimap",
+        "active-cell camera",
+        "온톨로지 현재 셀",
+        "온톨로지 미니맵"
+      ],
+      "summary": "Ontology 창의 미니맵은 현재 시간의 가상·물리 평면과 렌더된 참조를 보여 주고 본 무대와 카메라를 공유한다.",
+      "body": [
+        "- 왼쪽 아래 지도는 현재 시간 좌표에서 렌더된 가상·물리 평면의 의미 이웃을 맞춰 그린다. 점은 occurrence, 굵은 점은 선택한 ref, 점선은 현재 카메라 사각형이다. 전체 개념 목록이나 과거·현재·미래 축을 축소해서 넣지 않는다.",
+        "- 더하기·맞춤·빼기는 본 무대와 같은 active-cell 카메라를 사용한다. 포인터와 키보드로 영역이나 표식을 이동할 수 있다. 선택한 범위와 현재 시간·층, 평면과 viewport 표식은 입력을 가로채지 않는 작은 설명으로 보여 준다.",
+        "- 화면 바깥 Desk의 미니맵과 상태를 공유하지 않는다. 시간·층 변경은 무대의 명시적인 클릭으로 처리한다. 문서 기준 대형 오른쪽 조사 패널이 차지하는 자리는 아직 없다."
+      ],
+      "sources": [
+        {
+          "path": "apps/firefox-ui-demo/docs/ONTOLOGY_CANVAS_RENDERING.md",
+          "headings": [
+            "Minimap",
+            "Interaction contract"
+          ],
+          "sha256": "c27b1f01264fc9cb371239c29f9412628cf5f7ec995a48bdfa515a3b62c23ed9"
+        }
+      ],
+      "links": [
+        "protocol/ontology-coupled-plane-camera",
+        "protocol/desk-minimap-navigation"
+      ]
+    }
+  ]
+}

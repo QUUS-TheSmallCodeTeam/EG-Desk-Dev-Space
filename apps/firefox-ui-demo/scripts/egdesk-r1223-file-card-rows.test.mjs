@@ -24,9 +24,9 @@ test('an opened file says once, on the screen, that the original stays as it is'
   assert.match(view, /el\('p', 'egdesk-file-source-save-notice'\)/, 'the sentence that also says what to do stays');
 });
 
-test("with room the button in the head reads '대화에 첨부', not an arrow", () => {
+test('wider file cards offer more space for the receiving conversation name', () => {
   const block = css.slice(css.indexOf('EGD-DESIGN-V9-R1222-POLISH-BEGIN'), css.indexOf('EGD-DESIGN-V9-R1222-POLISH-END'));
   const wide = ':root.egd-design-virtual .egd-file-card:has(.egd-file-card-mount:not(.egd-file-card-narrow)) > .egd-card-header .egd-file-chat-attach:not(:disabled)';
-  assert.ok(block.includes(`${wide} { width: auto;`));
-  assert.ok(block.includes(`${wide}::after { content: none; }`));
+  assert.ok(block.includes(`${wide} { max-width: 190px; }`));
+  assert.match(css, /\.egd-file-chat-attach \.egd-file-attach-target \{[\s\S]{0,75}text-overflow: ellipsis/);
 });

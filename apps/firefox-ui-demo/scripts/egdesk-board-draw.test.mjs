@@ -395,13 +395,13 @@ test('a restored child names its path even when its saved body lacks the parent 
   };
   // parent id known only from this PC's list, title from the open Board
   const fromList = make({ boardDrawUi: true }, restored, { agendas: { b: { agenda: { id: 'b', parentBoardId: 'a' } } }, meta: {} })();
-  assert.equal(fromList.text, 'A사 › 전산 · +1');
+  assert.equal(fromList.text, 'A사 › 전산');
   // parent id on the open Board's body, parent absent from the saved list
   const withSource = structuredClone(restored); withSource.p2.source.agenda.parentBoardId = 'a';
-  assert.equal(make({ boardDrawUi: true }, withSource, { agendas: {}, meta: {} })().text, 'A사 › 전산 · +1');
+  assert.equal(make({ boardDrawUi: true }, withSource, { agendas: {}, meta: {} })().text, 'A사 › 전산');
   // flag off or unknown: today's text
-  assert.equal(make({}, withSource, { agendas: {}, meta: {} })().text, '전산 · +1');
-  assert.equal(make(undefined, withSource, { agendas: {}, meta: {} })().text, '전산 · +1');
+  assert.equal(make({}, withSource, { agendas: {}, meta: {} })().text, '전산');
+  assert.equal(make(undefined, withSource, { agendas: {}, meta: {} })().text, '전산');
 });
 
 test('a flag that arrives late asks the top bar to be worked out again, once; a flag already known or off does not', () => {

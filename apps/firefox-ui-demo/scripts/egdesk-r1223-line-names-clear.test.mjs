@@ -140,6 +140,18 @@ test('a name leaves the edge of a card alone when there is a clear place beside 
   assert.deepEqual(out, []);
 });
 
+test('a name does not hide behind a card its line only passes while there is room elsewhere along the line', async () => {
+  const out = await onDesk(`
+    const box = (x, y, width, height) => ({ x, y, width, height });
+    const shown = () => [desk.names().filter(p => p.getClientRects().length).map(p => p.textContent.slice(0, -1)), desk.covered()];
+    desk.put({ note: box(720, 610, 340, 202), time: box(262, 268, 240, 160), visit: box(126, 154, 240, 160), folder: box(115, 495, 518, 270), page: box(720, 162, 518, 432) }, [["note", "time", "시연 시간"]]);
+    const first = shown();
+    desk.put({ memo: box(639, 382, 260, 160), graph: box(923, 265, 470, 553), bar: box(195, 265, 420, 290), quad: box(1417, 265, 470, 368) },
+      [["memo", "graph", "메모 근거"], ["graph", "bar", "성능 실측"], ["bar", "quad", "우선순위"]]);
+    return [first, shown()];`);
+  assert.deepEqual(out, [[['시연 시간'], []], [['메모 근거', '성능 실측', '우선순위'], []]]);
+});
+
 test('seen from far away, no name of a line lies over the name of a card', async () => {
   const out = await onDesk(`${random}
     const bad = [];

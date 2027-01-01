@@ -9,9 +9,13 @@ import { Readable } from 'node:stream';
 import * as FileView from '../overlay/resources/EGDeskFileView.sys.mjs';
 import * as DiffView from '../overlay/resources/EGDeskDiffView.sys.mjs';
 import * as FileCardState from '../overlay/resources/EGDeskFileCardState.sys.mjs';
+import * as CardMinimize from '../overlay/resources/EGDeskCardMinimize.sys.mjs';
+import * as SideDock from '../overlay/resources/EGDeskSideDock.sys.mjs';
 import * as RunResult from '../overlay/resources/EGDeskRunResult.sys.mjs';
 import { createFileCardZone } from '../overlay/resources/surface/EGDeskSurfaceFileCard.mjs';
 import { normalizeProjectScripts } from '../helper/egdesk-project-store.mjs';
+import { cardsToReopen } from '../helper/egdesk-desk-earlier.mjs';
+import { boardToJsonCanvas } from '../helper/egdesk-json-canvas.mjs';
 import { createEGDeskFileHttpAdapter } from '../helper/egdesk-file-http.mjs';
 import { bootstrapQaProfile, canonicalTempRoot, LOADER_FILES } from './egdesk-chat-qa-profile.mjs';
 import { prepareQaFirefox } from './run-firefox-mcp-target.mjs';
@@ -327,7 +331,7 @@ test('file selection empty state follows rendered results and restores after res
   assert.equal(viewer.hidden, true, 'an unconnected view keeps its initial state');
   await h.view.openProject(project('a', [typed]));
   assert.equal(panel.hidden, true); assert.equal(viewer.hidden, false);
-  assert.equal(viewer.textContent, '트리에서 파일을 선택하세요.');
+  assert.equal(viewer.textContent, '목록에서 파일 이름을 누르세요.');
   const treeItem = h.find('[role="treeitem"]'); treeItem.focus();
   const buttons = h.view.element.querySelectorAll('button');
   h.find('.egdesk-file-project-check').click(); await settle();
@@ -335,7 +339,7 @@ test('file selection empty state follows rendered results and restores after res
   assert.equal(viewer.hidden, false, 'a pending run is not a rendered result');
   completion.resolve({ status: 'completed', exitCode: 0, output: 'passed\n' }); await settle();
   assert.equal(panel.hidden, false); assert.equal(viewer.hidden, true, 'a visible outcome replaces only the no-file prompt');
-  assert.equal(viewer.textContent, '트리에서 파일을 선택하세요.', 'the prompt is retained for restoration');
+  assert.equal(viewer.textContent, '목록에서 파일 이름을 누르세요.', 'the prompt is retained for restoration');
   assert.equal(h.find('.egdesk-file-tree').hidden, false); assert.equal(h.find('[role="treeitem"]'), treeItem);
   assert.equal(h.document.activeElement, treeItem, 'result presentation does not move focus');
   assert.deepEqual(h.view.element.querySelectorAll('button'), buttons, 'result presentation adds no action');
@@ -351,7 +355,7 @@ test('file selection empty state follows rendered results and restores after res
   assert.equal(h.find('.egdesk-file-editor').value, 'start');
   await h.view.openRoot({ rootId: 'ordinary', directoryId: 'ordinary-dir', name: '일반 폴더' });
   assert.equal(panel.hidden, true); assert.equal(viewer.hidden, false, 'resetting the no-file view restores its prompt');
-  assert.equal(viewer.textContent, '트리에서 파일을 선택하세요.');
+  assert.equal(viewer.textContent, '목록에서 파일 이름을 누르세요.');
   assert.equal(h.view.snapshot().fileId, null); assert.equal(h.find('.egdesk-file-editor-label').hidden, true);
   assert.equal(h.find('.egdesk-file-tree').hidden, false); assert.equal(runs.length, 1);
   assert.deepEqual(serviceCalls, ['listDirectory', 'listDirectory', 'readFile', 'createDraft', 'listDirectory'],
@@ -506,7 +510,7 @@ test('ambiguous run failure stays unknown and command settings cannot change the
   assert.match(h.find('.egdesk-file-project-check').title, /B command/);
 });
 
-async function cardFixture(t, { service = null } = {}) {
+async function cardFixture(t, { service = null, fileConcepts } = {}) {
   const h = fakeService(), document = fakeDocument(), runs = [], terminalOptions = [], terminalApis = [];
   const notices = [], focused = [], presentations = [];
   if (service) h.service = service;
@@ -538,6 +542,7 @@ async function cardFixture(t, { service = null } = {}) {
     for (const [key, descriptor] of saved) { if (descriptor) Object.defineProperty(globalThis, key, descriptor); else delete globalThis[key]; }
   });
   const zone = createFileCardZone({ FileCardState, allocCardSeq: () => ++sequence, boardNotice: message => notices.push(message), chatBindingNonce: () => String(sequence),
+    fileConcepts, ontologyRecordLinks: { humanMapOn: () => true, codeLinksOn: () => true },
     chatInputSourceForView() {}, cloneJson: structuredClone, el, focusCanvasCard: card => focused.push(card), getCodexThreadById() {}, getProjectTarget: () => target,
     markAgendaDirty() {}, openChatInputPanel() {}, resolveCanvasCardPlacement: () => ({ x: 0, y: 0, width: 600, height: 400 }),
     revealPlacedCanvasCard: card => presentations.push({ type: 'reveal', cardId: card.id }),
@@ -891,6 +896,124 @@ test('a received watcher update cannot paint while the card is closing or after 
   assert.equal(editor.value, 'pending on close');
   releaseSave.resolve(); assert.equal(await closing, true);
   assert.equal(await h.dispatchWorkflow(fileChangedFrame('root-a', 'after-close.txt'), () => true), 0);
+});
+
+// The local server goes away and comes back: nothing typed is written down in between.
+const awayServer = service => {
+  const write = service.updateDraft, server = { away: false };
+  service.updateDraft = async request => { if (server.away) throw new TypeError('NetworkError when attempting to fetch resource.'); return write(request); };
+  return server;
+};
+
+test('words typed while the server was away are written down when it is back, with no further key', { timeout: 6000 }, async t => {
+  const h = viewFixture(t), server = awayServer(h.service), kept = () => h.drafts.get('draft-file-dir-a').text;
+  await h.view.openRoot({ rootId: 'root-a', directoryId: 'dir-a', name: 'A' }); await h.view.openFile('file-dir-a');
+  const editor = h.find('.egdesk-file-editor'), said = h.find('.egdesk-file-error');
+  server.away = true;
+  editor.value = '서버가 없는 동안 쓴 글'; editor.fire('input');
+  await until(() => !said.hidden);
+  server.away = false;
+  await h.view.onBridgeRecovered();
+  assert.equal(kept(), '서버가 없는 동안 쓴 글', 'they were only on the card, and closing the Desk lost them');
+  assert.equal(said.hidden, true); assert.equal(editor.value, '서버가 없는 동안 쓴 글');
+  const count = h.writes.length;
+  await h.view.onBridgeRecovered();
+  assert.equal(h.writes.length, count, 'what is written already is not written again');
+  // Still away: it says so again and the words stay on the card.
+  server.away = true;
+  editor.value = '그 뒤에 더 쓴 글'; editor.fire('input'); await until(() => !said.hidden);
+  await h.view.onBridgeRecovered();
+  assert.equal(said.hidden, false); assert.equal(editor.value, '그 뒤에 더 쓴 글'); assert.equal(kept(), '서버가 없는 동안 쓴 글');
+  server.away = false;
+});
+
+// An open file whose window's timers are turned by hand: `waits` tells what is due and when, `ring` lets the first of them go.
+const fileByHand = async t => {
+  const due = new Map(); let last = 0;
+  const hand = { setTimeout: (run, ms) => { due.set(++last, { run, ms }); return last; }, clearTimeout: id => { due.delete(id); } };
+  const h = fakeService(), document = fakeDocument(); document.defaultView = hand;
+  const view = FileView.createEGDeskFileView({ document, service: h.service, parts: { runResult: RunResult } });
+  document.body.append(view.element); t.after(() => view.destroySync());
+  await view.openRoot({ rootId: 'root-a', directoryId: 'dir-a', name: 'A' }); await view.openFile('file-dir-a');
+  return { h, view, editor: view.element.querySelector('.egdesk-file-editor'), kept: () => h.drafts.get('draft-file-dir-a').text,
+    waits: () => [...due.values()].map(one => one.ms), ring: async () => { const [[id, one]] = due; due.delete(id); await one.run(); await settle(); } };
+};
+
+// The last syllable of Korean stays in composition until a space or another key, and the next one begins in the same moment.
+test('Korean typed without a pause is written down while its last syllable is still open, and at least once a second', { timeout: 6000 }, async t => {
+  let now = 1000; t.mock.method(Date, 'now', () => now);
+  const { h, view, editor, kept, waits, ring } = await fileByHand(t);
+  const syllable = text => { now += 200; editor.fire('compositionstart'); editor.value = text; editor.fire('input', { isComposing: true }); };
+  syllable('회'); editor.fire('compositionend'); syllable('회신'); editor.fire('compositionend'); syllable('회신하기');
+  assert.deepEqual(waits(), [250]);
+  await ring();
+  assert.equal(kept(), '회신하기', 'the whole sentence was only on the card, and quitting lost it');
+  assert.equal(editor.value, '회신하기'); assert.deepEqual(waits(), []);
+  // Typing on without a pause does not put it off for ever.
+  const next = []; for (const text of ['회신하기로', '회신하기로 ', '회신하기로 하', '회신하기로 함', '회신하기로 함.', '회신하기로 함. ']) { syllable(text); next.push(...waits()); editor.fire('compositionend'); }
+  assert.deepEqual(next, [250, 250, 250, 250, 200, 0]);
+  // Closing still waits for the syllable, and takes everything along.
+  syllable('회신하기로 함. 끝'); assert.equal(await view.close(), false); editor.fire('compositionend');
+  assert.equal(await view.close(), true); assert.equal(kept(), '회신하기로 함. 끝'); assert.equal(h.writes.includes('saveDraft'), false);
+});
+
+// A busy Mac holds one write up past its time while the line that says "the server is back" never breaks.
+test('a write that did not get through is tried again by itself until the words are written', { timeout: 6000 }, async t => {
+  const { h, view, editor, kept, waits, ring } = await fileByHand(t);
+  const said = view.element.querySelector('.egdesk-file-error'), write = h.service.updateDraft;
+  const type = text => { editor.value = text; editor.fire('input'); };
+  let refuses = Object.assign(new Error('파일 요청의 완료를 확인하지 못했습니다.')), shown = [];
+  h.service.updateDraft = async request => { shown.push(!said.hidden); if (refuses) throw refuses; return write(request); };
+  type('멈칫한 동안 쓴 글'); assert.deepEqual(waits(), [250]);
+  await ring(); assert.equal(said.hidden, false); assert.deepEqual(waits(), [3000]);
+  await ring(); assert.deepEqual(waits(), [6000]); assert.deepEqual(shown, [false, true], 'what it said stays in place while it tries again');
+  type('멈칫한 동안 쓴 글, 더'); assert.deepEqual(waits(), [250], 'the next key does not wait for the next try');
+  await ring(); assert.deepEqual(waits(), [3000]);
+  refuses = null; await ring();
+  assert.equal(kept(), '멈칫한 동안 쓴 글, 더', 'they were only on the card until the next key'); assert.equal(said.hidden, true); assert.deepEqual(waits(), []);
+  // A card that could not close stays, and goes on trying as well.
+  refuses = new Error('파일 요청의 완료를 확인하지 못했습니다.'); type('닫기 전에 쓴 글');
+  assert.equal(await view.close(), false); assert.deepEqual(waits(), [3000]);
+  refuses = null; await ring(); assert.equal(kept(), '닫기 전에 쓴 글');
+  for (let tries = 0; tries < 9; tries += 1) { refuses = new Error('아직'); if (!tries) type('오래 멈춘 동안 쓴 글'); await ring(); }
+  assert.deepEqual(waits(), [60000], 'never further apart than a minute');
+  // What waiting does not mend is said once.
+  refuses = Object.assign(new Error('too large'), { code: 'FILE_TOO_LARGE' }); await ring(); assert.deepEqual(waits(), []); assert.equal(said.hidden, false);
+});
+
+test('a File that could not close is a card of the Desk again, and what it said goes once its words are written', { timeout: 6000 }, async t => {
+  const h = await cardFixture(t), server = awayServer(h.service);
+  const card = await h.spawn({ openMode: 'new', project: project('a'), projectTarget: { boardId: 'board-a', title: 'A' } });
+  await card._fileView.openFile('file-dir-a');
+  const editor = card.querySelector('.egdesk-file-editor'), notice = card.querySelector('.egd-file-card-notice'), folder = card._fileConnectedRoot;
+  assert.ok(folder);
+  server.away = true;
+  editor.value = '닫기 전에 쓴 글'; editor.fire('input');
+  assert.equal(await card._beforeClose(), false);
+  assert.equal(notice.hidden, false); assert.match(notice.textContent, /닫지 못했습니다/);
+  assert.equal(card.dataset.closeState, undefined, 'links, an Agent and a press on its file pass over a card that is closing');
+  assert.deepEqual(card._fileConnectedRoot, folder, 'it still has its folder');
+  server.away = false;
+  await card._fileView.onBridgeRecovered();
+  assert.equal(h.drafts.get('draft-file-dir-a').text, '닫기 전에 쓴 글'); assert.equal(notice.hidden, true);
+  assert.equal(await card._beforeClose(), true);
+  assert.equal(card.dataset.closeState, 'closed'); assert.equal(card._fileConnectedRoot, null);
+});
+
+test('asked before a whole Board goes away, a File writes its words down and goes on being used', { timeout: 6000 }, async t => {
+  const h = await cardFixture(t), server = awayServer(h.service);
+  const card = await h.spawn({ openMode: 'new', project: project('a'), projectTarget: { boardId: 'board-a', title: 'A' } });
+  await card._fileView.openFile('file-dir-a');
+  const editor = card.querySelector('.egdesk-file-editor'), notice = card.querySelector('.egd-file-card-notice'), kept = () => h.drafts.get('draft-file-dir-a').text;
+  editor.value = '보드를 닫기 전에 쓴 글'; editor.fire('input');
+  assert.equal(await card._mayClose(), true);
+  assert.equal(kept(), '보드를 닫기 전에 쓴 글'); assert.equal(card.dataset.closeState, undefined); assert.ok(card._fileConnectedRoot, 'another card may still have to stay');
+  server.away = true; editor.value = '그 뒤에 더 쓴 글'; editor.fire('input');
+  assert.equal(await card._mayClose(), false);
+  assert.match(notice.textContent, /닫지 못했습니다/); assert.equal(notice.hidden, false); assert.equal(card.dataset.closeState, undefined);
+  server.away = false; await card._fileView.flush();
+  assert.equal(kept(), '그 뒤에 더 쓴 글'); assert.equal(notice.hidden, true);
+  assert.equal(await card._mayClose(), true); assert.equal(await card._beforeClose(), true); assert.equal(await card._mayClose(), true, 'closed already: nothing is in the way');
 });
 
 test('a rejected old-root folder listing cannot forget the new root same-named expanded folder', { timeout: 6000 }, async t => {
@@ -1497,9 +1620,46 @@ test('File Card header gives long titles only the remaining width and keeps its 
   const title = card.querySelector('.egd-file-card-title'), badge = card.querySelector('.egd-file-card-state');
   assert.equal(title.textContent, longTitle); assert.equal(title.title, longTitle, 'full Board name remains available without visual clipping of other header items');
   assert.equal(badge.textContent, '파일'); assert.equal(badge.getAttribute('role'), 'status'); assert.equal(badge.hidden, false);
-  assert.equal(card.querySelector('.egd-file-chat-attach').textContent, '대화에 첨부');
-  assert.equal(card.querySelector('.egd-file-chat-attach').hidden, false);
+  const attach = card.querySelector('.egd-file-chat-attach');
+  assert.equal(attach.textContent, '대화 선택 필요');
+  assert.equal(attach.hidden, false);
   assert.equal(h.pickerCalls(), 0); assert.equal(h.runs.length, 0);
+});
+
+test('three files of one folder are three names; the folder stands small behind each, and a file that cannot be opened keeps its name', async t => {
+  const names = { 'file-1': '가온 견적.md', 'file-2': '나래 견적.md', 'file-3': '다온 견적.md' }, { service } = fakeService(), { readFile, listDirectory } = service;
+  Object.assign(service, { readFile: async request => ({ ...await readFile(request), name: names[request.fileId] }),
+    listDirectory: async () => ({ entries: Object.entries(names).map(([id, name]) => ({ id, name, kind: 'file' })), nextCursor: null }) });
+  const h = await cardFixture(t, { service }), root = { rootId: 'ordinary', directoryId: 'ordinary-dir', name: '견적 비교' };
+  const head = card => ['title', 'state'].map(part => card.querySelector(`.egd-file-card-${part}`).textContent), laid = fileId => ({ version: 1, root, fileId });
+  const cards = []; for (const id of Object.keys(names)) cards.push(await h.spawn({ openMode: 'new', record: laid(id) }));
+  assert.deepEqual(cards.map(head), Object.values(names).map(name => [name, '견적 비교']));
+  assert.equal(cards[0].querySelector('.egd-file-card-title').title, '가온 견적.md · 견적 비교');
+
+  // What is typed is said where the folder stood; the name stays.
+  const editor = cards[1].querySelector('.egdesk-file-editor'); editor.value = '다시 묻기'; editor.fire('input');
+  assert.deepEqual(head(cards[1]), ['나래 견적.md', '작업사본 · 미저장']);
+
+  // Folded, in the side panel, in what an Agent reads of yesterday and in a shared file it is the same name.
+  const kept = cards[2]._fileRecord, tile = CardMinimize.resolveMinimizedCardTile({ classList: { contains: name => name === 'egd-file-card' }, dataset: {}, querySelector: () => null, _fileRecord: kept });
+  assert.equal(kept.name, '다온 견적.md');
+  assert.deepEqual([tile.title, SideDock.formatSideDockStackHeaderTitle('', 'file', { card: { querySelector: () => null, _fileRecord: kept } })], ['다온 견적.md', '다온 견적.md']);
+  const saved = { id: 'egd-file-card-9', type: 'file', geometry: { x: 0, y: 0, width: 416, height: 620, zIndex: 1 }, runtimeState: kept };
+  assert.deepEqual(cardsToReopen({ cards: [saved] }), [{ id: 'egd-file-card-9', kind: 'file', title: '다온 견적.md' }]);
+  assert.deepEqual([true, false].map(includeAttachments => boardToJsonCanvas({ agenda: { id: 'a', title: '견적' }, cards: [saved], shapes: [] }, { includeAttachments }).canvas.nodes.find(node => node.id === saved.id).text),
+    ['파일 카드 · 다온 견적.md', '파일 카드 · 견적 비교'], 'a file that is left out is not named either');
+
+  // The next day the folder cannot be reached. A Desk that was saved before the name was kept still says the folder.
+  let reachable = false;
+  const later = async (...args) => { if (!reachable) throw new Error('ROOT_NOT_FOUND'); return listDirectory(...args); };
+  Object.assign(service, { listDirectory: later, readFile: later, registerRoot: async () => ({ rootId: 'other', directoryId: 'other-dir', name: '운송장', displayPath: '/other' }) });
+  const { name, ...before } = { ...kept, draftId: null };
+  const again = await h.spawn({ restore: true, record: { ...before, name } }), older = await h.spawn({ restore: true, record: before });
+  assert.deepEqual([head(again), again._fileRecord.name], [['다온 견적.md', '복구 확인 필요'], '다온 견적.md']);
+  assert.deepEqual(head(older), ['견적 비교', '복구 확인 필요']);
+  // Another folder connected there is what the card is now.
+  reachable = true; h.pick('/other'); again.querySelector('.egdesk-file-connect').click(); await settle(5);
+  assert.equal(head(again)[0], '운송장');
 });
 
 test('File Card cancellation preserves dirty data and successful association cannot overwrite that Card', async t => {
@@ -1825,7 +1985,9 @@ test('restarting with a project file open keeps one card; typed text included', 
     assert.equal(card.querySelector('.egdesk-file-editor').value, round === 3 ? 'changed while closed\n' : 'disk original\n');
     assert.equal(card.querySelector('.egd-file-card-notice').hidden, true);
     assert.equal(card._fileRecord.project.projectId, projectId);
-    assert.equal(JSON.stringify(card._fileRecord).includes('source.txt'), false, 'the Desk record holds no path');
+    // The card is called by its file, so the record has the name. Where the file is stays with the working copy.
+    assert.equal(card._fileRecord.name, 'source.txt');
+    assert.equal([rootPath, 'relativePath', 'sourcePath', 'displayPath'].some(part => JSON.stringify(card._fileRecord).includes(part)), false, 'the Desk record holds no path');
   }
   // The file went away while the app was closed: the folder is back, nothing else is opened for it.
   await restart(async () => { await fs.rename(path.join(rootPath, 'source.txt'), path.join(rootPath, 'moved.txt')); });
@@ -1984,6 +2146,39 @@ test('a clean Board-project File card follows a Board folder change; other Board
   assert.deepEqual(h.writes, []);
 });
 
+test('a retained draft loses its map results as soon as its Board changes projects or detaches', async t => {
+  let reads = 0;
+  const h = await cardFixture(t, { fileConcepts: async () => {
+    reads++;
+    return [{ title: '납기', detail: '문서', open: async () => true }];
+  } });
+  const card = await h.spawn({ openMode: 'new', project: project('a'), projectTarget: { boardId: 'board-a', title: 'A' } });
+  card.querySelector('[role="treeitem"]').click();
+  await until(() => card._fileView.snapshot().fileId);
+  const editor = card.querySelector('.egdesk-file-editor');
+  editor.value = 'start edited'; editor.fire('input');
+  await until(() => card._fileView.snapshot().dirty);
+  const find = card.querySelector('.egdesk-file-find-concepts');
+  const result = () => card.querySelector('.egdesk-file-concept-open');
+  assert.equal(find.hidden, false);
+  find.click(); await until(result);
+  h.projects.set('board-a', project('next'));
+  assert.deepEqual(await h.zone.onBoardProjectChanged('board-a'), ['kept-dirty']);
+  assert.equal(find.hidden, true);
+  assert.equal(result(), null);
+  h.projects.set('board-a', project('a'));
+  assert.deepEqual(await h.zone.onBoardProjectChanged('board-a'), ['same']);
+  assert.equal(find.hidden, false);
+  assert.equal(reads, 1);
+  find.click(); await until(result);
+  h.projects.delete('board-a');
+  assert.deepEqual(await h.zone.onBoardProjectChanged('board-a'), ['detached']);
+  assert.equal(find.hidden, true);
+  assert.equal(result(), null);
+  assert.equal(editor.value, 'start edited');
+  assert.equal(card._fileView.snapshot().dirty, true);
+});
+
 test('a dirty Board-project File card keeps its folder and offers a separate card; detach stops it acting as the project', { timeout: 6000 }, async t => {
   const h = await cardFixture(t);
   const a = await h.spawn({ openMode: 'new', project: project('a'), projectTarget: { boardId: 'board-a', title: 'A' } });
@@ -2025,4 +2220,349 @@ test('shared RunResult check: an unmarked File-parent RunResult rule is still ca
   assert.deepEqual(offenders('.egdesk-run-result { min-width: 0; }\n' + marked), []);
   assert.deepEqual(offenders(marked + unmarked), ['.egdesk-file-viewer .egdesk-run-result']);
   assert.deepEqual(offenders('/* EGD-DESIGN-V9-A-BEGIN */\n/* EGD-DESIGN-V9-B-END */\n' + unmarked), ['.egdesk-file-viewer .egdesk-run-result'], 'mismatched markers set nothing aside');
+});
+
+async function realHttpDraftDesk(t, files = { 'server.log': 'first\n', 'other.txt': 'other\n' }) {
+  const temp = await fs.mkdtemp(path.join(os.tmpdir(), 'egdesk-draft-rec-'));
+  const rootPath = path.join(temp, 'files'), draftDirectory = path.join(temp, 'drafts');
+  await fs.mkdir(rootPath);
+  for (const [name, content] of Object.entries(files)) {
+    const target = path.join(rootPath, name);
+    await fs.mkdir(path.dirname(target), { recursive: true });
+    await fs.writeFile(target, content);
+  }
+  const makeAdapter = () => createEGDeskFileHttpAdapter({
+    draftDirectory,
+    localOwnerScope: 'egdesk-local',
+    gitReview: { status: async () => ({ available: false, isRepo: false, entries: [] }) },
+  });
+  let adapter = makeAdapter();
+  const baseService = () => FileView.createEGDeskFileServiceCallbacks({
+    request: async (pathname, body, options = {}) => {
+      const headers = {
+        host: '127.0.0.1:39218',
+        'content-type': 'application/json',
+        ...Object.fromEntries(Object.entries(options.headers || {}).map(([key, value]) => [key.toLowerCase(), value])),
+      };
+      return (await adapter.dispatch({
+        method: 'POST',
+        pathname,
+        body,
+        request: { method: 'POST', url: pathname, headers, socket: { remoteAddress: '127.0.0.1' } },
+      })).body;
+    },
+  });
+  const registerRoot = async (svc = baseService()) => {
+    const pickers = FileView.createEGDeskNativeFilePickers({ service: svc, pickDirectory: async () => rootPath });
+    return await pickers.chooseRoot();
+  };
+  const makeView = (svc = baseService(), extra = {}) => {
+    const document = fakeDocument();
+    const view = FileView.createEGDeskFileView({ document, service: svc, ...extra });
+    document.body.append(view.element);
+    t.after(() => view.close());
+    return {
+      document,
+      view,
+      editor: view.element.querySelector('textarea'),
+      error: () => { const el = view.element.querySelector('.egdesk-file-error'); return el.hidden ? null : el.textContent; },
+      status: () => view.element.querySelector('.egdesk-file-status').textContent,
+      leftBtn: () => view.element.querySelector('.egdesk-file-left-copy-button'),
+      saveBtn: () => view.element.querySelector('.egdesk-file-save-button'),
+      reconnectBtn: () => view.element.querySelector('.egdesk-file-reconnect-button'),
+      row: name => view.element.querySelectorAll('[role="treeitem"]').find(item => item.dataset.name === name),
+    };
+  };
+  const type = async (card, text) => {
+    card.editor.value = text;
+    card.editor.fire('input');
+    await card.view.flush();
+  };
+  const restart = async (between = async () => {}) => {
+    await adapter.close();
+    await between();
+    adapter = makeAdapter();
+    return baseService();
+  };
+  t.after(async () => { await adapter.close(); await fs.rm(temp, { recursive: true, force: true }); });
+  return { rootPath, baseService, registerRoot, makeView, type, restart };
+}
+
+test('duplicated project board after helper restart: second card edits keep matching fileId and stay reachable after switching files and restarting', async t => {
+  const d = await realHttpDraftDesk(t);
+  let svc = d.baseService();
+  let rh = await d.registerRoot(svc);
+  const a0 = d.makeView(svc);
+  await a0.view.openRoot(rh);
+  a0.row('server.log').click();
+  await until(() => a0.view.snapshot().draftId);
+  await d.type(a0, 'first\nboth\n');
+  const copyId = a0.view.snapshot().draftId;
+  const rec0 = FileCardState.fileCardRecord(rh, a0.view.snapshot(), { projectId: 'p', boardId: 'b' });
+
+  // Helper restarts: first card reconnects the shared draft first; second card edits and forks.
+  svc = await d.restart();
+  rh = await d.registerRoot(svc);
+  const projectInfo = {
+    projectId: 'p', rootId: rh.rootId, directoryId: rh.directoryId,
+    title: 'P', name: 'P', displayPath: d.rootPath, scripts: [], status: 'connected',
+  };
+  const A = d.makeView(svc), B = d.makeView(svc);
+  await FileCardState.restoreFileCard(A.view, rec0);
+  await FileCardState.restoreFileCard(B.view, rec0);
+  await A.view.resumeProject(projectInfo, await svc.readDraft({ draftId: copyId }), { fromProject: true });
+  await B.view.resumeProject(projectInfo, await svc.readDraft({ draftId: copyId }), { fromProject: true });
+
+  await d.type(A, 'first\nboth\nA text\n');
+  await d.type(B, 'first\nboth\nB text\n');
+  const ownId = B.view.snapshot().draftId;
+  assert.notEqual(ownId, copyId);
+  const ownDraft = await svc.readDraft({ draftId: ownId });
+  assert.equal(B.view.snapshot().fileId, ownDraft.fileId, 'activeFileId stays aligned with forked draft fileId');
+  assert.equal(B.error(), null);
+
+  // Switch to another file and come back: B must see B's own text, never A's text or an auth error.
+  B.row('other.txt').click();
+  await until(() => B.editor.value === 'other\n');
+  B.row('server.log').click();
+  await until(() => B.editor.value === 'first\nboth\nB text\n');
+  assert.equal(B.error(), null);
+  assert.equal(B.leftBtn().hidden, true);
+  assert.equal(B.view.snapshot().copies, undefined);
+
+  // Restart again with disk file changed outside: B's text remains reachable via the left-copy button.
+  const recB = FileCardState.fileCardRecord(rh, B.view.snapshot(), { projectId: 'p', boardId: 'b' });
+  svc = await d.restart(() => fs.writeFile(path.join(d.rootPath, 'server.log'), 'first\nchanged outside\n'));
+  rh = await d.registerRoot(svc);
+  Object.assign(projectInfo, { rootId: rh.rootId, directoryId: rh.directoryId });
+  const C = d.makeView(svc);
+  await FileCardState.restoreFileCard(C.view, recB);
+  await C.view.resumeProject(projectInfo, await svc.readDraft({ draftId: recB.draftId }), { fromProject: true });
+  assert.equal(C.editor.value, 'first\nboth\nB text\n');
+  C.row('server.log').click();
+  await until(() => C.editor.value === 'first\nchanged outside\n');
+  assert.equal(C.leftBtn().hidden, false);
+  C.leftBtn().click();
+  await until(() => C.editor.value === 'first\nboth\nB text\n');
+  assert.equal(C.error(), null);
+});
+
+test('atomic same-content replacement and legacy copy records with stale fileId still reopen the second card draft', async t => {
+  const d = await realHttpDraftDesk(t);
+  const svc = d.baseService();
+  const rh = await d.registerRoot(svc);
+  const A = d.makeView(svc), B = d.makeView(svc);
+  await A.view.openRoot(rh);
+  await B.view.openRoot(rh);
+  A.row('server.log').click();
+  await until(() => A.view.snapshot().draftId);
+  const copyId = A.view.snapshot().draftId;
+  await B.view.restoreDraft({ draftId: copyId });
+
+  // Atomic same-content save replaces inode; A follows to new handle and edits, then B edits.
+  const logPath = path.join(d.rootPath, 'server.log');
+  await fs.writeFile(`${logPath}.new`, 'first\n');
+  await fs.rename(`${logPath}.new`, logPath);
+  assert.equal(await A.view.recheckOpenFile(), true);
+  await d.type(A, 'first\nA\n');
+  await d.type(B, 'first\nB\n');
+  const ownId = B.view.snapshot().draftId;
+  const ownDraft = await svc.readDraft({ draftId: ownId });
+  assert.equal(B.view.snapshot().fileId, ownDraft.fileId);
+  assert.equal(B.error(), null);
+
+  // Switch away; stale tree row fails with RESOURCE_CHANGED, and left-copy button reopens B's draft cleanly.
+  B.row('other.txt').click();
+  await until(() => B.editor.value === 'other\n');
+  B.row('server.log').click();
+  await until(() => !B.leftBtn().hidden);
+  B.leftBtn().click();
+  await until(() => B.editor.value === 'first\nB\n');
+  assert.equal(B.error(), null);
+
+  // Legacy saved Desk record whose copies entry carries an expired/mismatched fileId still opens cleanly.
+  const legacy = d.makeView(svc);
+  await legacy.view.openRoot(rh);
+  legacy.row('other.txt').click();
+  await until(() => legacy.editor.value === 'other\n');
+  legacy.view.restoreCopies([{ id: ownId, fileId: 'expired-legacy-handle', name: 'server.log', gone: true }]);
+  assert.equal(legacy.leftBtn().hidden, false);
+  legacy.leftBtn().click();
+  await until(() => legacy.editor.value === 'first\nB\n');
+  assert.equal(legacy.error(), null);
+});
+
+test('lost saveDraft answer recovers on retry without false conflict, and genuine DRAFT_CONFLICT does not tell user to close card', async t => {
+  const d = await realHttpDraftDesk(t);
+  const raw = d.baseService();
+  let dropSaveAnswer = true;
+  let dropUpdateAnswer = false;
+  const svc = {
+    ...raw,
+    saveDraft: async input => {
+      const res = await raw.saveDraft(input);
+      if (dropSaveAnswer) {
+        dropSaveAnswer = false;
+        throw new TypeError('NetworkError when attempting to fetch resource.');
+      }
+      return res;
+    },
+    updateDraft: async input => {
+      const res = await raw.updateDraft(input);
+      if (dropUpdateAnswer) {
+        dropUpdateAnswer = false;
+        throw new TypeError('NetworkError when attempting to fetch resource.');
+      }
+      return res;
+    },
+  };
+  const rh = await d.registerRoot(raw);
+  const a = d.makeView(svc);
+  await a.view.openRoot(rh);
+  a.row('server.log').click();
+  await until(() => a.view.snapshot().draftId);
+  await d.type(a, 'first\nmine\n');
+  const draftId = a.view.snapshot().draftId;
+
+  // 1st save succeeds on server then loses response -> transient error.
+  a.saveBtn().click();
+  await until(() => a.error() === '파일 요청에 실패했습니다.');
+  await a.view.onBridgeRecovered();
+  assert.equal(a.error(), null);
+
+  // 2nd save sees server already saved the same text -> adopts it cleanly with no conflict.
+  a.saveBtn().click();
+  await until(() => a.view.snapshot().dirty === false);
+  assert.equal(a.error(), null);
+  assert.equal(a.saveBtn().hidden, true);
+  assert.equal(a.view.snapshot().draftId, draftId);
+  assert.equal(a.view.snapshot().savedRevision, a.view.snapshot().bufferRevision);
+
+  // Lost updateDraft answer followed by more typing before bridge recovery stays on the same draft.
+  dropUpdateAnswer = true;
+  a.editor.value = 'first\nmine\ntwo\n';
+  a.editor.fire('input');
+  await assert.rejects(() => a.view.flush(), TypeError);
+  a.editor.value = 'first\nmine\ntwo\nthree\n';
+  a.editor.fire('input');
+  await a.view.onBridgeRecovered();
+  assert.equal(a.error(), null);
+  assert.equal(a.view.snapshot().draftId, draftId, 'lost-response write does not create an orphan duplicate draft');
+  assert.equal((await raw.readDraft({ draftId })).text, 'first\nmine\ntwo\nthree\n');
+
+  // Genuine DRAFT_CONFLICT on save (another card edited the shared draft to different text)
+  // reports the conflict without falsely telling the user to close and reopen the card.
+  const b = d.makeView(raw);
+  await b.view.openRoot(rh);
+  await b.view.restoreDraft({ draftId });
+  await d.type(a, 'first\nmine\nfrom A\n');
+  b.saveBtn().click();
+  await until(() => !!b.error());
+  assert.equal(b.error(), '다른 카드에서 이 파일의 작업사본을 먼저 고쳤습니다.');
+  assert.doesNotMatch(b.error(), /닫았다 다시 열면/);
+});
+
+test('both cards on a shared draft reconnect after helper restart when text is unchanged, and disconnected fork still connects after A edits first', async t => {
+  const d = await realHttpDraftDesk(t);
+  let svc = d.baseService();
+  const rh0 = await d.registerRoot(svc);
+  const a0 = d.makeView(svc);
+  await a0.view.openRoot(rh0);
+  a0.row('server.log').click();
+  await until(() => a0.view.snapshot().draftId);
+  await d.type(a0, 'first\nboth\n');
+  const rec0 = FileCardState.fileCardRecord(rh0, a0.view.snapshot(), null);
+
+  svc = await d.restart();
+  const pick = () => d.registerRoot(svc);
+  const A = d.makeView(svc, { chooseRoot: pick });
+  const B = d.makeView(svc, { chooseRoot: pick });
+  await FileCardState.restoreFileCard(A.view, rec0);
+  await FileCardState.restoreFileCard(B.view, rec0);
+
+  const reconnectCard = async card => {
+    assert.equal(card.reconnectBtn().hidden, false);
+    card.reconnectBtn().click();
+    await until(() => !!card.row('server.log'));
+    card.row('server.log').click();
+    await until(() => card.view.snapshot().sourceConnection === 'connected');
+  };
+  await reconnectCard(A);
+  await reconnectCard(B);
+  assert.equal(A.error(), null);
+  assert.equal(B.error(), null);
+
+  await d.type(B, 'first\nboth\nB text\n');
+  assert.equal(B.error(), null);
+  B.row('server.log').click();
+  await settle(6);
+  assert.equal(B.view.snapshot().sourceConnection, 'connected');
+  assert.equal(B.editor.value, 'first\nboth\nB text\n');
+  assert.equal(B.error(), null);
+  assert.equal(B.leftBtn().hidden, true);
+
+  // If A already edited the shared draft before B resumes, B stays disconnected until B types,
+  // then B forks onto A's live file handle and can switch files and return to B's own text.
+  const rec1 = FileCardState.fileCardRecord(rh0, { ...a0.view.snapshot(), draftId: B.view.snapshot().draftId }, { projectId: 'p', boardId: 'b' });
+  svc = await d.restart();
+  const rh2 = await d.registerRoot(svc);
+  const projectInfo = {
+    projectId: 'p', rootId: rh2.rootId, directoryId: rh2.directoryId,
+    title: 'P', name: 'P', displayPath: d.rootPath, scripts: [], status: 'connected',
+  };
+  const A2 = d.makeView(svc), B2 = d.makeView(svc);
+  await FileCardState.restoreFileCard(A2.view, rec1);
+  await FileCardState.restoreFileCard(B2.view, rec1);
+  await A2.view.resumeProject(projectInfo, await svc.readDraft({ draftId: rec1.draftId }), { fromProject: true });
+  await d.type(A2, 'first\nboth\nA edited before B resumed\n');
+  await B2.view.resumeProject(projectInfo, await svc.readDraft({ draftId: rec1.draftId }), { fromProject: true });
+  assert.equal(B2.view.snapshot().sourceConnection, 'reconnect-required');
+
+  await d.type(B2, 'first\nboth\nB edited after A\n');
+  assert.equal(B2.error(), null);
+  assert.notEqual(B2.view.snapshot().draftId, rec1.draftId);
+  assert.equal(B2.view.snapshot().sourceConnection, 'connected');
+  B2.row('other.txt').click();
+  await until(() => B2.editor.value === 'other\n');
+  B2.row('server.log').click();
+  await until(() => B2.editor.value === 'first\nboth\nB edited after A\n');
+  assert.equal(B2.error(), null);
+});
+
+test('duplicated board second card saves and reviews immediately within 250ms of its first edit', async t => {
+  const d = await realHttpDraftDesk(t);
+  const svc = d.baseService();
+  const rh = await d.registerRoot(svc);
+  const A = d.makeView(svc), B = d.makeView(svc), C = d.makeView(svc);
+  await A.view.openRoot(rh);
+  await B.view.openRoot(rh);
+  await C.view.openRoot(rh);
+  A.row('server.log').click();
+  await until(() => A.view.snapshot().draftId);
+  const copyId = A.view.snapshot().draftId;
+  await B.view.restoreDraft({ draftId: copyId });
+  await C.view.restoreDraft({ draftId: copyId });
+  await d.type(A, 'first\nA\n');
+
+  // Type in B and click save immediately (before the 250ms flush timer fires).
+  B.editor.value = 'first\nB\n';
+  B.editor.fire('input');
+  B.saveBtn().click();
+  await until(() => B.view.snapshot().savedRevision === 1);
+  assert.notEqual(B.view.snapshot().draftId, copyId);
+  assert.deepEqual(
+    { b: B.view.snapshot().bufferRevision, s: B.view.snapshot().savedRevision, dirty: B.view.snapshot().dirty },
+    { b: 1, s: 1, dirty: false },
+  );
+  assert.equal(B.error(), null);
+  assert.equal(B.status(), '작업사본 저장됨 · 원본 유지');
+  assert.equal(B.saveBtn().hidden, true);
+
+  // Type in C and click review immediately (before the 250ms flush timer fires).
+  C.editor.value = 'first\nC\n';
+  C.editor.fire('input');
+  C.view.element.querySelector('.egdesk-file-review-button').click();
+  await until(() => !C.view.element.querySelector('.egdesk-file-review').hidden);
+  assert.notEqual(C.view.snapshot().draftId, copyId);
+  assert.equal(C.error(), null);
 });

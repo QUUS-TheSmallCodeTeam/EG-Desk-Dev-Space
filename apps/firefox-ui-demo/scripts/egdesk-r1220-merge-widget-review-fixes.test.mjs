@@ -368,6 +368,7 @@ test('C8-1: openVerifiedRunReview ignores relative diff Moved to path and falls 
     removeEventListener(type, fn) { this.listeners.get(type)?.delete(fn); }
     matches(sel) { return sel.startsWith('.') ? this.className.split(' ').includes(sel.slice(1)) : this.tagName === sel; }
     closest(sel) { for (let n = this; n; n = n.parentElement) if (n.matches(sel)) return n; return null; }
+    contains(node) { for (let n = node; n; n = n.parentElement) if (n === this) return true; return false; }
     querySelectorAll(sel) { return this.children.flatMap(c => [...(c.matches(sel) ? [c] : []), ...c.querySelectorAll(sel)]); }
     querySelector(sel) { return this.querySelectorAll(sel)[0] || null; }
   }

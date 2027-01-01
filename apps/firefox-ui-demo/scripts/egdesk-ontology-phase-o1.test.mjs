@@ -461,7 +461,7 @@ test('O1-7: matchCanvasCardsForSubject scores Browser/File/Memo cards accurately
   assert.equal(matched.matchedCardIds.includes('card-onto'), false, 'ontology card itself must never be matched');
 });
 
-test('O1-8: [캔버스에 묶기] auto-populates detail.cardIds from live matching Canvas cards', async () => {
+test('O1-8: [관련 카드 묶기] auto-populates detail.cardIds from live matching Canvas cards', async () => {
   const makeFakeEl = (tag, opts = {}) => {
     const listeners = new Map();
     const attrs = new Map();

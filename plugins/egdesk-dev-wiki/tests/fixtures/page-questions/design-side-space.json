@@ -1,0 +1,10 @@
+[
+  {
+    "query": "사이드독을 네 장 고정해 두면 맨 아래 걸 눌렀을 때 어느 카드가 남아야 돼?",
+    "page": "protocol/side-stack-pane-sizing"
+  },
+  {
+    "query": "옆에 고정한 브라우저 위에서 휠을 돌리니까 책상이 움직여. 조건이 따로 있어?",
+    "page": "protocol/side-dock-inactive-wheel"
+  }
+]

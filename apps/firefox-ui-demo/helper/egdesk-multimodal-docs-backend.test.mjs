@@ -218,7 +218,7 @@ test('off: a document is a file without text as before, by size, by search, by c
   const h = await folder(t, files, {})
   for (const name of [...Object.keys(four()), '구형.hwp']) {
     const bytes = await fs.readFile(path.join(h.root, name)), { fileId, diskRevision, stamp, ...rest } = await h.read(name)
-    assert.deepEqual(rest, { name, size: bytes.length, sha256: sha(bytes), bytesBase64: bytes.toString('base64'), kind: 'binary-or-invalid-utf8', text: null }, name)
+    assert.deepEqual(rest, { name, relativePath: name, size: bytes.length, sha256: sha(bytes), bytesBase64: bytes.toString('base64'), kind: 'binary-or-invalid-utf8', text: null }, name)
   }
   await assert.rejects(h.read('큰.pdf'), error => { assert.deepEqual([error.code, error.details.limit], ['FILE_TOO_LARGE', 8 * MIB]); return true })
   assert.deepEqual((await h.find('설치비')).matches, [])

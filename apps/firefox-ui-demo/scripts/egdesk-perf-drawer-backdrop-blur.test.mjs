@@ -285,7 +285,7 @@ test('CSS rules: .egd-frosted base has no blur(16px); blur(16px) is scoped to op
 
 test('DOM drawer lifecycle: closed/closing states resolve backdrop-filter: none; open resolves blur(16px)', () => {
   const toggleSrc = surfaceJs.slice(surfaceJs.indexOf('  function toggleHUD('), surfaceJs.indexOf('  function detachCodexChatFromHud('));
-  const presentationSrc = surfaceJs.slice(surfaceJs.indexOf('  function setHudPresentationHidden('), surfaceJs.indexOf('  function syncCardFullscreenLayout('));
+  const presentationSrc = surfaceJs.slice(surfaceJs.indexOf('  function setHudPresentationHidden('), surfaceJs.indexOf('  // ============ Side-Dock ('));
   const buildMatch = surfaceJs.match(/const hud = el\('div', \{ id: 'egd-hud', class: '([^']+)' \}\);/);
   assert.ok(buildMatch, 'buildHUD initializes #egd-hud classes');
 

@@ -198,7 +198,7 @@ const ENTRIES = Object.freeze([
 ]);
 const TRASHED = Object.freeze([{ id: 't1', title: '버린 Board', count: 1, deletedAt: 1 }]);
 
-function makeHarness(src, { cap = false, look = true, place = false, doc = null, windowStub = null, elCounter = null } = {}) {
+function makeHarness(src, { cap = false, look = true, place = false, doc = null, windowStub = null, elCounter = null, boards = ENTRIES } = {}) {
   const document = doc || makeDocument();
   const calls = [];
   const state = { agenda: { switcherQuery: '', switcherFilter: 'all' }, codex: {} };
@@ -248,7 +248,7 @@ return {
     { boardListEmptyState: () => ({ kind: 'empty', message: '비어 있습니다', actions: ['new'] }) },
     designVirtualWatch,
     place ? panel => { panel.dataset.egdPlaceSwitcher = 'light'; panel.replaceChildren(makeEl('div', { class: 'egd-place-switch-head' }, 'W8')); return true; } : () => false,
-    () => ENTRIES.map(e => ({ ...e })), () => ({ all: 3, recent: 2, closed: 0, archived: 1 }),
+    () => boards.map(e => ({ ...e })), () => ({ all: boards.length, recent: boards.filter(e => !e.archived).length, closed: 0, archived: boards.filter(e => e.archived).length }),
     entry => (entry.current ? '현재' : ''), () => ({}), () => false,
     record('switch'), entry => makeEl('input', { class: 'egd-agenda-switch-row-rename', value: entry.title }), record('rename'), record('duplicate'),
     record('archive'), record('delete'), record('restore'), record('purge'),
@@ -279,6 +279,30 @@ void CONTROL_SEL;
 // ---------------------------------------------------------------------------------------------------------------------
 // 1. Function kept: every control of the original panel is still reachable.
 // ---------------------------------------------------------------------------------------------------------------------
+test('an empty Board menu puts the Desk record before the compact saved-Board row and omits search', () => {
+  const boards = [];
+  const h = makeHarness(CAND_JS, { cap: true, boards });
+  const panel = h.open();
+  assert.equal(panel.querySelector('.egd-agenda-switch-search-input'), null);
+  h.focusOpened(panel, { detail: 0 });
+  assert.equal(h.document.activeElement, panel.querySelector('.egd-agenda-switch-empty-actions button'));
+  const placePanel = { dataset: { egdPlaceSwitcher: 'light' }, querySelector: selector =>
+    selector === '[data-testid="place-switcher-draw"]' ? { focus: () => { placePanel.primaryFocused = true; } } : null };
+  const placeFocus = compileFunction(`${extractFn(CAND_JS, 'placeOntologyFocusSwitcherOpened')}\nreturn placeOntologyFocusSwitcherOpened;`,
+    ['placeObjectOntologyOn', 'document'])(() => true, h.document);
+  assert.equal(placeFocus(placePanel, { detail: 0 }), true);
+  assert.equal(placePanel.primaryFocused, true);
+  boards.push({ ...ENTRIES[0] });
+  h.render(panel);
+  assert.ok(panel.querySelector('.egd-agenda-switch-search-input'));
+  const render = extractFn(CAND_JS, 'renderAgendaSwitcherPanel');
+  const place = extractFn(CAND_JS, 'placeOntologyRenderSwitcher');
+  for (const path of [render, place]) {
+    assert.match(path, /buildSwitcherDeskRecord\(\)[\s\S]{0,100}counts\.all \|\| counts\.archived\) \? \[el\('div', \{ class: 'egd-agenda-switch-search'/);
+  }
+  assert.match(CAND_CSS, /\.egd-agenda-switch-empty\[data-kind="none-saved"\][^{]*\{[^}]*flex-direction: row/);
+});
+
 test('calm on: the closed popup shows only switch, search and 새 Board; the rest is behind (...) and every control is reachable there', () => {
   const off = makeHarness(CAND_JS, { cap: false }); // flag off: the original panel
   const offPanel = off.open();
@@ -412,6 +436,24 @@ test('calm on: (...) and Escape close the drawer and the trash with it; a trash 
   fresh.setAttribute('id', 'x');
   again.render(fresh);
   assert.equal(fresh.querySelector('#egd-switcher-calm-drawer'), null);
+});
+
+test('the words searched for go when the list closes; the chosen view stays, and the next open lists every Board', () => {
+  const h = makeHarness(CAND_JS, { cap: true });
+  const close = compileFunction(`${extractFn(CAND_JS, 'closeAgendaSwitcher')}\nreturn closeAgendaSwitcher;`, ['document', 'window', 'state'])(
+    h.document, { removeEventListener() {} }, h.state);
+  h.open();
+  h.state.agenda.switcherQuery = '물류';
+  h.render(h.panel);
+  assert.equal(h.panel.querySelector('.egd-agenda-switch-search-input').getAttribute('value'), '물류');
+  close();
+  assert.equal(h.document.getElementById('egd-agenda-switcher'), null);
+  assert.equal(h.state.agenda.switcherQuery, '');
+  assert.notEqual(h.open().querySelector('.egd-agenda-switch-search-input').getAttribute('value'), '물류');
+  // a view picked on purpose is kept: its note over the list says so and undoes it
+  h.state.agenda.switcherFilter = 'archived';
+  close();
+  assert.equal(h.state.agenda.switcherFilter, 'archived');
 });
 
 test('calm on: the rename draft field, the empty state and the W8 switcher are left alone', () => {
@@ -687,6 +729,16 @@ test('V9 hook scope: no hook sits before a pinned first line (every function B h
     return map;
   };
   const base = firstLines(BASE_JS), cand = firstLines(CAND_JS);
+  // Lines changed on purpose: the save state moved into the list of boards, a new memo is tied only to a window a person chose, a Desk too long for one preference is kept in pieces, closing a board first asks the cards that may refuse, and going to a board, a shared one too, says what waits there.
+  const changedFirstLines = {
+    clearCanvasEntitiesForRestore: "    const cards = Array.from(document.querySelectorAll('.egd-canvas-card'));",
+    noteDeskRecord: '    deskRecordStatus = RecordStatus.nextRecordStatus(deskRecordStatus, { saved, copy, at: Date.now() });',
+    syncDeskRecordStatus: '    if (!status) return;',
+    spawnMemoFromDock: '    const chosen = state.memoSelectedWindow;',
+    writeSurfacePref: '    try {',
+    rawDeskRecord: '    const prefs = servicesRef().prefs;',
+    switchAgenda: '    // Someone who goes there hears what waits there. A Board opened behind their back says nothing.',
+  };
   let compared = 0;
   for (const [name, first] of base) {
     if (!cand.has(name)) continue;
@@ -722,7 +774,7 @@ test('V9 hook scope: no hook sits before a pinned first line (every function B h
                                 ? '    return browserToolGrantHolds(clientThreadId, cardId, look);'
                                 : first;
     if (name === 'openAttentionNotice') continue; // ef1e718d1: its whole body is read below
-    assert.equal(cand.get(name), expected, `${name} keeps its first body line`);
+    assert.equal(cand.get(name), changedFirstLines[name] ?? expected, `${name} keeps its first body line`);
   }
   assert.ok(compared > 500, `functions compared: ${compared}`);
   assert.match(CAND_JS, /const onCodexChange = \(\) => \{\n\s*refreshDecisionOnTurnEnd\(\);/);
@@ -920,4 +972,10 @@ test('isolated browser: native Tab and arrows, pointer reveal, full label, solid
   await gecko.exec('var newRow=q(".egd-agenda-switch-row"), openBtn=newRow.querySelector(".egd-switcher-calm-row-open");openBtn.focus()'); assert.deepEqual(await run('[cssOf(newRow.querySelector(".egd-agenda-switch-row-actions")).opacity,cssOf(openBtn).outlineStyle]'),['1','solid']);
   await key('ArrowRight'); assert.equal(await run('document.activeElement.dataset.action'), 'rename');
   await key('ArrowLeft'); assert.equal(await run('document.activeElement===openBtn'), true);
+});
+
+test('the overflow label does not promise a save on every Desk', () => {
+  assert.match(CAND_JS, /moreAria: '보드 목록 더보기',/);
+  const chooser = CAND_JS.match(/  function showBoardScopeChooser\(\) \{[^]*?\n  \}\n/)?.[0];
+  assert.doesNotMatch(chooser, /joint-form|jointUI/);
 });

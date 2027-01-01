@@ -664,8 +664,8 @@ test('RMA-11 (EGDeskRecordStatus): out-of-range finite timestamps never render N
     assert.equal(recordClock(badAt, { seconds: true }), '');
     const view = recordStatusView({ savedAt: badAt, failed: false });
     assert.equal(view.state, 'none');
-    assert.equal(view.hidden, true);
-    assert.equal(view.text.includes('NaN'), false);
+    assert.equal(view.text, '자동 저장 확인 전');
+    assert.equal(`${view.text}${view.title}`.includes('NaN'), false);
     assert.equal(nextRecordStatus(RECORD_STATUS_INITIAL, { saved: true, at: badAt }), RECORD_STATUS_INITIAL);
   }
 

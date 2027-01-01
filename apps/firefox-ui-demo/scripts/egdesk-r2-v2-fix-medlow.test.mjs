@@ -567,10 +567,36 @@ test('M5: W6 cleanupCard removes browserLocationListener and guards disconnected
     jsSrc,
     /onStateChange\(webProgress, _request, stateFlags\) \{[\s\S]{0,300}if \(typeof zoomContentLandmarksOn === 'function' && zoomContentLandmarksOn\(\) && !card\.isConnected\) return; \/\/ EGDESK_ZOOM_CONTENT_LANDMARKS \(default off\)/,
   );
-  assert.match(
-    jsSrc,
-    /if \(typeof zoomContentLandmarksOn === 'function' && zoomContentLandmarksOn\(\)\) \{ try \{ xulBrowser\.webProgress\?\.removeProgressListener\(browserLocationListener\); \} catch \{\} delete card\._browserLocationListener; \} \/\/ EGDESK_ZOOM_CONTENT_LANDMARKS \(default off\)/,
-  );
+
+  // 카드를 치우는 실제 코드를 돌린다. 기능을 켰든 껐든 페이지 이동을 듣던 것이 떨어져야 한다.
+  const cleanupSrc = extractSection(jsSrc, '    const cleanupCard = () => {', '    deskWindow.registerCleanup(cleanupCard);');
+  const anything = new Proxy(function () {}, { get: (_t, key) => (key === Symbol.toPrimitive ? () => '' : anything), apply: () => anything });
+  const closeBrowserCard = ({ landmarksOn, detached }) => {
+    const listener = {}, registered = [];
+    const progress = new Set([listener]);
+    const card = { id: 'browser-1', _detachedToBackground: detached, _browserLocationListener: listener };
+    const scope = {
+      card,
+      browserLocationListener: listener,
+      zoomContentLandmarksOn: () => landmarksOn,
+      xulBrowser: { removeEventListener() {}, webProgress: { removeProgressListener: l => progress.delete(l) } },
+      deskWindow: { registerCleanup: fn => registered.push(fn) },
+    };
+    // 이 시험이 보지 않는 이름은 무엇을 불러도 아무 일도 하지 않는다
+    new Function('scope', `with (scope) { ${cleanupSrc} }`)(new Proxy(scope, {
+      has: () => true,
+      get: (t, key) => (key === Symbol.unscopables ? undefined : key in t ? t[key] : anything),
+    }));
+    assert.equal(registered.length, 1, 'card cleanup is registered once');
+    registered[0]();
+    return { attached: progress.size, kept: '_browserLocationListener' in card };
+  };
+  for (const landmarksOn of [true, false]) {
+    assert.deepEqual(closeBrowserCard({ landmarksOn, detached: false }), { attached: 0, kept: false }, `closing removes the listener (landmarks ${landmarksOn})`);
+  }
+  // 백그라운드로 옮긴 페이지는 옮기는 순간에 먼저 뗀다. 그 뒤의 정리는 살아 있는 페이지를 건드리지 않는다.
+  assert.deepEqual(closeBrowserCard({ landmarksOn: true, detached: true }), { attached: 1, kept: true });
+  assert.match(jsSrc, /browserLocationListener\.releaseToBackground = entry => \{(?:(?!\n    \};)[\s\S])*\n      removeBrowserListeners\(\);/);
 
   // Runtime check: zoomLandmarksOnLocationChange ignores disconnected card
   const h = buildW6Harness();

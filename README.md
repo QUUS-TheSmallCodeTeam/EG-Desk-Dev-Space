@@ -16,7 +16,7 @@ node apps/firefox-ui-demo/scripts/egdesk-ontology-reader-export.mjs --demo-plan 
 printf '%s\n' "$out/plan.html"
 ```
 
-Open the printed file in Firefox. Choose **계획** (plan), then **포개기** (overlay). Select each virtual layer to see which one matches a measurement and which one lacks evidence. Use **Esc** to step back. The example needs no account, API key or profile.
+Open the printed file in Firefox. Choose **포개기** (overlay) to compare the plan against the measurement. Select each virtual layer to see which one matches a measurement and which one lacks evidence. Use **Esc** to step back. The example needs no account, API key or profile.
 
 - Use `--demo` for the timeline walkthrough. On macOS, `--this-mac` creates a single observation from the model code and OS version. Choose a fresh output path each time. Keep device exports private.
 - The [development wiki](./plugins/egdesk-dev-wiki/README.md) connects repository guidance to Claude Code, Codex and Antigravity. Its local reader distinguishes a prepared message, a confirmed receipt and a later recorded action. Hook setup varies by provider.
@@ -38,7 +38,7 @@ Open the printed file in Firefox. Choose **계획** (plan), then **포개기** (
 Active product development lives exclusively in [`apps/firefox-ui-demo/`](./apps/firefox-ui-demo/README.md) (certified `1,077` JS test files / `15,127 PASS`, `3` Rust crates / `115 PASS`, zero warnings, and Flows 17-37 real Headless Gecko + Blind Visual Audits):
 
 - **Physical-World Spatial Canvas UX** ([Anti-Slop IA Contract](./apps/firefox-ui-demo/docs/design/EGDESK_ANTI_SLOP_IA_CONTRACT.md)): `1동작=1액션` Drag-to-Snap (top-edge 1.0x Focus Mode, Side-Dock pin, 44px outer edge-pan), minimal icon Spatial Brief header (`▶`, `+`, `↺`, `⤡`) with zero ERP text button bars, warm Post-it memos (OS-aware `⌘/Ctrl+Enter`), bidirectional `○` edge ports, Universal Drag-to-Chat (active File filename prefill + safe fixed Side-Dock drop target), 50/50 Focus Split with centered Focus Capsule, delimiter-aware `<wbr>` minimized desktop tiles, and KakaoTalk-style Side Space (`tabs` | `stack`).
-- **Flagship Visual Ontology Graph & Live Agent Wiki** ([Spatial Ontology & Entity Frames](./apps/firefox-ui-demo/docs/design/EGDESK_SPATIAL_ONTOLOGY_FRAMES.md) · [Agent llm-wiki Design](./apps/firefox-ui-demo/docs/AGENT_LLM_WIKI_DESIGN.md)): visual-first SVG constellation (**`그래프 | 목록 | 실물 · 시간축 | 기억`**), live macOS `vm_stat` machine + expiring subscription quota nodes (`GET /ontology/graph?includeResources=1`), Entity Frames (`캔버스에 묶기`) with bidirectional active-node sync, 1-click Merge + Undo, and SQLite WAL Agent Wiki (`W0-W5`, bounded 16-store LRU pool, Read-Time Live ACL re-verification, Ownership-Based Forget, technical-secret 0-byte gate, plus Rust `code-map`).
+- **Flagship Visual Ontology Graph & Live Agent Wiki** ([Spatial Ontology & Entity Frames](./apps/firefox-ui-demo/docs/design/EGDESK_SPATIAL_ONTOLOGY_FRAMES.md) · [Agent llm-wiki Design](./apps/firefox-ui-demo/docs/AGENT_LLM_WIKI_DESIGN.md)): visual-first SVG constellation (**`그래프 | 목록 | 기기·사용량 | 기억`**), live macOS `vm_stat` machine + expiring subscription quota nodes (`GET /ontology/graph?includeResources=1`), Entity Frames (`캔버스에 묶기`) with bidirectional active-node sync, 1-click Merge + Undo, and SQLite WAL Agent Wiki (`W0-W5`, bounded 16-store LRU pool, Read-Time Live ACL re-verification, Ownership-Based Forget, technical-secret 0-byte gate, plus Rust `code-map`).
 - **Semantic Metaphor Zoom & Privacy-First Keycast HUD** ([Semantic Zoom](./apps/firefox-ui-demo/docs/design/EGDESK_SEMANTIC_METAPHOR_ZOOM.md) · [Input Keycast HUD](./apps/firefox-ui-demo/docs/design/EGDESK_INPUT_KEYCAST_HUD.md)): Macro/Meso/Micro zoom (`macroEnter: 0.55`, `microEnter: 1.15`, `[펼쳐두기]` Pin-Open), persistent `conceptLinks` with inter-row gutter SVG Flow Edges, bidirectional Visual Graph dblclick jump, and opt-in edge Input Keycast HUD (`키 입력 표시`, default OFF, 0-echo on passwords/Shadow DOM).
 - **Continuous Resource Utilization** ([Resource Utilization Theory](./apps/firefox-ui-demo/docs/design/EGDESK_RESOURCE_UTILIZATION_THEORY.md)): real-corpus calibrated self-regulation (`helper/resource-utilization.mjs`, Phases R1-R5, 73/73 replay pass), macOS `vm_stat` active memory telemetry, local `0600` expiring quota reset schedules editable in Settings (`계정` -> `할당량 초기화 일정`), Zero Paid-Credit Harvest, No Busywork Rule, and surplus sandbox lint planning.
 - **Briefing as a Principle & Canvas Design Tools** ([Architecture & Sunset Plan](./apps/firefox-ui-demo/docs/design/EGDESK_BRIEFING_AS_PRINCIPLE_AND_CANVAS_DESIGN_TOOLS.md)): owner-approved architectural direction unifying Briefing into 1st-class Desk Canvas design primitives (replacing the separate slide-printer Visual Brief subsystem across Phases 1-3; legacy loopback HTTP + SSE MCP bridge remains available during transition).
@@ -63,6 +63,9 @@ EG-Desk-Dev-Space/
 │       ├── helper/                   # Localhost bridge, 8-tool MCP stdio, SQLite ontology, resource engine
 │       ├── helper-rust/              # Rust helper modules
 │       └── scripts/                  # Installers, pinned Node bootstrap, CLI, and node:test suites
+├── plugins/
+│   ├── egdesk-dev-wiki/              # Local development wiki: MCP tools and hooks for Claude Code, Codex, Antigravity
+│   └── code-map/                     # Repository map: MCP tools and hooks
 ├── ontology/                         # Preserved ontology Markdown seed & contracts (ontology/index.md)
 ├── docs/                             # Product docs hub (docs/README.md), Codex context, whitepapers
 ├── ideas/                            # Confirmed Atlas, technical contracts, strategy, and roadmap
@@ -134,7 +137,7 @@ apps/firefox-ui-demo/ = active Firefox Shell implementation (start at apps/firef
 src/                  = historical legacy Electron/Vite POC
 ```
 
-Last updated: 2026-12-13
+Last updated: 2026-12-28
 
 ## License
 

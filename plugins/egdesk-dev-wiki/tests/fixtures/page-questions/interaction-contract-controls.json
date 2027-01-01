@@ -1,0 +1,22 @@
+[
+  {
+    "query": "B 카드에서 뒤로가기 시켰는데 현재 선택된 A 탭의 주소가 바뀌어도 정상인가?",
+    "page": "protocol/firefox-target-binding"
+  },
+  {
+    "query": "전에 받은 같은 이름의 첨부를 골랐는데 방금 다운로드가 끝났다고 기록해도 될까?",
+    "page": "protocol/browser-download-proof"
+  },
+  {
+    "query": "두 카드를 집중 보기로 나란히 펼쳤다가 원래 자리와 크기로 돌아갈 수 있어?",
+    "page": "protocol/desk-snap-and-escape"
+  },
+  {
+    "query": "카드를 옆에 붙이려면 끄는 도중에 Option도 누르게 해도 돼?",
+    "page": "protocol/desk-snap-and-escape"
+  },
+  {
+    "query": "완료 표시가 나왔는데 파일 카드에 붙이기 전에 어디를 확인해야 해?",
+    "page": "protocol/browser-download-proof"
+  }
+]

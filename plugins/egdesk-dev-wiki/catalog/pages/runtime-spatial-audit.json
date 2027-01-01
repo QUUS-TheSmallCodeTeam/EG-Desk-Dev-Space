@@ -1,0 +1,41 @@
+{
+  "version": 1,
+  "about": "책상 배치와 포인터 도달성을 실화면에서 판정하는 기준",
+  "pages": [
+    {
+      "id": "protocol/desk-render-reachability",
+      "kind": "protocol",
+      "area": "canvas",
+      "rankTier": 4,
+      "docStatus": "Locked",
+      "title": "겹쳐 놓은 카드에서 버튼이 실제로 눌리는지 확인",
+      "readWhen": "창은 보이는데 회신이나 전송이 안 눌릴 때, Board의 겹침·클리핑·입력 도달성을 검수할 때",
+      "aliases": [
+        "elementFromPoint",
+        "포인터 도달성",
+        "observeReachabilityDockPoint",
+        "화면 사각형 교차"
+      ],
+      "summary": "같은 카메라 순간의 화면 사각형과 실제 포인터 표본을 각각 기록한다.",
+      "body": [
+        "- 저장된 월드 좌표는 그대로 두고, 현재 카메라가 적용된 같은 순간의 CSS 픽셀 `getBoundingClientRect()`를 비교한다. 화면 밖, 일부 진입, 스크롤·overflow 클리핑, 숨김·접힘을 구별한다. 겹침은 배치 정보이고 소속이나 선행 작업을 결정하지 않는다.",
+        "- 창 본체와 회신 같은 조작점은 각각 `elementFromPoint`로 표본을 잡는다. 목표나 자손에 닿은 표본은 그 지점의 포인터 증거다. 가시 면적 비율, 실제 클릭 성공, 키보드 접근성은 별도다.",
+        "- 합성 Firefox의 공용 Board 검사 범위는 읽을 수 있고 마운트된 창이다. 권한 밖 가림 물체의 식별자·좌표·개수는 반환하지 않는다. 측정만으로 창 이동, 자동 클릭, 모델 전송을 허용하지 않는다. 전체 Desk Agent 조회는 별도 권한 설계다."
+      ],
+      "sources": [
+        {
+          "path": "apps/firefox-ui-demo/docs/DESK_SPATIAL_AUDIT.md",
+          "headings": [
+            "판정 단위",
+            "제품/QA/Agent 경계"
+          ],
+          "sha256": "c964df7886d07979ed5696c447735a53a37cc55a2076bda28d745632766a1a4f"
+        }
+      ],
+      "links": [
+        "rule/desk-experience",
+        "protocol/viewport-layers"
+      ]
+    }
+  ]
+}

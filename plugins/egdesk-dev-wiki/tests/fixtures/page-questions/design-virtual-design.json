@@ -1,0 +1,50 @@
+[
+  {
+    "query": "Virtual을 껐는데 내 CSS가 남아. 어느 선택자 아래에 둬야 하지?",
+    "page": "rule/virtual-rendering-boundary"
+  },
+  {
+    "query": "툴바 뒤의 웹 주소가 읽혀. 배경 흐림을 더 세게 걸면 해결될까?",
+    "page": "rule/virtual-solid-chrome-material"
+  },
+  {
+    "query": "툴바 위를 잠깐 벗어날 때마다 단추가 깜박여. 숨기기 전에 잠깐 기다려도 돼?",
+    "page": "rule/virtual-reveal-timing"
+  },
+  {
+    "query": "멀리 보면 주소 줄이 페이지를 밀어내. 50% 아래에선 머리를 어떻게 접어?",
+    "page": "rule/browser-tile-compact-header"
+  },
+  {
+    "query": "HTTP 타일에 보안…만 보여서 HTTPS 같은데 어떻게 잘라야 돼?",
+    "page": "rule/browser-security-title-signs"
+  },
+  {
+    "query": "창을 좁히거나 집중 보기로 들어가면 보드의 저장 안 됨은 어디에 남아?",
+    "page": "rule/board-title-rest-and-unsaved"
+  },
+  {
+    "query": "메모에서 긴 담당자 이름 때문에 답 기다리는 중하고 시간이 잘려. 뭘 줄여?",
+    "page": "rule/virtual-memo-wait-status"
+  },
+  {
+    "query": "표가 좁아져서 한 글자씩 떨어져. 옆으로 더 볼 수 있다는 건 어디에 보여 줘?",
+    "page": "protocol/desktop-wide-table-clipping"
+  },
+  {
+    "query": "연결선 이름은 줌을 멀리해도 선에서 같은 간격이어야 하는데 어떻게 맞춰?",
+    "page": "protocol/virtual-fixed-subbar-and-connector-label"
+  },
+  {
+    "query": "선택된 줄에 왼쪽 초록 띠를 넣고 입력칸 안에도 초점 테두리를 달까?",
+    "page": "rule/virtual-control-shapes"
+  },
+  {
+    "query": "비어 있는 옆 공간으로 카드를 끌면 점선 자리가 왜 커져?",
+    "page": "protocol/desk-pictures-and-links"
+  },
+  {
+    "query": "좁은 파일 카드에서 파일 목록은 언제 글 위로 나와?",
+    "page": "protocol/desk-first-use-touches"
+  }
+]

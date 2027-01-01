@@ -1,16 +1,20 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import childProcess from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { EventEmitter } from 'node:events'
+import { lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { createServer } from 'node:http'
-import { readOntologyTimeline } from '../../../plugins/egdesk-dev-wiki/src/readers.mjs'
+import { PassThrough } from 'node:stream'
+import { readOntologyTimeline, REPO_MARKERS } from '../../../plugins/egdesk-dev-wiki/src/readers.mjs'
 import { timelineProofs } from '../../../plugins/egdesk-dev-wiki/src/capability-evidence.mjs'
+import { buildOntologyHumanModel } from '../overlay/resources/EGDeskOntologyMapV2.sys.mjs'
 import { openOntologyStore } from './egdesk-ontology-store.mjs'
 import { createOntologyHttpHandler } from './egdesk-ontology-http.mjs'
 import { bindHostObservation, capabilityView, capabilityWorkspace, inspectHookDeclaration, inspectHookSettings, planCapabilityChange,
-  planCapabilitySnapshot, projectReaderEvidence, projectWikiReaderGraph, validateCapability } from './egdesk-ontology-capabilities.mjs'
+  planCapabilitySnapshot, probeCodexWikiHooks, projectReaderEvidence, projectWikiReaderGraph, validateCapability } from './egdesk-ontology-capabilities.mjs'
 
 const readme = readFileSync(new URL('../../../plugins/egdesk-dev-wiki/README.md',import.meta.url))
 const readmeHash = createHash('sha256').update(readme).digest('hex')
@@ -278,6 +282,155 @@ test('file changes revoke present applicability without erasing the observation 
   assert.deepEqual(project(),original)
 })
 
+// A readable Claude settings file usually holds unrelated preferences. Only a
+// file that exists but cannot be checked safely leaves the source unavailable.
+function claudeSettings(t) {
+  const root=realpathSync(mkdtempSync(path.join(os.tmpdir(),'egdesk-claude-settings-')))
+  t.after(()=>rmSync(root,{recursive:true,force:true}))
+  const folder=path.join(root,'.claude')
+  mkdirSync(folder)
+  const shared=path.join(folder,'settings.json'), local=path.join(folder,'settings.local.json')
+  const save=(file,value)=>writeFileSync(file,typeof value==='string'?value:JSON.stringify(value))
+  const hooks=(command,event='SessionStart')=>({hooks:{[event]:[{matcher:'startup',hooks:[{type:'command',command}]}]}})
+  const inspect=()=>inspectHookSettings('claude',root)
+  const refused=()=>assert.throws(inspect,{code:'CAPABILITY_SOURCE_UNAVAILABLE',httpStatus:409})
+  return {root,folder,shared,local,save,hooks,inspect,refused}
+}
+const wikiCommand='"/fixture/bin/egdesk-dev-wiki" hook SessionStart'
+
+test('Claude project settings prove a declaration only, from either file and without writing to them',t=>{
+  const {shared,local,save,hooks,inspect,refused}=claudeSettings(t)
+  refused()
+  const digest=file=>createHash('sha256').update(readFileSync(file)).digest('hex')
+  save(shared,{permissions:{allow:['Read']},...hooks(wikiCommand)})
+  const before=[lstatSync(shared).mtimeMs,readFileSync(shared,'utf8')]
+  const {at,...found}=inspect()
+  assert.deepEqual(found,{feature:'hooks',target:'workspace-settings',provider:'claude',version:'checkout',
+    environment:'workspace',aspect:'declaration',layer:'virtual',kind:'observation',source:'inspection',state:'yes',
+    sourceHash:digest(shared),timeSlice:'present'})
+  assert.ok(Date.parse(at)<=Date.now())
+  assert.deepEqual([lstatSync(shared).mtimeMs,readFileSync(shared,'utf8')],before)
+  assert.doesNotMatch(JSON.stringify(found),/fixture|settings\.json|Read/)
+  save(shared,hooks('"${CLAUDE_PROJECT_DIR}/plugins/egdesk-dev-wiki/bin/egdesk-dev-wiki" hook SessionStart'))
+  assert.equal(inspect().state,'yes')
+  // Claude Code merges the hook entries of both files.
+  save(shared,{})
+  save(local,hooks(wikiCommand))
+  const merged=inspect()
+  assert.equal(merged.state,'yes')
+  assert.notEqual(merged.sourceHash,digest(local))
+  save(shared,{model:'changed'})
+  assert.notEqual(inspect().sourceHash,merged.sourceHash)
+  rmSync(shared)
+  assert.equal(inspect().state,'yes')
+  assert.equal(inspect().sourceHash,digest(local))
+})
+
+test('Claude settings without a wiki hook stay unknown, never a negative or an approval',t=>{
+  const {shared,local,save,hooks,inspect}=claudeSettings(t)
+  for (const value of [{},{hooks:{}},{permissions:{allow:['Bash']}},hooks('echo '+wikiCommand),hooks('"/fixture/other-tool" hook SessionStart'),
+    hooks(wikiCommand,'Stop'),hooks('"/fixture/bin/egdesk-dev-wiki" hook-agy SessionStart'),hooks(wikiCommand+' && true'),
+    {hooks:{SessionStart:[{hooks:[{type:'prompt',command:wikiCommand}]}]}},
+    {'egdesk-dev-wiki':hooks(wikiCommand).hooks}]) {
+    save(shared,value)
+    assert.equal(inspect().state,'unknown',JSON.stringify(value))
+  }
+  // The local file wins for a single value, whichever way it points.
+  save(shared,{...hooks(wikiCommand),disableAllHooks:true})
+  assert.equal(inspect().state,'unknown')
+  save(local,{disableAllHooks:false})
+  assert.equal(inspect().state,'yes')
+  save(shared,hooks(wikiCommand))
+  save(local,{disableAllHooks:true})
+  assert.equal(inspect().state,'unknown')
+})
+
+test('a Claude hook switch that is not a boolean makes the settings unavailable in either file',t=>{
+  const {shared,local,save,hooks,inspect,refused}=claudeSettings(t)
+  for (const value of ['true','false',null,0,1,[],{}]) {
+    save(shared,{...hooks(wikiCommand),disableAllHooks:value})
+    refused()
+    // A valid value in the other file cannot hide the broken one.
+    for (const other of [true,false]) {
+      save(local,{disableAllHooks:other})
+      refused()
+    }
+    save(shared,{...hooks(wikiCommand),disableAllHooks:true})
+    save(local,{disableAllHooks:value})
+    refused()
+    // It is just as unreadable when no wiki hook is declared at all.
+    save(shared,{})
+    refused()
+    rmSync(local)
+  }
+  save(shared,hooks(wikiCommand))
+  assert.equal(inspect().state,'yes')
+  for (const [value,state] of [[true,'unknown'],[false,'yes']]) {
+    save(shared,{...hooks(wikiCommand),disableAllHooks:value})
+    assert.equal(inspect().state,state)
+  }
+})
+
+test('broken, oversized or linked Claude settings are unavailable even beside a valid declaration',t=>{
+  const {root,folder,shared,local,save,hooks,inspect,refused}=claudeSettings(t)
+  const outside=path.join(root,'elsewhere.json')
+  save(outside,hooks(wikiCommand))
+  for (const [file,peer] of [[shared,local],[local,shared]]) {
+    save(peer,hooks(wikiCommand))
+    for (const value of ['{"hooks":','null','[]','{"hooks":null}','{"hooks":[]}',' '.repeat(65537)]) {
+      save(file,value)
+      refused()
+    }
+    rmSync(file)
+    mkdirSync(file)
+    refused()
+    rmSync(file,{recursive:true})
+    symlinkSync(outside,file)
+    refused()
+    rmSync(file)
+    symlinkSync(path.join(root,'missing.json'),file)
+    refused()
+    rmSync(file)
+    assert.equal(inspect().state,'yes')
+    rmSync(peer)
+  }
+  save(shared,hooks(wikiCommand))
+  renameSync(folder,path.join(root,'moved'))
+  symlinkSync(path.join(root,'moved'),folder,'dir')
+  refused()
+  for (const provider of ['gemini','toString',['claude'],undefined]) {
+    assert.throws(()=>inspectHookSettings(provider,root),{code:'CAPABILITY_INVALID'})
+  }
+})
+
+test('a Claude settings observation follows its files without touching the Codex or Antigravity checks',t=>{
+  const {root,shared,local,save,hooks,inspect}=claudeSettings(t)
+  for (const [folder,value] of [['.codex',hooks(wikiCommand)],['.agents',{'egdesk-dev-wiki':{SessionStart:[
+    {type:'command',command:'"/fixture/bin/egdesk-dev-wiki" hook-agy SessionStart'}]}}]]) {
+    mkdirSync(path.join(root,folder))
+    save(path.join(root,folder,'hooks.json'),value)
+  }
+  const stable=()=>['codex','antigravity'].map(name=>{
+    const {at,...rest}=inspectHookSettings(name,root)
+    return rest
+  })
+  const others=stable()
+  assert.deepEqual(others.map(e=>[e.provider,e.state]),[['codex','yes'],['antigravity','yes']])
+  save(shared,hooks(wikiCommand))
+  const workspace=capabilityWorkspace(root)
+  const graph={schemaVersion:1,nodes:[],edges:[],snapshots:[],occurrences:[],referenceEdges:[],wikiWorkspaces:[workspace]}
+  for (const {collection,record} of planCapabilityChange(graph,inspect(),workspace).added) graph[collection].push(record)
+  const project=()=>projectWikiReaderGraph(graph,{root})
+  assert.deepEqual(project().readerEvidence.map(e=>[e.provider,e.aspect,e.state,e.stale]),[['claude','declaration','yes',false]])
+  assert.equal(project().readerNeedsRecheck,undefined)
+  save(local,{disableAllHooks:true})
+  assert.deepEqual(project().snapshots,[])
+  assert.equal(project().readerNeedsRecheck,true)
+  rmSync(local)
+  assert.equal(project().snapshots.length,1)
+  assert.deepEqual(stable(),others)
+})
+
 test('an incomplete, changed or private record cannot become current through a second write',t=>{
   const {store,record}=fixture(t)
   const doc=record()
@@ -353,6 +506,329 @@ const take = (store, parts, options={}) => store.recordCapabilitySnapshot({
 const observed = {kind:'observation',source:'inspection',state:'yes',version:'1.3'}
 const part = (key, record, parentKey=null)=>({key,evidenceId:record.id,parentKey})
 const wikiGraph = (store, wikiWorkspaces = [capabilityWorkspace()]) => ({ ...store.readGraph(), wikiWorkspaces })
+const readerFrame = (graph, {subjectId,snapshotId}, options={}) => buildOntologyHumanModel(graph,{subjectId,...options})
+  .focusedTopic.reader.byKey.get('snapshot:'+snapshotId)
+
+test('undo restores a runtime observation beside the independent inspection',t=>{
+  const {store,record}=fixture(t)
+  record(observed)
+  record({...observed,source:'runtime',state:'no'})
+  const before=store.readCapabilities()
+  const revision=record({...observed,source:'runtime',at:'2024-03-01T00:00:00.000Z'})
+  assert.deepEqual(store.readCapabilities().sourceConflicts,[])
+  assert.equal(store.revertChange(revision.changeId).reverted,true)
+  const restored=store.readCapabilities()
+  assert.deepEqual(restored.records,before.records)
+  assert.deepEqual(restored.sourceConflicts,before.sourceConflicts)
+  assert.deepEqual(restored.sourceConflicts.map(c=>c.kind),['observation_vs_observation'])
+  assert.equal(store.integrity().ok,true)
+})
+
+test('undo after a two-source recapture restores both proofs and exactly one live composition',t=>{
+  const {store}=fixture(t)
+  const capture=(at,state)=>take(store,[
+    {key:'settings',observation:row({...observed,at})},
+    {key:'running',observation:row({...observed,source:'runtime',state,at})},
+  ])
+  const first=capture('2024-02-01T00:00:00.000Z','no')
+  const before=projectWikiReaderGraph(wikiGraph(store))
+  const next=capture('2024-03-01T00:00:00.000Z','yes')
+  assert.equal(store.readCapabilities().records.filter(r=>r.status==='superseded').length,2)
+  assert.equal(store.revertChange(next.changeId).reverted,true)
+  const restored=projectWikiReaderGraph(wikiGraph(store))
+  assert.deepEqual(restored,before)
+  assert.deepEqual(restored.snapshots.map(s=>s.id),[first.id])
+  assert.deepEqual(restored.readerEvidence.map(r=>r.source),['inspection','runtime'])
+  assert.equal(store.integrity().ok,true)
+})
+
+test('undo cannot reopen an older revision over a newer observation from the same source',t=>{
+  const {store,record}=fixture(t)
+  record(observed)
+  const revision=record({...observed,state:'no',at:'2024-03-01T00:00:00.000Z'})
+  record({...observed,at:'2024-04-01T00:00:00.000Z'})
+  const before=store.readGraph()
+  assert.throws(()=>store.revertChange(revision.changeId),{code:'ONTOLOGY_CHANGED_SINCE',httpStatus:409})
+  assert.deepEqual(store.readGraph(),before)
+})
+
+test('conflict order is stable across opposite evidence insertion orders',t=>{
+  const rows=[
+    {...observed,kind:'document_claim',source:'manual',state:'no'},
+    {...observed,kind:'document_claim',source:'release_notes'},
+    {...observed,source:'runtime',state:'no'}, observed, {...observed,source:'device'},
+  ]
+  const collect=order=>{
+    const {store,record}=fixture(t)
+    for(const value of order) record(value)
+    const {sourceConflicts,conflicts}=store.readCapabilities()
+    const map=projectWikiReaderGraph(wikiGraph(store))
+    const entry=map.readerEvidence.find(r=>r.source==='runtime')
+    const proof=readerFrame(map,map.snapshots.find(s=>s.snapshotId===entry.snapshotId)).root.proof
+    return {sourceConflicts,conflicts,annotation:entry.conflicts,display:proof.conflicts}
+  }
+  const forward=collect(rows)
+  assert.deepEqual(collect(rows.toReversed()),forward)
+  assert.deepEqual(forward.sourceConflicts.map(c=>[c.kind,c.left.source,c.right.source]),[
+    ['claim_vs_claim','manual','release_notes'],
+    ['claim_vs_observation','manual','device'],
+    ['claim_vs_observation','manual','inspection'],
+    ['claim_vs_observation','release_notes','runtime'],
+    ['observation_vs_observation','device','runtime'],
+    ['observation_vs_observation','inspection','runtime'],
+  ])
+  assert.deepEqual(forward.display,forward.annotation)
+})
+
+test('source conflicts survive public projection, while time revisions supersede only their own source',t=>{
+  const {store,record}=fixture(t)
+  const at='2024-03-01T00:00:00.000Z', later='2024-04-01T00:00:00.000Z'
+  const manual=record({source:'manual',version:'1.3'})
+  record({source:'release_notes',version:'1.3',state:'yes',at})
+  assert.deepEqual(store.readCapabilities().sourceConflicts,[{
+    subjectId:manual.subjectId,kind:'claim_vs_claim',
+    left:{source:'manual',state:'no',observedAt:row().at},
+    right:{source:'release_notes',state:'yes',observedAt:at},
+  }])
+  assert.equal(store.readGraph().occurrences.length,0)
+  const first=record(observed)
+  const second=record({...observed,source:'runtime',state:'no',at})
+  const view=store.readCapabilities()
+  assert.deepEqual(new Set(view.records.map(r=>r.subjectId)),new Set([first.subjectId]))
+  assert.equal(view.records.filter(r=>r.status==='observed').length,2)
+  assert.equal(view.conflicts.length,2)
+  assert.deepEqual(view.sourceConflicts.map(c=>c.kind).sort(),
+    ['claim_vs_claim','claim_vs_observation','claim_vs_observation','observation_vs_observation'])
+  const standalone=projectWikiReaderGraph(wikiGraph(store))
+  assert.deepEqual(new Set(standalone.snapshots.map(s=>s.id)),new Set([first.id,second.id]))
+  const frame=take(store,[part('check',first),part('process',second)])
+  const graph=wikiGraph(store)
+  const map=projectWikiReaderGraph(graph)
+  for(const projection of [map,projectReaderEvidence(graph)]){
+    const rows=projection.readerEvidence.filter(r=>r.snapshotId===frame.snapshotId)
+    assert.equal(rows.length,2)
+    for(const entry of rows){
+      assert.deepEqual(entry.conflicts.map(c=>c.kind).sort(),
+        ['claim_vs_claim','claim_vs_observation','observation_vs_observation'])
+      assert.deepEqual(entry.conflicts.find(c=>c.kind==='observation_vs_observation'),{
+        kind:'observation_vs_observation',
+        left:{source:'inspection',state:'yes',observedAt:row().at},
+        right:{source:'runtime',state:'no',observedAt:at},
+      })
+      assert.ok(Object.isFrozen(entry.conflicts))
+      assert.doesNotMatch(JSON.stringify(entry),/sourceHash|workspaceId|capability-evidence|[a-f0-9]{64}/)
+    }
+  }
+  const rendered=readerFrame(JSON.parse(JSON.stringify(map)),frame)
+  for(const entry of map.readerEvidence){
+    const proof=rendered.byKey.get('part:'+entry.refId).proof
+    assert.deepEqual(proof.conflicts,entry.conflicts)
+    assert.ok(Object.isFrozen(proof.conflicts) && proof.conflicts.every(c=>
+      Object.isFrozen(c) && Object.isFrozen(c.left) && Object.isFrozen(c.right)))
+    assert.ok(proof.statements.some(s=>s.includes('관측과 문서 내용이 다릅니다')))
+  }
+  const forged=structuredClone(map)
+  const target=forged.readerEvidence[0]
+  target.conflicts.find(c=>c.kind==='claim_vs_claim').right.observedAt=later
+  target.conflicts.find(c=>c.kind==='observation_vs_observation').left.state='no'
+  target.conflicts.find(c=>c.kind==='claim_vs_observation').right.sourceHash='private'
+  assert.equal(readerFrame(forged,frame).byKey.get('part:'+target.refId).proof.conflicts,undefined)
+  const hidden=projectWikiReaderGraph({...graph,prohibitions:[manual.id,second.id]})
+  assert.ok(hidden.readerEvidence.length)
+  assert.ok(hidden.readerEvidence.every(e=>!e.conflicts))
+  assert.doesNotMatch(JSON.stringify(hidden),/manual|runtime/)
+  const revision=record({...observed,source:'runtime',state:'yes',at:later})
+  record({source:'manual',version:'1.3',state:'yes',at:later})
+  const updated=store.readCapabilities()
+  assert.deepEqual(updated.conflicts,[])
+  assert.deepEqual(updated.sourceConflicts,[])
+  assert.deepEqual(updated.records.filter(r=>r.status==='observed').map(r=>r.id),[first.id,revision.id])
+  const current=projectWikiReaderGraph(wikiGraph(store))
+  assert.equal(current.snapshots.find(s=>s.id===revision.id).continuesFrom,second.snapshotId)
+  assert.ok(current.readerEvidence.every(r=>!r.conflicts))
+  assert.equal(store.integrity().ok,true)
+})
+
+test('only a visible current observation of the same capability can substantiate a peer conflict',t=>{
+  const {store,record}=fixture(t)
+  const inspected=record(observed)
+  const runtime=record({...observed,source:'runtime',state:'no'})
+  const frame=take(store,[part('file',inspected),part('process',runtime)])
+  const view=projectWikiReaderGraph(wikiGraph(store))
+  const local=view.readerEvidence.find(r=>r.source==='inspection')
+  const peer=view.readerEvidence.find(r=>r.source==='runtime')
+  const proof=(graph,options)=>readerFrame(graph,frame,options).byKey.get('part:'+local.refId).proof
+  assert.deepEqual(proof(view).conflicts,local.conflicts)
+  const full=projectReaderEvidence(store.readGraph())
+  assert.deepEqual(proof(full).conflicts,local.conflicts)
+  assert.equal(proof(full,{prohibitedIds:[runtime.id]}).conflicts,undefined)
+  for(const id of [peer.refId,runtime.id]){
+    const filtered=proof(view,{prohibitedIds:new Set([id])})
+    assert.equal(filtered.conflicts,undefined)
+    assert.doesNotMatch(JSON.stringify(filtered),/runtime/)
+  }
+  for(const patch of [{target:'another'},{provider:'other'},{version:'1.4'},{state:'yes'},
+    {stale:true},{timeSlice:'past'},{at:'2024-01-01T00:00:00.000Z'}]){
+    const copy=structuredClone(view)
+    Object.assign(copy.readerEvidence.find(r=>r.refId===peer.refId),patch)
+    assert.equal(proof(copy).conflicts,undefined)
+  }
+  const forged=structuredClone(view)
+  const pair=forged.readerEvidence.find(r=>r.refId===local.refId).conflicts[0]
+  pair.right.source='manifest'
+  assert.equal(proof(forged).conflicts,undefined)
+  const withoutPeer={...view,readerEvidence:[local]}
+  assert.equal(proof(withoutPeer).conflicts,undefined)
+  assert.equal(proof({...view,readerEvidence:[...view.readerEvidence,peer]}).conflicts,undefined)
+  assert.deepEqual(proof(view).conflicts,local.conflicts)
+})
+
+test('a masked version cannot supply the hidden peer of another version measured at the same time',t=>{
+  const {store,record}=fixture(t)
+  const version='a'.repeat(32)
+  const first=record({...observed,version})
+  const peer=record({...observed,version,source:'runtime',state:'no'})
+  const other=record({...observed,version:'b'.repeat(32),source:'runtime',state:'no'})
+  const otherFile=record({...observed,version:'b'.repeat(32)})
+  const frame=take(store,[part('file',first),part('process',peer),part('other',other),part('second-file',otherFile)])
+  const view=projectWikiReaderGraph(wikiGraph(store))
+  assert.ok(view.readerEvidence.every(r=>r.version==='unversioned'))
+  const key='part:'+view.readerEvidence.find(r=>r.source==='inspection').refId
+  assert.equal(readerFrame(view,frame).byKey.get(key).proof.conflicts.length,1)
+  const filtered=readerFrame(view,frame,{prohibitedIds:[peer.id]})
+  assert.equal(filtered.parts.length,3)
+  assert.equal(filtered.parts.filter(p=>p.proof.conflicts?.length).length,2)
+  assert.equal(filtered.byKey.get(key).proof.conflicts,undefined)
+  assert.doesNotMatch(JSON.stringify(filtered.byKey.get(key).proof),/conflictGroup/)
+  assert.doesNotMatch(JSON.stringify(view),/a{32}|b{32}|sourceHash/)
+})
+
+test('a past composition cannot borrow current conflicts from the observation it retains',t=>{
+  const {store,record}=fixture(t)
+  const proof=record(observed)
+  const peer=record({...observed,source:'runtime',state:'no'})
+  record({...observed,kind:'document_claim',source:'manual',state:'no'})
+  const parts=[part('file',proof),part('process',peer)]
+  const old=take(store,parts)
+  const next=take(store,[...parts,part('extra',record({...observed,target:'extra',at:'2024-03-01T00:00:00.000Z'}))])
+  const map=projectWikiReaderGraph(wikiGraph(store))
+  const past=map.readerEvidence.find(r=>r.snapshotId===old.snapshotId && r.source==='inspection')
+  const current=map.readerEvidence.find(r=>r.snapshotId===next.snapshotId && r.source==='inspection')
+  assert.equal(past.timeSlice,'present')
+  assert.equal(map.occurrences.find(o=>o.refId===past.refId).timeSlice,'past')
+  assert.equal(current.conflicts.length,2)
+  past.conflicts=current.conflicts
+  const shown=readerFrame(map,old).byKey.get('part:'+past.refId).proof
+  assert.equal(shown.conflicts,undefined)
+  assert.doesNotMatch(shown.statements[0],/관측과 문서 내용이 다릅니다/)
+  assert.deepEqual(readerFrame(map,next).byKey.get('part:'+current.refId).proof.conflicts,current.conflicts)
+})
+
+test('a peer left out of the next composition stays current beside it and keeps their conflict',t=>{
+  const {store,record}=fixture(t)
+  const later='2024-03-01T00:00:00.000Z'
+  const file=record(observed)
+  const process=record({...observed,source:'runtime',state:'no'})
+  const first=take(store,[part('file',file),part('process',process)])
+  const revised=record({...observed,at:later})
+  const next=take(store,[part('file',revised)])
+  const graph=wikiGraph(store)
+  const map=projectWikiReaderGraph(graph)
+  // The recaptured file does not gain a second, standalone copy beside the
+  // composition that holds it, and neither does its superseded revision.
+  assert.deepEqual(map.snapshots.map(s=>s.id).sort(),[first.id,next.id,process.id].sort())
+  const find=id=>map.snapshots.find(s=>s.id===id)
+  assert.equal(find(first.id).status,'superseded')
+  assert.equal(find(next.id).continuesFrom,first.snapshotId)
+  assert.equal(find(process.id).status,'observed')
+  const pair={kind:'observation_vs_observation',left:{source:'inspection',state:'yes',observedAt:later},
+    right:{source:'runtime',state:'no',observedAt:row().at}}
+  assert.deepEqual(readerFrame(map,next).parts.map(p=>p.proof.conflicts),[[pair]])
+  assert.deepEqual(readerFrame(map,process).root.proof.conflicts,[pair])
+  assert.ok(readerFrame(map,first).parts.every(p=>p.proof.conflicts===undefined))
+  const hidden=projectWikiReaderGraph({...graph,prohibitions:[process.id]})
+  // Without the first composition, the older file check has no other place.
+  assert.deepEqual(hidden.snapshots.map(s=>s.id).sort(),[next.id,file.id,revised.id].sort())
+  assert.ok(hidden.readerEvidence.every(e=>!e.conflicts))
+  assert.doesNotMatch(JSON.stringify(hidden),/runtime/)
+  assert.equal(readerFrame(map,next,{prohibitedIds:new Set([process.id])}).parts[0].proof.conflicts,undefined)
+  // Once a live composition uses the peer again, no separate copy remains.
+  const extra=record({...observed,target:'extra',at:'2024-04-01T00:00:00.000Z'})
+  const joined=take(store,[part('file',revised),part('process',process),part('extra',extra)])
+  assert.deepEqual(projectWikiReaderGraph(wikiGraph(store)).snapshots.map(s=>s.id).sort(),
+    [first.id,next.id,joined.id].sort())
+  store.revertChange(joined.changeId)
+  store.revertChange(extra.changeId)
+  assert.deepEqual(projectWikiReaderGraph(wikiGraph(store)),map)
+  assert.equal(store.integrity().ok,true)
+})
+
+test('a peer that returns to its own entry brings its whole history and no other source',t=>{
+  const {store,record}=fixture(t)
+  const early=record({...observed,source:'runtime',at:'2024-01-15T00:00:00.000Z'})
+  const original=record({...observed,at:'2024-01-15T00:00:00.000Z'})
+  const base=take(store,[part('file',original),part('process',early)])
+  const file=record({...observed,at:'2024-03-01T00:00:00.000Z'})
+  const process=record({...observed,source:'runtime',state:'no',at:'2024-03-01T00:00:00.000Z'})
+  const next=take(store,[part('file',file),part('process',process)])
+  const final=take(store,[part('file',record({...observed,at:'2024-04-01T00:00:00.000Z'}))])
+  const map=projectWikiReaderGraph(wikiGraph(store))
+  assert.deepEqual(map.snapshots.map(s=>s.id).sort(),[base.id,next.id,final.id,early.id,process.id].sort())
+  assert.equal(map.snapshots.find(s=>s.id===process.id).continuesFrom,early.snapshotId)
+  // A plan is no competing source. It still shares the subject's timeline.
+  const goal=record({...roadmap,at:'2024-05-01T00:00:00.000Z'})
+  assert.equal(goal.subjectId,file.subjectId)
+  const ids=projectWikiReaderGraph(wikiGraph(store)).snapshots.map(s=>s.id)
+  assert.equal(new Set(ids).size,ids.length)
+  assert.ok([goal,file,original].every(e=>ids.includes(e.id)))
+})
+
+test('cancelling a whole planned composition does not list its parts as open plans again',t=>{
+  const {store,record}=fixture(t)
+  const goal=record(roadmap), other=record({...roadmap,provider:'other'})
+  const plan=take(store,[part('hook',goal),part('other',other)],{timeSlice:'future'})
+  const statuses=()=>projectWikiReaderGraph(wikiGraph(store)).snapshots.map(s=>[s.id,s.status])
+  assert.deepEqual(statuses(),[[plan.id,'planned']])
+  store.applySnapshotTransition({snapshotId:plan.snapshotId,kind:'cancel',expectedGraphHash:store.status().graphHash,
+    provenance:{confirmationId:'cancel-whole-plan'}})
+  assert.deepEqual(statuses(),[[plan.id,'cancelled']])
+})
+
+test('the reader drops reversed peer pairs and displays each canonical conflict once',t=>{
+  const {store,record}=fixture(t)
+  const first=record(observed)
+  record({...observed,source:'runtime',state:'no'})
+  record({...observed,kind:'document_claim',source:'manual',state:'no'})
+  record({...observed,kind:'document_claim',source:'release_notes'})
+  const view=projectWikiReaderGraph(wikiGraph(store))
+  const entry=view.readerEvidence.find(r=>r.source==='inspection')
+  const pairs=entry.conflicts
+  const reversed=pairs.filter(p=>p.kind!=='claim_vs_observation').map(({kind,left,right})=>({kind,left:right,right:left}))
+  assert.equal(reversed.length,2)
+  entry.conflicts=reversed
+  assert.equal(readerFrame(view,first).root.proof.conflicts,undefined)
+  entry.conflicts=[...reversed,...pairs,...structuredClone(pairs)]
+  assert.deepEqual(readerFrame(view,first).root.proof.conflicts,pairs)
+})
+
+test('one capture keeps two independent probes but never treats unknown or past evidence as disagreement',t=>{
+  const {store,record}=fixture(t)
+  record({...observed,source:'device',state:'unknown'})
+  record({...observed,source:'runtime',state:'no',timeSlice:'past'})
+  const frame=take(store,[
+    {key:'file',observation:row(observed)},
+    {key:'process',observation:row({...observed,source:'runtime',state:'no'})},
+  ])
+  const map=projectWikiReaderGraph(wikiGraph(store))
+  assert.equal(store.readCapabilities().sourceConflicts.length,1)
+  assert.equal(map.readerEvidence.filter(r=>r.snapshotId===frame.snapshotId).length,2)
+  for(const entry of map.readerEvidence){
+    if(entry.timeSlice==='past' || entry.state==='unknown') assert.equal(entry.conflicts,undefined)
+    else assert.deepEqual(entry.conflicts.map(c=>c.kind),['observation_vs_observation'])
+  }
+  assert.ok(store.revertChange(frame.changeId).changed)
+  assert.deepEqual(store.readCapabilities().sourceConflicts,[])
+})
 
 // Legacy observations with no event counts. Only synthetic records enter the
 // host binding, without launching the CLI or inspecting checkout settings.
@@ -362,6 +838,88 @@ const hookStage=(aspect,change={})=>bindHostObservation(row({...observed,provide
 const hookSettings={key:'config',observation:row({...observed,provider:'codex',target:'workspace-settings',
   version:'1.2.3',sourceHash:'c'.repeat(64)})}
 const hookList={key:'listing',parentKey:'config',observation:hookStage('presence')}
+
+// Exercise the trusted process binding without launching a CLI or reading an
+// installed profile. Each reply describes the synthetic checkout in the fixture.
+async function measuredStages(t,root,listed=true) {
+  mkdirSync(path.join(root,'.git'))
+  for (const file of REPO_MARKERS) {
+    mkdirSync(path.dirname(path.join(root,file)),{recursive:true})
+    writeFileSync(path.join(root,file),'')
+  }
+  const events=['SessionStart','UserPromptSubmit','PreToolUse','SubagentStart','PostToolUse','Stop']
+  const hooks=listed ? events.map((name,i)=>({
+    handlerType:'command',eventName:name[0].toLowerCase()+name.slice(1),source:'project',
+    command:'"'+path.join(root,'plugins/egdesk-dev-wiki/bin/egdesk-dev-wiki')+'" hook '+name,
+    sourcePath:path.join(root,'.codex/hooks.json'),isManaged:false,enabled:false,
+    trustStatus:i<4?'trusted':'untrusted',key:String(i),currentHash:'example',displayOrder:i,timeoutSec:10,
+  })) : []
+  const child=Object.assign(new EventEmitter(),{stdin:new PassThrough(),stdout:new PassThrough()})
+  child.stdin.on('finish',()=>child.emit('close'))
+  child.stdin.on('data',chunk=>{
+    const {id}=JSON.parse(chunk)
+    if (!id) return
+    const result=id===1?{userAgent:'Fixture/1.2.3'}:{data:[{cwd:root,hooks,errors:[],warnings:[]}]}
+    queueMicrotask(()=>child.stdout.write(JSON.stringify({id,result})+'\n'))
+  })
+  const launch=t.mock.method(childProcess,'spawn',()=>child)
+  try {
+    const report=await probeCodexWikiHooks({cwd:root,launch})
+    assert.equal(report.error,null)
+    return report.records
+  } finally { launch.mock.restore() }
+}
+
+test('partial approval, zero activation and an empty listing survive a composite capture and both readers',async t=>{
+  for(const listed of [true,false]){
+    const {store,dbPath}=fixture(t)
+    const root=path.dirname(dbPath), workspace=capabilityWorkspace(root)
+    const records=await measuredStages(t,root,listed)
+    const parts=records.map(observation=>({key:observation.aspect,observation,
+      parentKey:observation.aspect==='presence'?null:'presence'}))
+    const input={subject:'project-wiki',concept:'dev-wiki',layer:'virtual',timeSlice:'present',parts}
+    const planned=parts.map(({key,parentKey,observation:{target,version,aspect,environment,provider}})=>{
+      const record=row({...roadmap,target,version,aspect,environment,provider})
+      return part(key,store.recordCapability({record,expectedGraphHash:store.status().graphHash},{root}),parentKey)
+    })
+    const plan=store.recordCapabilitySnapshot({...input,timeSlice:'future',parts:planned,
+      expectedGraphHash:store.status().graphHash},{root})
+    const save=parts=>store.recordCapabilitySnapshot({...input,parts,expectedGraphHash:store.status().graphHash},{root})
+    const frame=save(parts)
+    const graph=wikiGraph(store,[workspace])
+    const saved=graph.snapshots.find(s=>s.id===frame.id)
+    assert.equal(save(saved.occurrences.slice(1).map(o=>({key:o.role,evidenceId:o.evidenceId,
+      parentKey:o.role==='presence'?null:'presence'}))).unchanged,true)
+    const summary=rows=>rows.map(r=>[r.state,r.observedCount,r.expectedCount])
+    const expected=listed?[['yes',6,6],['unknown',4,6],['no',0,6]]:
+      [['no',0,6],['unknown',undefined,undefined],['unknown',undefined,undefined]]
+    assert.deepEqual(summary(store.readCapabilities({root}).records.filter(r=>r.kind==='observation')),expected)
+    const map=projectWikiReaderGraph(graph,{root})
+    for(const view of [map,projectReaderEvidence(graph,{root})]){
+      assert.deepEqual(summary(view.readerEvidence.filter(r=>r.snapshotId===frame.snapshotId)),expected)
+    }
+    const reader=readerFrame(map,frame)
+    assert.deepEqual(summary(records.map(e=>reader.byKey.get('part:'+saved.rootRef+'.'+e.aspect).proof)),expected)
+    const future=readerFrame(map,plan)
+    assert.deepEqual(future.parts.map(p=>p.proof.planStatus),listed?
+      ['matched','unobserved','verified_absent']:['verified_absent','unobserved','unobserved'])
+    assert.equal(store.integrity().ok,true)
+  }
+})
+
+test('bad observation states and contradictory counts reject the whole capture with 400',t=>{
+  const {store}=fixture(t)
+  const before=store.readGraph()
+  const list={...hookList.observation,observedCount:4,expectedCount:6,state:'unknown'}
+  for(const patch of [{state:''},{state:'absent'},{state:null},{state:false},{state:'yes'},{state:'no'},
+    {observedCount:0},{observedCount:6},{observedCount:7},{observedCount:-1},{observedCount:2.5},
+    {observedCount:'4'},{expectedCount:0},{expectedCount:null},{expectedCount:undefined},{totalCount:6}]){
+    assert.throws(()=>take(store,[hookSettings,{...hookList,observation:{...list,...patch}}]),
+      {code:'CAPABILITY_INVALID',httpStatus:400})
+  }
+  assert.throws(()=>take(store,[hookSettings,{...hookList,observation:list}]),{httpStatus:403})
+  assert.deepEqual(store.readGraph(),before)
+})
 
 test('Codex approval and activation require the exact direct listing parent before any part is committed',t=>{
   const {store}=fixture(t)
@@ -557,7 +1115,8 @@ test('only a complete public checkout observation can add the anonymous recheck 
     hide(copy)
     assert.deepEqual(project(copy),empty)
   }
-  for (const change of [{timeSlice:'past'},{provider:'claude'},{layer:'physical'},{state:'no'}]) {
+  assert.equal(project(capture({provider:'claude'})).readerNeedsRecheck,true)
+  for (const change of [{timeSlice:'past'},{provider:'gemini'},{layer:'physical'},{state:'no'}]) {
     assert.equal(Object.hasOwn(project(capture(change)),'readerNeedsRecheck'),false)
   }
 })
@@ -768,13 +1327,12 @@ test('a stable subject has its own timeline across versioned proofs, with separa
   assert.equal(store.integrity().ok,true)
 })
 
-test('only compatible positive evidence can become a part of an observed subject', t=>{
+test('only compatible observations can become parts of an observed subject, including negative and unknown states', t=>{
   const {store,record}=fixture(t)
   const proof=record(observed)
   const forbidden=[
     record(), record({kind:'definition',source:'definition',state:'unknown'}),
-    record({...observed,environment:'simulation'}),record({...observed,state:'no',aspect:'trust'}),
-    record({...observed,state:'unknown',aspect:'execution'}),
+    record({...observed,environment:'simulation'}),
     record({...observed,aspect:'presence',timeSlice:'past'}),
     record({kind:'plan',source:'roadmap',state:'yes',timeSlice:'future'}),
   ]
@@ -785,7 +1343,11 @@ test('only compatible positive evidence can become a part of an observed subject
   assert.throws(()=>take(store,[]),{code:'CAPABILITY_INVALID'})
   assert.throws(()=>take(store,[part('one',proof)],{expectedGraphHash:'0'.repeat(64)}),{code:'ONTOLOGY_CHANGED_SINCE'})
   assert.equal(store.status().graphHash,old)
-  const now=take(store,[part('one',proof)])
+  const absent=record({...observed,state:'no',aspect:'trust'})
+  const unknown=record({...observed,state:'unknown',aspect:'execution'})
+  const now=take(store,[part('one',proof),part('two',absent),part('three',unknown)])
+  assert.deepEqual(projectWikiReaderGraph(wikiGraph(store)).readerEvidence.filter(r=>r.snapshotId===now.snapshotId)
+    .map(r=>r.state),['yes','no','unknown'])
   assert.throws(()=>take(store,[part('one',proof)],{concept:'other'}),{code:'CAPABILITY_UNAVAILABLE'})
   assert.throws(()=>store.applySnapshotCreate({mode:'present',subject:{existingId:now.subjectId},components:[],
     body:'Prose cannot constitute an observation.',provenance:{confirmationId:'unmeasured'},expectedGraphHash:now.graphHash}),{code:'ONTOLOGY_CHANGE_REFUSED'})
@@ -1071,6 +1633,60 @@ function assertPlanMatches(view, expected) {
   }
   assert.equal(JSON.stringify(view).match(/"planMatch":/g)?.length??0,expected.length)
 }
+
+test('a planned role distinguishes absent, unresolved and missing evidence without changing positive counts',t=>{
+  const {store,record}=fixture(t)
+  const at='2024-04-01T00:00:00.000Z'
+  const roles=['found','absent','unknown','missing','different','earlier','inspected']
+  const spec=key=>({target:key,aspect:key==='inspected'?'execution':'presence'})
+  const planned=roles.map(key=>part(key,record({...roadmap,...spec(key)})))
+  const plan=take(store,planned,{timeSlice:'future'})
+  const check=(map,expected)=>{
+    const future=map.snapshots.find(s=>s.id===plan.id)
+    const annotations=new Map(map.readerEvidence.map(e=>[e.refId,e]))
+    const frame=readerFrame(JSON.parse(JSON.stringify(map)),plan)
+    for (const role of roles) {
+      const ref=future.rootRef+'.'+role
+      const state=expected[role]??'unobserved'
+      assert.equal(annotations.get(ref).planStatus,state,role)
+      assert.equal(frame.byKey.get('part:'+ref).proof.planStatus,state,role)
+    }
+    assert.ok(map.readerEvidence.filter(e=>e.kind==='observation').every(e=>!Object.hasOwn(e,'planStatus')))
+    assert.deepEqual(frame.planComparison,future.planComparison)
+    return frame
+  }
+  const before=projectWikiReaderGraph(wikiGraph(store))
+  assert.equal(check(before,{}).planComparison,undefined)
+  const actual=(key,patch={})=>({key,observation:row({...observed,...spec(key),at,state:'no',...patch})})
+  const current=take(store,[actual('absent'),actual('found',{state:'yes'}),actual('unknown',{state:'unknown'}),
+    actual('different',{version:'1.4'}),actual('earlier',{at:row().at}),actual('inspected')])
+  const map=projectWikiReaderGraph(wikiGraph(store))
+  const frame=check(map,{found:'matched',absent:'verified_absent'})
+  assert.deepEqual(frame.planComparison,{observedAt:at,matched:1,total:7,relationsMatched:0,relationsTotal:0})
+  assert.equal(frame.planPairs.length,1)
+  assertPlanMatches(map,[map.snapshots.find(s=>s.id===plan.id).rootRef+'.found'])
+  assert.doesNotMatch(JSON.stringify(store.readGraph()),/planStatus|planComparison|planMatch/)
+  const forged=structuredClone(map)
+  const entry=forged.readerEvidence.find(e=>e.snapshotId===plan.snapshotId && e.target==='unknown')
+  entry.planStatus='verified_absent'
+  assert.notEqual(readerFrame(forged,plan).byKey.get('part:'+entry.refId).proof.planStatus,'verified_absent')
+  store.revertChange(current.changeId)
+  assert.deepEqual(projectWikiReaderGraph(wikiGraph(store)),before)
+})
+
+test('a zero-match comparison can verify absence only on an eligible path',t=>{
+  const {store,record}=fixture(t)
+  const wanted=record(roadmap), at='2024-03-01T00:00:00.000Z'
+  const parts=e=>[part('parent',e),part('nested',e,'parent')]
+  const plan=take(store,parts(wanted),{timeSlice:'future'})
+  take(store,parts(record({...observed,at,state:'no'})))
+  const map=projectWikiReaderGraph(wikiGraph(store))
+  assertPlanMatches(map,[])
+  const frame=readerFrame(map,plan)
+  assert.deepEqual(frame.planComparison,{observedAt:at,matched:0,total:2,relationsMatched:0,relationsTotal:0})
+  assert.equal(frame.planPairs,undefined)
+  assert.deepEqual(frame.parts.map(p=>p.proof.planStatus),['verified_absent','unobserved'])
+})
 
 test('only the public plan snapshot compares the later machine, OS, Codex stages and runtime without closing the plan',t=>{
   const {store,record}=fixture(t)
@@ -1708,7 +2324,7 @@ test('a refused composition leaves no partial observations or history',t=>{
     [{...next,evidenceId:old.id}],
     [{...next,observation:row()}],
     [{...next,observation:{...next.observation,environment:'simulation'}}],
-    [{...next,observation:{...next.observation,state:'no'}}],
+    [{...next,observation:{...next.observation,state:'invalid'}}],
     [{...next,observation:{...next.observation,version:'checkout',source:'manifest',sourceHash:'f'.repeat(64)}}],
   ]
   for(const parts of rejected) {

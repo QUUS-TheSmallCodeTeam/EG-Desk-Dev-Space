@@ -761,7 +761,8 @@ test('Wave 2: 20% zoom landmarks avoid duplicate protected-page label and mid-se
 test('Wave 2: Memo card supports Enter-to-ask and Cmd/Ctrl+S immediate save with IME guard', () => {
   const memoSection = extractSection('    const textarea = el(\'textarea\', {', '    const askRow = el(\'div\', { class: \'egd-memo-ask\'');
   assert.match(memoSection, /\(ev\.metaKey \|\| ev\.ctrlKey\) && ev\.key\?\.toLowerCase\?\.\(\) === 's' && !ev\.isComposing/);
-  assert.match(memoSection, /boardDoneNotice\('메모를 저장했습니다\.'\)/);
+  assert.match(memoSection, /persistDeskSession\(\{ reason: 'explicit' \}\)/);
+  assert.doesNotMatch(memoSection, /boardDoneNotice/);
   assert.match(memoSection, /testid: 'memo-ask-question'[\s\S]{0,600}ev\.key !== 'Enter' \|\| ev\.isComposing[\s\S]{0,600}askButton\.click\(\)/);
 });
 
@@ -1392,7 +1393,7 @@ test('Wave 5: Settings Agent form & delete confirm support IME-safe Escape/Cmd+S
 
 test('Wave 6: Memo close flushes pending draft before reopen snapshot and Bridge connect avoids doomed EventSource when offline', () => {
   // 1. Memo card defines _flushMemoDraft and closeCanvasCard flushes it before reopenKeep
-  const memoSrc = extractSection('  function spawnMemoCard(options = {}) {', '  function spawnMemoFromDock() {');
+  const memoSrc = extractSection('  function spawnMemoCard(options = {}) {', '  function spawnMemoFromDock(');
   assert.match(memoSrc, /root\._flushMemoDraft = \(\) => \{\s*if \(saveTimer\) \{ clearTimeout\(saveTimer\); saveTimer = 0; \}\s*try \{ stageText\(\); \} catch \{\}\s*\};/);
   assert.match(memoSrc, /shell\.registerCleanup\(\(\) => \{[\s\S]{0,200}root\._flushMemoDraft\?\.\(\);/);
   const closeSrc = extractSection('  function closeCanvasCard(', '  function installEmergencyStopShortcut() {');
@@ -1441,7 +1442,7 @@ test('Wave 7: Korean IME (isComposing / keyCode 229) guards all text-input Enter
   const saveAsSrc = extractSection("class: 'egd-agenda-close-field'", "class: 'egd-agenda-close-panel'");
   assert.match(saveAsSrc, /if \(ev\.isComposing \|\| ev\.keyCode === 229 \|\| ev\.key !== 'Enter'\) return;/);
   assert.match(saveAsSrc, /if \(ev\.isComposing \|\| ev\.keyCode === 229 \|\| ev\.key !== 'Escape'\) return;/);
-  const memoSrc = extractSection('  function spawnMemoCard(options = {}) {', '  function spawnMemoFromDock() {');
+  const memoSrc = extractSection('  function spawnMemoCard(options = {}) {', '  function spawnMemoFromDock(');
   assert.match(memoSrc, /testid: 'memo-reply-input'[\s\S]{0,180}ev\.key !== 'Enter' \|\| ev\.isComposing \|\| ev\.keyCode === 229 \|\| ev\.shiftKey/);
   assert.match(surfaceSource, /testid: 'settings-decision-key'[\s\S]{0,220}event\.key === 'Enter' && !event\.isComposing && event\.keyCode !== 229/);
   assert.match(surfaceSource, /testid: 'settings-decision-gemini-key'[\s\S]{0,220}event\.key === 'Enter' && !event\.isComposing && event\.keyCode !== 229/);

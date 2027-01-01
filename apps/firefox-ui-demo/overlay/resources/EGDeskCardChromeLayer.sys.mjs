@@ -332,6 +332,8 @@ export function buildCardChromeLookOffCss() {
     `${P}:not(.egd-initial-browser-focus) #egd-canvas-layer > .egd-browser-card[data-egd-browser-presentation]:not(.egd-card-collapsed, .egd-side-dock-card) > .egd-card-header > .egd-desk-window-toolbar .egd-card-omnibox-icon *|*.egd-ui-icon { width: 13px; height: 13px; }`,
     `${P}:not(.egd-initial-browser-focus) #egd-canvas-layer > .egd-browser-card[data-egd-browser-presentation]:not(.egd-card-collapsed, .egd-side-dock-card) > .egd-card-header > .egd-desk-window-toolbar .egd-card-security { font-size: var(--egd-text-2xs); }`,
     `${P}:not(.egd-initial-browser-focus) #egd-canvas-layer > .egd-browser-card[data-egd-browser-presentation]:not(.egd-card-collapsed, .egd-side-dock-card) > .egd-card-header > .egd-desk-window-progress { flex-basis: 2px; }`,
+    `${P} .egd-card-chrome-bar > .egd-card-chrome-origin { flex: 0 999 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: var(--egd-font); font-size: var(--egd-text-sm); font-weight: 500; color: var(--egd-on-surface-variant); }`,
+    `${P} .egd-card-chrome-item:is([data-chrome-density="tight"], [data-narrow="1"], [data-chrome-low-zoom="rail"]) > .egd-card-chrome-bar > .egd-card-chrome-origin { display: none; }`,
     `${P} .egd-card-chrome-bar > .egd-desk-window-board { flex: 0 999 auto; min-width: 0; max-width: 96px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: var(--egd-font); font-size: var(--egd-text-sm); font-weight: 500; color: var(--egd-on-surface-variant); text-align: right; cursor: default; }`,
     `${P} .egd-card-chrome-bar > .egd-desk-window-board-menu { flex: 0 0 auto; height: 22px; min-height: 22px; max-height: 22px; max-width: 120px; padding: 0 6px; gap: 2px; border: none; border-radius: var(--egd-radius-xs); background: transparent; color: var(--egd-on-surface-variant); font-family: var(--egd-font); font-size: var(--egd-text-sm); font-weight: 500; line-height: 1; opacity: 1; cursor: pointer; }`,
     `${P} .egd-card-chrome-bar > .egd-desk-window-board-menu:is(:hover, [aria-expanded="true"]) { background: var(--egd-hover); color: var(--egd-on-surface); }`,
@@ -1894,8 +1896,8 @@ class CardChromeEntryMap extends Map {
 // The names on the canvas (of a frame, of a card seen from far away) stand close over a card, and the resize zones round a card reach up to 10px out
 // of it, over the lower part of the name. Where a name is drawn the pointer is the name's: the zones on that spot let it through until it has left
 // the name. Beside the name they work as before. So too for the round point on an edge a line is drawn from: its outer half lies under a zone, and
-// where the point is seen a press takes the point, not the size of the card.
-const CANVAS_NAME_SELECTOR = '.egd-card-far-name, .egd-entity-frame-header, .egd-desk-port';
+// where the point is seen a press takes the point, not the size of the card. And for a button of the card behind that is seen beside the edge.
+const CANVAS_NAME_SELECTOR = '.egd-card-far-name, .egd-entity-frame-header, .egd-desk-port, .egd-canvas-card :is(button, [role="button"])';
 export function letNamesThroughResizeZones({ doc, win, host, isBusy = () => false }) {
   const open = new Set();
   let point = null; // the point the pointer went out over: it stays drawn, though the pointer is not on its card any more
@@ -2711,7 +2713,7 @@ export function createCardChromeLayerController({
     }
     if (ev.shiftKey && !ev.altKey && !ev.ctrlKey && !ev.metaKey) return;
     if (card.classList?.contains?.('egd-card-fullscreen') || card.classList?.contains?.('egd-card-focus-split-secondary') || (card.id && (state?.cardFullscreen?.cardId === card.id || state?.cardFullscreen?.split?.cardId === card.id))) {
-      focusCard?.(card, { skipClearance: true });
+      focusCard?.(card, { skipClearance: true, userSelection: ev.isTrusted === true });
       return;
     }
     if (activeDrag || activeResize) endActivePointerOp(false, { schedule: false });
@@ -2723,7 +2725,7 @@ export function createCardChromeLayerController({
       && selectedCardsNow.length > 1
       && selectedCardsNow.includes(card),
     );
-    focusCard?.(card, preserveMultiSelection ? { skipClearance: true, preserveMultiSelection: true } : { skipClearance: true });
+    focusCard?.(card, { skipClearance: true, ...(preserveMultiSelection ? { preserveMultiSelection } : {}), userSelection: ev.isTrusted === true });
     const left = parseNum(card.offsetLeft, parseNum(card.style?.left, 0));
     const top = parseNum(card.offsetTop, parseNum(card.style?.top, 0));
     activeDrag = {
@@ -2760,7 +2762,7 @@ export function createCardChromeLayerController({
     if (card.classList?.contains?.('egd-card-fullscreen') || card.classList?.contains?.('egd-card-focus-split-secondary') || (card.id && (state?.cardFullscreen?.cardId === card.id || state?.cardFullscreen?.split?.cardId === card.id))) return;
     if (card.classList?.contains?.('egd-card-collapsed')) return;
     if (activeDrag || activeResize) endActivePointerOp(false, { schedule: false });
-    focusCard?.(card, { skipClearance: true });
+    focusCard?.(card, { skipClearance: true, userSelection: ev.isTrusted === true });
     const style = typeof win?.getComputedStyle === 'function' ? win.getComputedStyle(card) : null;
     const { width, height } = measureResizeStartCssSize(card, style, { width: 320, height: 250 });
     const { left, top } = measureResizeStartCssOrigin(card, style);
@@ -3237,7 +3239,7 @@ export function createCardChromeLayerController({
           slot.addEventListener('mousedown', (ev) => {
             if (ev.button !== 0) return;
             const liveCard = doc.getElementById?.(card.id) || card;
-            if (liveCard?.isConnected) focusCard?.(liveCard, { skipClearance: true });
+            if (liveCard?.isConnected) focusCard?.(liveCard, { skipClearance: true, userSelection: ev.isTrusted === true });
           });
           entry.item.insertBefore(slot, entry.bar.nextSibling || null);
           entry.subbarSlot = slot;
@@ -3337,7 +3339,7 @@ export function createCardChromeLayerController({
       const liveCard = doc.getElementById?.(card.id) || card;
       if (!liveCard?.isConnected) return;
       if (ev.target?.closest?.('button, .egd-minimized-tile-btn, [data-no-window-drag]')) {
-        focusCard?.(liveCard, { skipClearance: true });
+        focusCard?.(liveCard, { skipClearance: true, userSelection: ev.isTrusted === true });
         return;
       }
       startDragForCard(liveCard, ev);
@@ -3558,6 +3560,20 @@ export function createCardChromeLayerController({
       entry.cache.title = title;
       entry.titleEl.textContent = title;
       entry.titleEl.title = title;
+    }
+    // A past card can be reopened by an agent, and a user's card can be
+    // moved by one. Only a newly placed card has this provenance.
+    const placed = card._agentMark?.placement === 'new';
+    if (placed && !entry.originEl) {
+      const origin = doc.createElement('span');
+      origin.className = 'egd-card-chrome-origin';
+      origin.textContent = 'AI가 놓음';
+      origin.setAttribute('data-chrome-drag', '1');
+      entry.bar.insertBefore(origin, entry.actionsEl);
+      entry.originEl = origin;
+    } else if (!placed && entry.originEl) {
+      entry.originEl.remove();
+      entry.originEl = null;
     }
     for (const { btn, spec } of entry.buttons.values()) {
       const source = card.querySelector?.(spec.selector) || null;
@@ -5509,7 +5525,7 @@ export function createCardChromeLayerController({
     const card = ev.target?.closest?.('.egd-canvas-card');
     if (!card || !card.isConnected || !card.classList?.contains?.('egd-card-collapsed')) return;
     if (card.getAttribute?.('data-egd-min-tile-host') !== 'hidden') return;
-    focusCard?.(card, { skipClearance: true });
+    focusCard?.(card, { skipClearance: true, userSelection: ev.isTrusted === true });
     scheduleSync();
   };
   const connectHybridListeners = () => {

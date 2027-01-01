@@ -430,6 +430,13 @@ async function publicDeviceFrames(observedAt, revise = () => ({}), arrangeObserv
 
 const deviceRoles = ['host-a', 'os-a', 'host-b', 'os-b'];
 
+// Each planned role's published result. A part without one is undefined.
+function planStatuses(graph, frame) {
+  const { rootRef } = graph.snapshots.find(s => s.status === 'planned');
+  return deviceRoles.map(role => frame.byKey.get('part:' + rootRef + '.' + role)?.proof.planStatus);
+}
+const hasPlanStatus = frame => frame.parts.some(p => Object.hasOwn(p.proof, 'planStatus'));
+
 function assertDevicePairs(graph, reader, roles) {
   const [now, plan] = reader.timeline;
   const planned = graph.snapshots.find(s => s.status === 'planned');
@@ -437,7 +444,11 @@ function assertDevicePairs(graph, reader, roles) {
   const marked = graph.readerEvidence.filter(row => Object.hasOwn(row, 'planMatch'));
   assert.ok(marked.every(row => row.planMatch === true && row.snapshotId === planned.snapshotId));
   assert.deepEqual(marked.map(row => row.refId).sort(), roles.map(role => planned.rootRef + '.' + role).sort());
-  assert.ok(!Object.hasOwn(now, 'planPairs'));
+  assert.ok(!Object.hasOwn(now, 'planPairs') && !hasPlanStatus(now));
+  for (const part of plan.parts) {
+    const role = part.itemKey.slice(('part:' + planned.rootRef + '.').length);
+    assert.equal(part.proof.planStatus, roles.includes(role) ? 'matched' : 'unobserved', role);
+  }
   if (!roles.length) {
     assert.ok(!Object.hasOwn(plan, 'planPairs'));
     return;
@@ -525,7 +536,7 @@ test('MapV2 limits plan concept names to public active device plans with valid t
     assert.equal(part.readerProof.name, graph.readerOnly ? T.checkName(T.scope[row.environment], T.aspect[row.aspect]) : '', String(edit));
   };
   for (const patch of [{ source: 'device' }, { provider: 'other' }, { aspect: 'execution' }, { state: 'unknown' },
-    { environment: 'session' }, { timeSlice: 'past' }, { stale: true }, { private: true }, { feature: 'other' },
+    { environment: 'session' }, { timeSlice: 'past' }, { stale: true }, { feature: 'other' },
     { target: 'mac15-4-extra' }]) check('host-a', row => Object.assign(row, patch));
   check('host-a', (row, occ) => { occ.layer = 'virtual'; });
   check('os-a', (row, occ) => { occ.layer = 'physical'; });
@@ -535,6 +546,109 @@ test('MapV2 limits plan concept names to public active device plans with valid t
   check('os-a', (row, occ, plan) => { plan.status = 'cancelled'; plan.timeSlice = 'past'; });
   check('os-a', (row, occ, plan, graph) => { graph.private = true; });
   check('os-a', (row, occ, plan, graph) => { graph.readerOnly = false; });
+});
+
+// The proof of one device part becomes the inspection of this checkout's Claude settings.
+async function claudeSettingsGraph(patch = {}) {
+  const graph = await publicDeviceFrames(devicePlanAt);
+  const snapshot = graph.snapshots.find(s => s.timeSlice === 'present');
+  const refId = snapshot.rootRef + '.os-b';
+  const row = graph.readerEvidence.find(r => r.refId === refId);
+  Object.assign(row, { provider: 'claude', feature: 'hooks', target: 'workspace-settings', version: 'checkout',
+    source: 'inspection', aspect: 'declaration', environment: 'workspace' }, patch);
+  const read = () => {
+    const topic = MapV2.buildOntologyWorldModel(graph).subjects.find(s => s.id === snapshot.subjectId);
+    return topic.snapshots.find(s => s.snapshotId === snapshot.snapshotId).parts.all;
+  };
+  return { graph, row, refId, read, part: () => read().find(p => p.refId === refId) };
+}
+
+test('MapV2 gives a proof row the Claude role only when the row is an inspection of the Claude settings', async () => {
+  const T = MapV2.ONTOLOGY_HUMAN_MAP_TEXT.reader;
+  // The bridge sends no role. The same name on a genuine row changes nothing.
+  const genuine = (await claudeSettingsGraph()).part().readerProof;
+  assert.deepEqual([genuine.role, genuine.verified, genuine.name, genuine.result],
+    ['claude', true, T.hookSetting('Claude'), T.declared]);
+  assert.deepEqual((await claudeSettingsGraph({ role: 'claude' })).part().readerProof, genuine);
+  // A changed file is still a file that was inspected. It loses the role, not its reading.
+  const stale = (await claudeSettingsGraph({ role: 'claude', stale: true })).part().readerProof;
+  assert.deepEqual([stale.role, stale.stale, stale.verified], ['', true, false]);
+  const others = Object.keys(T.proofSource).filter(source => source !== 'inspection');
+  assert.ok(others.includes('manifest') && others.includes('runtime') && others.includes('roadmap'));
+  for (const patch of [...others.map(source => ({ source })), { source: undefined }, { provider: 'codex' },
+    { provider: 'antigravity' }, { provider: 'apple' }, { target: 'egdesk-dev-wiki' }, { target: 'codex-wiki-hooks', aspect: 'trust' },
+    { aspect: 'activation' }, { feature: 'computer' }, { environment: 'session' }, { environment: 'simulation' }]) {
+    const forged = await claudeSettingsGraph({ role: 'claude', ...patch });
+    const before = structuredClone(forged.graph);
+    assert.equal(forged.part().readerProof, null, JSON.stringify(patch));
+    assert.equal(forged.read().filter(p => p.readerProof).length, 3, 'the other parts keep their proof');
+    assert.deepEqual(forged.graph, before);
+    // Without the forged name the row is read as what it is, and that is never Claude's settings.
+    delete forged.row.role;
+    assert.notEqual(forged.part().readerProof?.role, 'claude', JSON.stringify(patch));
+  }
+});
+
+test('MapV2 reads nothing from a private proof row and nothing from a private statement in it', async () => {
+  const marks = [{ hidden: true }, { private: true }, { secret: true }, { redacted: true }, { scope: 'agent' }, { ownerAgentId: 'one' },
+    { agentProfileId: 'one' }, { provenance: { source: 'chat' } }, { workspace: 'one' }, { wikiWorkspace: 'one' },
+    { workspaceId: 'one' }, { sourceHash: 'private-canary' }, { sourcePath: 'private-canary' }];
+  for (const mark of marks) for (const role of [{}, { role: 'claude' }]) {
+    const { graph, refId, read, part } = await claudeSettingsGraph({ ...mark, ...role });
+    // A public copy of the row must not stand in for the withheld one.
+    for (const copies of [0, 1]) {
+      if (copies) graph.readerEvidence.push({ ...graph.readerEvidence.find(r => r.refId === refId), [Object.keys(mark)[0]]: undefined });
+      assert.equal(part().readerProof, null, JSON.stringify(mark));
+      assert.equal(read().filter(p => p.readerProof).length, 3, JSON.stringify(mark));
+      assert.doesNotMatch(JSON.stringify(MapV2.buildOntologyWorldLoopModel(graph)), /private-canary/);
+    }
+  }
+  const statement = { kind: 'document_claim', source: 'readme', aspect: 'declaration', state: 'no', at: devicePlanAt,
+    stale: false, timeSlice: 'present', environment: 'workspace' };
+  const told = async (...statements) => (await claudeSettingsGraph({ statements })).part().readerProof.statements.length;
+  assert.equal(await told(statement), 1);
+  for (const mark of [...marks, { prohibited: true }]) assert.equal(await told({ ...statement, ...mark }, statement), 1, JSON.stringify(mark));
+});
+
+test('MapV2 collects a forbidden proof row and takes its part out of the reader', async () => {
+  const clean = await claudeSettingsGraph();
+  assert.deepEqual(MapV2.collectProhibitedRecords(clean.graph), { ids: new Set(), entries: [], hasProhibited: false });
+  assert.equal(clean.read().length, 5);
+  for (const mark of [{ prohibited: true }, { forbidden: true }, { forbid: true }, { doNotRemember: true },
+    { memoryPolicy: 'do_not_remember' }, { type: 'prohibition' }]) for (const role of [{}, { role: 'claude' }]) {
+    const { graph, refId, read } = await claudeSettingsGraph({ ...mark, ...role });
+    const before = structuredClone(graph);
+    const collected = MapV2.collectProhibitedRecords(graph);
+    assert.deepEqual(collected, { ids: new Set([refId]), entries: [], hasProhibited: true }, JSON.stringify(mark));
+    // Neither the row nor a public copy of it remains, and the other parts stay as they were.
+    graph.readerEvidence.push({ ...graph.readerEvidence.find(r => r.refId === refId), ...Object.fromEntries(Object.keys(mark).map(k => [k, undefined])) });
+    for (const filtered of [MapV2.filterProhibitedGraph(graph), MapV2.filterProhibitedGraph(graph, collected.ids)]) {
+      assert.ok(![...filtered.readerEvidence, ...filtered.occurrences].some(r => r.refId === refId), JSON.stringify(mark));
+    }
+    graph.readerEvidence.pop();
+    assert.deepEqual(read().map(p => p.refId), clean.read().map(p => p.refId).filter(ref => ref !== refId));
+    assert.equal(read().filter(p => p.readerProof).length, 3);
+    assert.deepEqual(graph, before);
+  }
+  // A row without a place still marks the graph, and a list that is no list is passed over.
+  const { graph } = clean;
+  graph.readerEvidence.push({ prohibited: true });
+  assert.deepEqual(MapV2.collectProhibitedRecords(graph), { ids: new Set(), entries: [], hasProhibited: true });
+  assert.equal(MapV2.filterProhibitedGraph(graph).readerEvidence.length, 8);
+  for (const readerEvidence of [null, 'rows', {}]) {
+    assert.equal(MapV2.collectProhibitedRecords({ ...graph, readerEvidence }).hasProhibited, false);
+  }
+});
+
+test('MapV2 names each reason that the development wiki did not open and what to do about it', () => {
+  const T = MapV2.ONTOLOGY_HUMAN_MAP_TEXT.reader;
+  assert.deepEqual(Object.fromEntries(Object.entries(T).filter(([key]) => key.startsWith('sourceFailed'))), {
+    sourceFailed: '개발 위키를 열 수 없어요.',
+    sourceFailedOffline: 'EG-Desk 연결 프로그램이 답하지 않아요. 켜져 있는지 확인하고 다시 시도해 주세요.',
+    sourceFailedAuth: '이 Firefox 프로필의 연결 권한을 확인할 수 없어요. 프로필을 확인하고 다시 시도해 주세요.',
+    sourceFailedBusy: '다른 작업이 개발 위키를 쓰고 있어요. 잠시 후 다시 시도해 주세요.',
+    sourceFailedStorage: '개발 위키 저장소를 읽기 전용으로 열지 못했어요. 다시 시도해도 같으면 저장소를 확인해 주세요.',
+  });
 });
 
 test('MapV2 public reader copies the helper comparison only to the open plan without changing its basis or history', async () => {
@@ -556,30 +670,65 @@ test('MapV2 public reader copies the helper comparison only to the open plan wit
     assert.equal(plan.basis, null);
     assert.deepEqual(plan.planComparison, expected);
     assert.notEqual(plan.planComparison, input.planComparison);
+    assert.deepEqual(planStatuses(graph, plan), ['matched', 'matched', 'matched', 'matched']);
     assertDevicePairs(graph, reader, deviceRoles);
     const active = read(graph, { hideSuperseded: true });
     assert.deepEqual(active.timeline[1].planComparison, expected);
     assertDevicePairs(graph, active, deviceRoles);
     const future = read(graph, { sliceFilter: 'future' }).timeline[0];
     assert.ok(!Object.hasOwn(future, 'planComparison') && !Object.hasOwn(future, 'planPairs'));
+    assert.equal(future.parts.length, 4);
+    assert.ok(!hasPlanStatus(future), 'a plan shown alone has no measurement to match');
     for (const query of ['local-workspace', 'macos']) {
       const result = build(graph, { query });
       assert.ok(result.focusedTopic);
       for (const frame of result.focusedTopic.reader?.timeline || []) {
-        assert.ok(!Object.hasOwn(frame, 'planComparison') && !Object.hasOwn(frame, 'planPairs'));
+        assert.ok(!Object.hasOwn(frame, 'planComparison') && !Object.hasOwn(frame, 'planPairs') && !hasPlanStatus(frame));
       }
     }
     plan.planComparison.matched = 0;
     plan.planPairs[0].planned = 'changed-in-view';
+    plan.parts[0].proof.planStatus = 'changed-in-view';
     assert.deepEqual(graph, original);
     delete plan.planComparison;
     delete plan.planPairs;
+    for (const part of plan.parts) delete part.proof.planStatus;
+    // The helper's marks stay in the graph. Without a comparison to check
+    // them against, the reader must publish neither a pair nor a match.
     const without = structuredClone(graph);
     delete without.snapshots.find(s => s.status === 'planned').planComparison;
+    assert.deepEqual(without.readerEvidence.filter(row => row.kind === 'plan').map(row => row.planStatus),
+      ['matched', 'matched', 'matched', 'matched']);
+    assert.ok(!hasPlanStatus(read(without).timeline[1]));
     assert.deepEqual(reader, read(without));
-    for (const row of without.readerEvidence) delete row.planMatch;
+    for (const row of without.readerEvidence) {
+      delete row.planMatch;
+      delete row.planStatus;
+    }
     assert.deepEqual(reader, read(without));
   }
+});
+
+test('MapV2 keeps a verified result out of every view that hides the measurement', async () => {
+  const graph = await publicDeviceFrames(deviceObservedAt, (target, planned) =>
+    !planned && target === 'mac15-4' ? { state: 'no' } : {});
+  const original = structuredClone(graph);
+  for (const build of [MapV2.buildOntologyHumanModel, MapV2.buildOntologyWorldLoopModel]) {
+    const read = options => build(graph, options).focusedTopic.reader.timeline;
+    const [now, plan] = read();
+    assert.deepEqual(plan.planComparison,
+      { observedAt: deviceObservedAt, matched: 2, total: 4, relationsMatched: 1, relationsTotal: 1 });
+    assert.deepEqual(planStatuses(graph, plan), ['verified_absent', 'unobserved', 'matched', 'matched']);
+    assert.ok(!hasPlanStatus(now));
+    // Missing evidence was already stated by the helper. A match and an
+    // absence each need the measurement, whatever was built before.
+    const [alone] = read({ sliceFilter: 'future' });
+    assert.deepEqual(planStatuses(graph, alone), [undefined, 'unobserved', undefined, undefined]);
+    assert.deepEqual(planStatuses(graph, read({ hideSuperseded: true })[1]),
+      ['verified_absent', 'unobserved', 'matched', 'matched']);
+    assert.ok(read({ sliceFilter: 'present' }).every(frame => !hasPlanStatus(frame)));
+  }
+  assert.deepEqual(graph, original);
 });
 
 test('MapV2 pairs two unversioned computer models and their versioned OS roles without assigning device identity', async () => {
@@ -676,6 +825,8 @@ function assertCountsOnly(graph, expected, message) {
   const [now, plan] = MapV2.buildOntologyWorldLoopModel(graph).focusedTopic.reader.timeline;
   assert.deepEqual(plan.planComparison, expected, message);
   assert.ok(!Object.hasOwn(plan, 'planPairs') && !Object.hasOwn(now, 'planPairs'), message);
+  // Counts that cannot name an occurrence cannot settle one either.
+  assert.ok(!hasPlanStatus(now) && plan.parts.every(p => [undefined, 'unobserved'].includes(p.proof.planStatus)), message);
 }
 
 test('MapV2 retains the five-field comparison without accepting missing, copied or malformed marks', async () => {

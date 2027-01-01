@@ -716,7 +716,7 @@ test('W15-05 [P1]: restoreDeskSession calls syncZoomLod, persists expandedSpatia
 // ---------------------------------------------------------------------------
 test('W15-06 [P2]: Wave 15 CSS keeps #egd-board-notice clear of #egd-desk-minimap and #egd-first-entry-notice at 1440x900 & 1024x640', () => {
   const w15Css = sliceBetween(surfaceCss, '/* -- Wave 15 Overlay Fixes BEGIN -- */', '/* -- Wave 15 Overlay Fixes END -- */');
-  const m = w15Css.match(/:root\.egd-design-virtual:has\(#egd-desk-minimap:not\(\[hidden\]\)\)\s*#egd-board-notice#egd-board-notice\s*\{([^}]+)\}/);
+  const m = w15Css.match(/:root\.egd-design-virtual:has\(> #egd-desk-minimap:not\(\[hidden\]\)\)\s*#egd-board-notice#egd-board-notice\s*\{([^}]+)\}/);
   assert.ok(m, 'Wave 15 CSS defines #egd-board-notice clearance rule when Minimap is open');
   const body = m[1];
   const topPx = Number(body.match(/top:\s*(\d+)px;/)?.[1]);
@@ -836,7 +836,7 @@ test('W15-08 [P2]: deskTools annotate(highlight, label) renders .egd-canvas-shap
     );
     new Function(
       'safePayload', 'safeRequestedId', 'document', 'sanitizeDeskGeometry', 'createCanvasShape',
-      'updateCanvasShapeGeometry', 'serializeShapeState', 'createdShapes', 'setCreatedId',
+      'updateCanvasShapeGeometry', 'serializeShapeState', 'createdShapes', 'setCreatedId', 'hand', 'agent', 'whereLaid',
       `${body.replace(/createdId = shape\.id;/, 'setCreatedId(shape.id);')}\n`,
     )(
       { kind: 'highlight', label: '핵심 배포 경계', geometry: { x: 96, y: 1148, width: 884, height: 382 } },
@@ -848,6 +848,7 @@ test('W15-08 [P2]: deskTools annotate(highlight, label) renders .egd-canvas-shap
       serializeShapeState,
       createdShapes,
       id => { createdId = id; },
+      null, null, () => ({}),
     );
     return { shape: canvasChildren[0], serialized: createdShapes[0], createdId };
   };

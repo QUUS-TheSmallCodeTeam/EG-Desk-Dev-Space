@@ -329,7 +329,7 @@ test('P1-1: Right floating #egd-canvas-design-bar yields when #egd-hud is open (
   assert.equal(decl.display, 'none', 'design bar cleanly hides while right HUD is open');
 
   const matchingSel = yieldRule.selectors.find((s) => s.includes('#egd-hud:not(.egd-hud-hidden'));
-  assert.match(matchingSel, /^:root\.egd-design-virtual:has\(#egd-hud:not\([^)]*\.egd-hud-hidden[^)]*\)\) #egd-canvas-design-bar$/,
+  assert.match(matchingSel, /^:root\.egd-design-virtual:has\(> #egd-hud:not\([^)]*\.egd-hud-hidden[^)]*\)\) #egd-canvas-design-bar$/,
     'selector guards against closed .egd-hud-hidden so design bar remains visible when HUD is closed');
 
   // Verify base design bar rule sits earlier so the yield rule wins cascade cleanly
@@ -497,8 +497,11 @@ test('P1-4: File Card removes nested vertical scrollbars, adds ZERO @container a
   const lookStart = surfaceCss.indexOf('/* ==== EGD-DESIGN-VIRTUAL-BEGIN ====');
   const lookEnd = surfaceCss.indexOf('/* ==== EGD-DESIGN-VIRTUAL-END ==== */');
   assert.ok(lookStart > 0 && lookEnd > lookStart);
-  const lookNoComments = surfaceCss.slice(lookStart, lookEnd).replace(/\/\*[\s\S]*?\*\//g, '');
-  assert.doesNotMatch(lookNoComments, /@container\b/i, 'EGD-DESIGN-VIRTUAL must contain ZERO @container at-rules');
+  // Only the ontology reader sizes itself by container. Its block is skipped as one BEGIN/END pair; without the pair nothing is skipped.
+  const lookNoComments = surfaceCss.slice(lookStart, lookEnd)
+    .replace(/\/\* EGD-DESIGN-V9-ONTOLOGY-READER-BEGIN \*\/[\s\S]*?\/\* EGD-DESIGN-V9-ONTOLOGY-READER-END \*\//, '')
+    .replace(/\/\*[\s\S]*?\*\//g, '');
+  assert.doesNotMatch(lookNoComments, /@container\b/i, 'EGD-DESIGN-VIRTUAL outside the ontology reader must contain ZERO @container at-rules');
 
   const ctStart = surfaceCss.indexOf('/* EGD-DESIGN-V9-CANVASTOOLS-BEGIN */');
   const ctEnd = surfaceCss.indexOf('/* EGD-DESIGN-V9-CANVASTOOLS-END */');

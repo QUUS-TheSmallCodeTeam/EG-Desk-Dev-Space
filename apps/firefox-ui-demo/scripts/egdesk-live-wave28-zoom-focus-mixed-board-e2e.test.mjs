@@ -1029,6 +1029,39 @@ test(
       )
       assert.equal(ga10.defectCount, 0)
 
+      // The same board measured on the screen, without the audit: a card in the way of a line is passed over, and no label lies on it.
+      // Then the audit is asked again with that label laid on the card, which it must catch, and just over it, which covers nothing.
+      const labels10 = await firefox.callChrome((labelled, passed) => {
+        const box = el => { const r = el.getBoundingClientRect(); return { left: r.left, top: r.top, right: r.right, bottom: r.bottom, width: r.width, height: r.height } }
+        const pillOf = ([from, to]) => Array.from(document.querySelectorAll('.egd-desk-connector-pill'))
+          .find(el => (el.getAttribute('data-connector-id') || el.closest('[data-connector-id]')?.getAttribute('data-connector-id') || '').includes(`${from}-card-${to}`))
+        const collisions = () => (window.__egdesk.state.deskTools.execute('audit_visual', { cardId: passed }).result?.geometryAudit?.defects || [])
+          .filter(d => d.code === 'connector_pill_collision' && d.cardId === passed)
+        const pill = pillOf(labelled[0])
+        const card = document.getElementById(passed)
+        const boxes = labelled.map(ends => ({ ends, pill: pillOf(ends) ? box(pillOf(ends)) : null }))
+        const cards = Array.from(document.querySelectorAll('#egd-canvas-layer > .egd-canvas-card')).map(c => ({ id: c.id, rect: box(c) }))
+        const p = pill.getBoundingClientRect()
+        const c = card.getBoundingClientRect()
+        const before = pill.style.translate
+        pill.style.translate = `${Math.round(c.left + 40 - p.left)}px ${Math.round(c.top + 40 - p.top)}px`
+        const onCard = collisions()
+        pill.style.translate = `${Math.round(c.left + 40 - p.left)}px ${Math.round(c.top - 8 - p.bottom)}px`
+        const overCard = collisions()
+        pill.style.translate = before
+        return { edgeBar: document.documentElement.getAttribute('data-egd-edge-context-bar'), boxes, cards, onCard, overCard }
+      }, [[memoId, graphId], [graphId, barId], [barId, quadId]], barId)
+      assert.equal(labels10.edgeBar, '1', 'The bar of the chosen card is at the top of the Desk, so no bar stands over a card')
+      for (const { ends, pill } of labels10.boxes) {
+        assert.ok(pill && pill.width > 0, `The line ${ends.join(' -> ')} must show its label`)
+        for (const { id, rect } of labels10.cards) {
+          if (ends.includes(id)) continue
+          assert.equal(rectOverlapAreaPx2(pill, rect), 0, `The label of ${ends.join(' -> ')} must not lie on ${id}: ${JSON.stringify({ pill, rect })}`)
+        }
+      }
+      assert.equal(labels10.onCard.length, 1, 'A label laid on a card MUST be caught')
+      assert.deepEqual(labels10.overCard, [], 'A label 8px over a card covers nothing and MUST NOT be reported')
+
       // 3) Medium zoom-out at zoom = 0.75
       await setCenteredCameraZoom(firefox, 0.75, [memoId, graphId, barId, quadId])
       const inspect075 = await callDesk('desk_inspect', {})

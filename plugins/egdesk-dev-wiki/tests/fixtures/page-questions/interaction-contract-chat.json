@@ -1,0 +1,26 @@
+[
+  {
+    "query": "그림 쪽 렌더가 깨졌다고 대화의 최종 답변까지 실패로 치워도 될까?",
+    "page": "protocol/answer-projections"
+  },
+  {
+    "query": "메모 옆의 대화방이 가장 가까우니까 질문을 거기로 자동으로 보내면 될까?",
+    "page": "protocol/canvas-memo-routing"
+  },
+  {
+    "query": "단계가 등록되는 즉시 카메라를 첫 장면으로 당겨도 돼?",
+    "page": "protocol/briefing-step-navigation"
+  },
+  {
+    "query": "같은 보드 채팅에서 두 명만 지목했는데 첨부도 같이 받게 할 수 있어?",
+    "page": "protocol/room-public-speech"
+  },
+  {
+    "query": "메모 붙여 둔 것만으로 담당자한테 질문이 가면 안 되지?",
+    "page": "protocol/canvas-memo-routing"
+  },
+  {
+    "query": "답변의 카드가 사라졌어. 설명까지 날아간 건지 링크만 깨진 건지 어떻게 보지?",
+    "page": "protocol/answer-projections"
+  }
+]

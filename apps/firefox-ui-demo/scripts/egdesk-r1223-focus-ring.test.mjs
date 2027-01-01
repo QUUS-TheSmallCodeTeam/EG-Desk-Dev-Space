@@ -32,7 +32,7 @@ const look = () => {
     }
     return { focused: document.activeElement === node, line: [s.outlineStyle, s.outlineWidth, s.outlineOffset, s.outlineColor].join(' '), glow: s.boxShadow, cut: Math.max(0, Math.round(cut * 10) / 10) };
   };
-  return { button: ring('.egd-ecb-btn'), address: ring('.egd-ecb-url-input'), firstRow: ring('.first'), lastRow: ring('.last'), name: ring('.egd-memo-anchor'),
+  return { button: ring('.egd-ecb-btn'), address: ring('.egd-ecb-url-input'), firstRow: ring('.first'), lastRow: ring('.last'), name: ring('.egd-memo-anchor'), links: ring('.egd-memo-links'),
     note: ring('.egd-memo-text'), cardAddress: ring('.egd-card-url') };
 };
 
@@ -56,7 +56,7 @@ test('the address field of the top bar, a row of the memo menu and the name on a
   const { plain, forced } = seen;
   assert.match(plain.button.line, /^solid 2px 2px /, JSON.stringify(plain.button));
   for (const [where, at] of Object.entries(plain)) assert.ok(at.focused, `${where} takes the focus`);
-  for (const where of ['address', 'firstRow', 'lastRow', 'name']) {
+  for (const where of ['address', 'firstRow', 'lastRow', 'name', 'links']) {
     assert.equal(plain[where].line, plain.button.line, `${where}: the same line at the same distance`);
     assert.equal(plain[where].cut, 0, `${where}: nothing cuts the ring`);
   }

@@ -891,8 +891,11 @@ export async function runPortableTransferFlow({ harness, result, check }, { prof
   const projection = ui.boards.find(board => board.boardId === boardId);
   const boardMenu = `${selectorForId(projection.id)} ${testid('board-menu')}`;
   let boardMenuCapture = 0;
+  // What is done less often lies one press further in; without that line the menu shows everything at once.
+  const openRest = async () => { if ((await harness.inspect(testid('board-menu-more'))).some(node => node.visible)) await click(testid('board-menu-more'), 'the rest of the Board menu'); };
   const openExport = async () => {
     await click(boardMenu, 'actual Board menu');
+    await openRest();
     const menuText = await observePortableText(harness, testid('board-export-json-canvas'));
     check('visible command explicitly exports the saved Board', portableTextVisible(menuText, '저장본을 .canvas로 내보내기…'));
     await capture(`stored-board-menu-${++boardMenuCapture}`, [{ selector: testid('board-export-json-canvas'), text: menuText.text }], await observePortableUi(harness));
@@ -954,6 +957,7 @@ export async function runPortableTransferFlow({ harness, result, check }, { prof
   ui = await waitUi(value => value.boards.some(board => board.title === missingTitle));
   const missingBoard = ui.boards.find(board => board.title === missingTitle);
   await click(`${selectorForId(missingBoard.id)} ${testid('board-menu')}`, 'native no-head Board menu');
+  await openRest();
   await click(testid('board-export-json-canvas'), 'request actual missing saved head');
   ui = await waitUi(value => value.boardDialog?.state === 'needs-save');
   await capture('board-no-saved-head-reason', [{ selector: testid('board-canvas-status'), text: ui.boardDialog.statusText }], ui);

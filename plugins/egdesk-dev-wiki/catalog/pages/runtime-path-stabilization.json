@@ -1,0 +1,75 @@
+{
+  "version": 1,
+  "about": "Firefox 첫 실행과 Windows 터미널의 확인 조건",
+  "pages": [
+    {
+      "id": "protocol/firefox-clean-profile-smoke",
+      "kind": "protocol",
+      "area": "qa",
+      "rankTier": 4,
+      "docStatus": "Locked",
+      "title": "기존 책상을 건드리지 않고 첫 실행을 확인하기",
+      "readWhen": "새 Firefox 프로필에서 Desk 첫 부팅을 확인하거나 fx-autoconfig 로더의 지문이 다른 때",
+      "aliases": [
+        "verify-clean-profile-boot",
+        "check-loader",
+        "FX_AUTOCONFIG_PIN",
+        "깨끗한 첫 실행"
+      ],
+      "summary": "고정 로더와 비어 있는 포트에서 전용 실행을 시작하고 같은 프로필과 정리까지 확인한다.",
+      "body": [
+        "- --check-loader는 fx-autoconfig 고정 커밋 dfdab56의 여덟 파일을 확인하고 앱이나 프로필을 고치지 않는다. 배포 위치를 바꿔도 커밋과 지문은 다시 확인한다.",
+        "- verify-clean-profile-boot의 --plan은 실행 없이 계획을 낸다. 실제 점검은 빈 필요 포트, 고정 로더, 사전에 설치한 Firefox·MCP·Geckodriver를 확인하고 전용 임시 프로필과 브리지를 띄운다. 구독 로그인·환경값·개인 Desk는 옮기지 않는다.",
+        "- 해당 프로필의 browser.xhtml에서 Desk와 비로그인 상태를 보고, 자신이 연 Firefox부터 닫고 브리지를 종료한 뒤 포트 해제와 JSON 영수증을 확인한다. 이미 쓰는 포트가 있으면 기존 프로세스를 빌리지 않는다. 당시 문서는 실제 첫 실행을 미검증으로 적었다."
+      ],
+      "sources": [
+        {
+          "path": "apps/firefox-ui-demo/docs/PATH_1_5_STABILIZATION.md",
+          "headings": [
+            "4. Repeatable Smoke Scripts",
+            "깨끗한 첫 실행 점검 · 로더 고정 - 2026-10-24 (RT-01·02, 묶음 1-Q 일부)"
+          ],
+          "sha256": "559d786da423feda393d693ec7f32d78e8dd9821006383fa66e5a2c73e39732c"
+        }
+      ],
+      "links": [
+        "rule/active-path",
+        "protocol/live-qa"
+      ]
+    },
+    {
+      "id": "protocol/windows-terminal-exit-proof",
+      "kind": "protocol",
+      "area": "runtime",
+      "rankTier": 4,
+      "docStatus": "Locked",
+      "title": "Windows Terminal이 정말 종료됐는지 확인하기",
+      "readWhen": "ConPTY의 셸 선택, 진행 중 끊김, 터미널 카드 종료 영수증을 고칠 때",
+      "aliases": [
+        "ConPTY",
+        "Windows Terminal worker",
+        "pty.onExit",
+        "PSModulePath"
+      ],
+      "summary": "Windows 네이티브 exit와 해당 worker 종료를 모두 받은 뒤 EXITED를 표시한다.",
+      "body": [
+        "- 제품 Windows 경로는 Node HTTP와 node-pty/ConPTY이며 세션마다 별도 worker를 둔다. 설치된 PowerShell 7을 먼저, 그다음 기본 Windows PowerShell을 쓰고 CMD는 별도 선택이다. 개발 도구가 동봉한 pwsh를 우선하지 않는다. ConPTY가 불가하면 제품 기능 실패를 표시한다.",
+        "- 자식 환경의 PSModulePath를 정리하고 사용자 레지스트리나 영구 환경 설정은 건드리지 않는다. 입력을 순서대로 쓰고 다시 재생하지 않는다. 시작 결과가 불명이면 빈 세션을 만들거나 다시 띄우지 않는다.",
+        "- 같은 세션의 native onExit와 worker 정상 닫힘이 모두 있어야 EXITED다. 문서의 명시 격리 시험은 제품 HTTP와 Windows worker를 사용했고 물리 키보드·IME·렌더한 Firefox 카드 동작은 그 범위 밖이다."
+      ],
+      "sources": [
+        {
+          "path": "apps/firefox-ui-demo/docs/PATH_1_5_STABILIZATION.md",
+          "headings": [
+            "3. Terminal / Helper Path",
+            "Windows Terminal strengthening - 2026-10-20 (KST)"
+          ],
+          "sha256": "6f9781be3ca4f9364b9a428db2d6d9f0d15c662a2ba12095925ce40c0d67c371"
+        }
+      ],
+      "links": [
+        "protocol/terminal-session-continuity"
+      ]
+    }
+  ]
+}

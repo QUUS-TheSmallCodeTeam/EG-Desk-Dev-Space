@@ -381,7 +381,7 @@ test('O7-01: buildResourceTimelineModel builds 3-band chronological stream with 
 
   const [bandPresent, bandUpcoming, bandRecent] = model.bands;
   assert.equal(bandPresent.id, 'present_physical');
-  assert.equal(bandPresent.title, '현재 실물 상태');
+  assert.equal(bandPresent.title, '현재 기기 상태');
   assert.equal(bandUpcoming.id, 'upcoming_resets_goals');
   assert.equal(bandUpcoming.title, '다가오는 초기화 · 목표');
   assert.equal(bandRecent.id, 'recent_memories');
@@ -591,9 +591,9 @@ test('O7 incomplete projected resets never inherit a saved date, balance or gene
   }
 });
 
-// ---- O7-02: 5th Pill "실물 · 시간축" UI + onLoadResourceTimeline + [현황 브리프] / [브리프로 요약] ----
+// ---- O7-02: 5th Pill "기기·사용량" UI + onLoadResourceTimeline + [현황 브리프] / [브리프로 요약] ----
 
-test('O7-02: Human Map renders 5th pill 실물 · 시간축 alongside 전체/과거/현재/미래, calls onLoadResourceTimeline, and wires [현황 브리프] & [브리프로 요약]', async (t) => {
+test('O7-02: Human Map renders 5th pill 기기·사용량 alongside 전체/과거/현재/미래, calls onLoadResourceTimeline, and wires [현황 브리프] & [브리프로 요약]', async (t) => {
   const binding = { profileId: 'a'.repeat(64), token: 'b'.repeat(64) };
   const baseGraph = {
     schemaVersion: 3,
@@ -706,20 +706,20 @@ test('O7-02: Human Map renders 5th pill 실물 · 시간축 alongside 전체/과
   const m1 = await mountWith({ withResourceBrief: true, withVisualBrief: true });
   t.after(m1.cleanup);
 
-  // Exact 4 time-slice buttons + 5th 실물 · 시간축 button right alongside
+  // Exact 4 time-slice buttons + 5th 기기·사용량 button right alongside
   const sliceBtns = m1.cardBody.querySelectorAll('[data-testid="ontology-human-slice-filter"]');
   assert.equal(sliceBtns.length, 4, 'preserves exact 4 전체/과거/현재/미래 slice buttons');
   const rtToggle = m1.cardBody.querySelector('[data-testid="ontology-human-resource-timeline-toggle"]');
-  assert.ok(rtToggle, 'renders 5th pill 실물 · 시간축');
+  assert.ok(rtToggle, 'renders 5th pill 기기·사용량');
   assert.equal(rtToggle.tagName, 'BUTTON');
-  assert.equal(rtToggle.textContent, '실물 · 시간축');
+  assert.equal(rtToggle.textContent, '기기·사용량');
   assert.equal(rtToggle.getAttribute('aria-pressed'), 'false');
 
   const humanRootBefore = m1.cardBody.querySelector('[data-testid="ontology-human-map"]');
   assert.equal(humanRootBefore.getAttribute('data-resource-timeline-active'), null, 'data-resource-timeline-active omitted before activation');
   assert.equal(humanRootBefore.dataset.resourceTimelineActive, undefined);
 
-  // Activate 실물 · 시간축
+  // Activate 기기·사용량
   clickEl(rtToggle);
   await settled();
   assert.equal(loaderCalls, 1, 'calls onLoadResourceTimeline once on activation');
@@ -734,13 +734,13 @@ test('O7-02: Human Map renders 5th pill 실물 · 시간축 alongside 전체/과
   const activeTopicTabsDuringRt = m1.cardBody
     .querySelectorAll('[data-testid="ontology-human-topic"]')
     .filter((btn) => btn.getAttribute('aria-selected') === 'true' || btn.classList.contains('egd-ontology-human-topic-active'));
-  assert.equal(activeTopicTabsDuringRt.length, 0, 'clears active topic highlight while global 실물 · 시간축 is active');
+  assert.equal(activeTopicTabsDuringRt.length, 0, 'clears active topic highlight while global 기기·사용량 is active');
 
   const bands = m1.cardBody.querySelectorAll('[data-testid="ontology-resource-timeline-band"]');
   assert.equal(bands.length, 3);
   assert.deepEqual(
     bands.map((b) => b.querySelector('[data-testid="ontology-resource-timeline-band-title"]').textContent),
-    ['현재 실물 상태', '다가오는 초기화 · 목표', '최근 기록된 기억'],
+    ['현재 기기 상태', '다가오는 초기화 · 목표', '최근 기록된 기억'],
   );
   assert.match(bands[0].textContent, /개발 맥북 프로/);
   assert.match(bands[0].textContent, /CPU 19% · RAM 55% · 디스크 여유 240GB/);
@@ -799,7 +799,7 @@ test('O7-02: Human Map renders 5th pill 실물 · 시간축 alongside 전체/과
 
 // ---- O7-03: Real GET /ontology/graph?includeResources=1 wiring + Offline Fallback ----
 
-test('O7-03: default 실물 · 시간축 loader fetches GET /ontology/graph?includeResources=1 and gracefully falls back when offline', async (t) => {
+test('O7-03: default 기기·사용량 loader fetches GET /ontology/graph?includeResources=1 and gracefully falls back when offline', async (t) => {
   const store = openFixtureStore(t, {
     schemaVersion: 3,
     nodes: [makeNode('company-server', '회사 서버')],
@@ -907,10 +907,10 @@ test('O7-03: default 실물 · 시간축 loader fetches GET /ontology/graph?incl
 
   zone.spawnOntologyMapCard({ humanMode: true });
   await settled();
-  // List-mode (목록) default load must NOT request includeResources=1 until 실물 · 시간축 is activated
+  // List-mode (목록) default load must NOT request includeResources=1 until 기기·사용량 is activated
   assert.equal(requestedUrls.some((u) => u.includes('includeResources=1')), false);
 
-  // Click 실물 · 시간축 -> calls GET /ontology/graph?includeResources=1
+  // Click 기기·사용량 -> calls GET /ontology/graph?includeResources=1
   clickEl(cardBody.querySelector('[data-testid="ontology-human-resource-timeline-toggle"]'));
   await settled();
   assert.equal(requestedUrls.some((u) => u.endsWith('/ontology/graph?includeResources=1')), true, 'requests ?includeResources=1');
@@ -1137,7 +1137,7 @@ test('O7-04: 정리 후보 N건 pill appears next to stats row, jumps directly t
   assert.equal(dupJumpBtn.textContent, '정리 후보 2건');
   assert.equal(dupJumpBtn.dataset.count, '2');
 
-  // Verify clicking 정리 후보 2건 even while inside 실물 · 시간축 jumps directly to the first duplicate subject's [합치기] banner!
+  // Verify clicking 정리 후보 2건 even while inside 기기·사용량 jumps directly to the first duplicate subject's [합치기] banner!
   clickEl(cardBody.querySelector('[data-testid="ontology-human-resource-timeline-toggle"]'));
   await settled();
   assert.ok(cardBody.querySelector('[data-testid="ontology-resource-timeline"]'));
@@ -1287,7 +1287,7 @@ test('O7-06: Band 2 goal cards display actual goal label & distinct summary (att
     'must never emit repeated subject/subject card in Band 2',
   );
 
-  // Direct open via spawnOntologyMapCard({ openResourceTimeline: true }) opens directly on 실물 · 시간축
+  // Direct open via spawnOntologyMapCard({ openResourceTimeline: true }) opens directly on 기기·사용량
   // both when spawning fresh and when switching an already-open Human Map card.
   const binding = { profileId: 'c'.repeat(64), token: 'd'.repeat(64) };
   const { fakeDoc, cardEl, cardBody, identitySlot, el } = makeFakeDomHarness({ width: 860 });
@@ -1347,7 +1347,7 @@ test('O7-06: Band 2 goal cards display actual goal label & distinct summary (att
   assert.ok(openCard);
   assert.equal(loaderCalls, 1, 'direct fresh openResourceTimeline triggers onLoadResourceTimeline once');
   const rtView = cardBody.querySelector('[data-testid="ontology-resource-timeline"]');
-  assert.ok(rtView, 'direct open renders 실물 · 시간축 immediately');
+  assert.ok(rtView, 'direct open renders 기기·사용량 immediately');
   assert.ok(rtView.textContent.includes('회사 서버 22시 배포 최종 점검'), 'DOM renders seeded goal label in Band 2');
   assert.ok(rtView.textContent.includes('포트 5432 헬스체크'), 'DOM renders distinct goal summary in Band 2');
 
@@ -1357,5 +1357,5 @@ test('O7-06: Band 2 goal cards display actual goal label & distinct summary (att
   zone.spawnOntologyMapCard({ openResourceTimeline: true });
   await settled();
   assert.equal(loaderCalls, 2, 're-opening existing card with openResourceTimeline loads timeline');
-  assert.ok(cardBody.querySelector('[data-testid="ontology-resource-timeline"]'), 'existing card switches directly to 실물 · 시간축');
+  assert.ok(cardBody.querySelector('[data-testid="ontology-resource-timeline"]'), 'existing card switches directly to 기기·사용량');
 });

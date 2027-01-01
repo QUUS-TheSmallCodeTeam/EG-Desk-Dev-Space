@@ -45,6 +45,14 @@ test('save the current empty board without capturing unrelated desk cards', () =
   assert.deepEqual(store.agendas.a.cards, []);
 });
 
+test('a Board that could not be written is said so once, and the Board stays unsaved', () => {
+  const { env, store, original } = fixture(), said = [];
+  const save = compile('saveCurrentAgendaState', { ...env, writeAgendaStoreAndSync: () => false, boardNotice: text => said.push(text) });
+  assert.equal(save(), null);
+  assert.deepEqual([said.length, said[0].startsWith('보드를 저장하지 못했습니다.')], [1, true]);
+  assert.equal(store.agendas.a, original);
+});
+
 test('a missing explicit target, closed board or nonempty unmounted board cannot be overwritten', () => {
   const { env, store, original } = fixture();
   const save = compile('saveCurrentAgendaState', env);
@@ -63,15 +71,19 @@ test('wheel over a floating panel stays there; ordinary canvas still pans', () =
     constructor(selector) { this.selector = selector; }
     closest(query) { return query.split(',').map(s => s.trim()).includes(this.selector) ? this : null; }
   }
-  const allow = Function('Element', `${source.slice(start, source.indexOf('    const wheelSession =', start))};return shouldAllowHudScroll`)(Element);
+  const allow = Function('Element', 'getComputedStyle', `${source.slice(start, source.indexOf('    const wheelSession =', start))};return shouldAllowHudScroll`)(Element, node => ({ zIndex: node.layer }));
   for (const panel of ['#egd-agenda-switcher', '.egd-board-menu', '#egd-joint-panel', '.egd-store-panel', '.egd-browser-menu', '#egd-rail-search-results', '#egd-resource-detail', '#egd-desk-minimap', '#egd-dock-menu', '#egd-proc-panel', '#egd-board-agent-ask-dialog']) {
     assert.equal(allow(new Element(panel)), true, panel);
   }
   for (const desk of ['#egd-canvas-layer', '.egd-board-region', '.egd-memo-card']) assert.equal(allow(new Element(desk)), false);
+  // The list of a file card is a panel only while it lies over the words. In a place of its own the wheel moves the Desk, as over the rest of the card.
+  const list = new Element('[data-folds]');
+  assert.equal(allow(Object.assign(list, { layer: '1' })), true);
+  assert.equal(allow(Object.assign(list, { layer: 'auto' })), false);
 });
 
 import * as SurfaceState from '../overlay/resources/EGDeskSurfaceState.sys.mjs';
-function reopen(occupied, offset, focus = false, pan = { x: 100, y: 120 }, moves = []) {
+function reopen(occupied, offset, focus = false, pan = { x: 100, y: 120 }, moves = [], raised = []) {
   const { env, store, original } = fixture();
   original.cards = [{ id: 'm', type: 'memo', geometry: { x: 35, y: 80, width: 225, height: 125 } }];
   env.ensureAgendaMeta = compile('ensureAgendaMeta', env);
@@ -81,7 +93,7 @@ function reopen(occupied, offset, focus = false, pan = { x: 100, y: 120 }, moves
     cardSeq: 0, document: { getElementById: () => null, querySelectorAll: () => occupied },
     persistentEntityGeometry: rect => rect, safeViewportWorldRect: () => ({ left: 0, top: 0, right: 1400, bottom: 900 }),
     closeAgendaSwitcher() {}, mountBoardMember() {}, restoreBoardGroups() {}, syncRestoredMemoReferences() {},
-    refreshBoardRegion() {}, selectBoardProjection() {},
+    refreshBoardRegion() {}, selectBoardProjection() {}, raiseBoardViews: views => raised.push(views),
   };
   next.refreshBoardRegion = p => ({ x: p.offset.x + 10, y: p.offset.y + 20, width: 300, height: 210 });
   next.safeViewportRect = next.safeViewportWorldRect;
@@ -116,6 +128,36 @@ test('only manual reopen reveals a distant board; visible boards keep the camera
   assert.deepEqual(moves.pop(), { x: -10, y: -20 });
   reopen([], offset, true, near, moves);
   assert.deepEqual(moves.pop(), near);
+});
+
+test('a Board opened again by hand comes to the front, and hides no card that was put down in its place meanwhile', () => {
+  const raised = [];
+  reopen([], { x: 0, y: 0 }, false, undefined, [], raised);
+  assert.equal(raised.length, 0);
+  reopen([], { x: 0, y: 0 }, true, undefined, [], raised);
+  assert.equal(raised.length, 1);
+  const card = (id, x, y, width, height, z) => ({ id, offsetWidth: width, offsetHeight: height, style: { zIndex: `${z}` }, rect: Object.freeze({ x, y, width, height, zIndex: z }) });
+  const order = (members, loose, inside = []) => {
+    let top = 50;
+    const env = { SurfaceState, persistentEntityGeometry: one => one.rect, raiseCardZ: () => ++top, state: { entityFrames: { getFrame: () => ({ cardIds: inside.map(one => one.id) }) } },
+      document: { querySelectorAll: () => loose, getElementById: id => inside.find(one => one.id === id) } };
+    for (const name of ['cardsInFoldedGroup', 'raiseInOrder']) env[name] = compile(name, env);
+    compile('raiseBoardViews', env)([...members]);
+    return [...members, ...loose, ...inside].sort((a, b) => a.style.zIndex - b.style.zIndex).map(one => one.id);
+  };
+  const page = () => card('page', 115, 117, 477, 326, 3), table = () => card('table', 662, 117, 461, 288, 4);
+  assert.deepEqual(order([page(), table()], [card('today', 202, 180, 290, 182, 9)]), ['page', 'table', 'today']);
+  assert.deepEqual(order([page(), table()], [card('peeks out', 202, 280, 290, 190, 9)]), ['peeks out', 'page', 'table'], 'what a hand can still take hold of stays where it was in the pile');
+  assert.deepEqual(order([page(), table()], [card('over both', 300, 130, 700, 200, 9)]), ['over both', 'page', 'table'], 'the ground between the two shows it');
+  assert.deepEqual(order([page(), card('note', 220, 190, 240, 160, 5)], [card('today', 202, 180, 290, 182, 9)]), ['page', 'today', 'note'], 'both can be read');
+  assert.equal(SurfaceState.isBuried({ x: 0, y: 0, width: 200, height: 100 }, [{ x: -5, y: -5, width: 120, height: 120 }, { x: 100, y: -5, width: 120, height: 120 }]), true, 'two cards together');
+  // A folded group is one thing in the pile: its cards go up with it, so it opens where it lies.
+  const strip = (x, y, z) => ({ ...card('strip', x, y, 240, 84, z), dataset: { frameId: 'g' }, classList: { contains: name => name === 'egd-entity-frame' } });
+  const inside = (id, z, more = {}) => ({ id, style: { zIndex: `${z}` }, dataset: { egdEntityFrameHidden: 'true', ...more } });
+  assert.deepEqual(order([page(), table()], [strip(160, 200, 9)], [inside('one', 7), inside('two', 9)]), ['page', 'table', 'one', 'two', 'strip']);
+  assert.deepEqual(order([page()], [strip(180, 85, 9)], [inside('one', 7), inside('two', 9)]), ['page', 'one', 'two', 'strip'], 'half of its one line is no use');
+  assert.deepEqual(order([page()], [strip(620, 200, 9)], [inside('one', 7), inside('two', 9)]), ['one', 'strip', 'two', 'page'], 'nothing of the Board lies on it');
+  assert.deepEqual(order([page()], [strip(160, 200, 9)], [inside('one', 7, { projectionId: 'other' })]), ['one', 'strip', 'page'], 'the group of another Board comes back with that Board');
 });
 
 for (const mode of ['agendaListEntries', 'perfBoardScaleAgendaEntries']) {

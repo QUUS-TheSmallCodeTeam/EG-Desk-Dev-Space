@@ -178,7 +178,8 @@ function baseService() {
 
 const nextTurn = (ms = 10) => new Promise(r => setTimeout(r, ms))
 
-test('FV1: flush does not send mid-composition IME text after awaiting savePromise', async () => {
+// Until 12/30 an open syllable was held back here. The last one of Korean is always open, so whole sentences were never written.
+test('FV1: words typed while the copy is being saved are written once that is done, a syllable still open included', async () => {
   let resolveSave
   const sentUpdates = []
   const svc = baseService()
@@ -191,14 +192,18 @@ test('FV1: flush does not send mid-composition IME text after awaiting savePromi
   await view.openRoot({ rootId: 'root1', directoryId: 'dir1', name: 'Root' })
   await view.openFile('f1')
   const editor = view.element.querySelector('.egdesk-file-editor')
+  editor.value = 'edited'
+  await view.flush()
+  sentUpdates.length = 0
   view.element.querySelector('.egdesk-file-save-button').click()
   await Promise.resolve()
   const flushPromise = view.flush()
   editor.dispatchEvent({ type: 'compositionstart' })
   editor.value = 'helloㅎ'
   resolveSave({ draft: { id: 'd-f1', fileId: 'f1', rootId: 'root1', head: 1, text: 'hello', baseText: 'hello', bufferRevision: 1, savedRevision: 1, sourceHash: 'abc', sourceRevision: 'r1', saveAsAvailable: true } })
-  await flushPromise
   assert.deepEqual(sentUpdates, [])
+  await flushPromise
+  assert.deepEqual(sentUpdates, ['helloㅎ'])
 })
 
 test('FV2: stale reconnectSource does not overwrite draftsByFile after switching files', async () => {

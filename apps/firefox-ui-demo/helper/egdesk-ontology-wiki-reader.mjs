@@ -72,6 +72,11 @@ function readPrivateDatabase(directory, name, dataDir, read) {
   return result
 }
 
+// Another connection holds the lock past busy_timeout: SQLITE_BUSY (5) and
+// SQLITE_LOCKED (6), with their extended codes. Everything else, damage and
+// permissions included, stays an unavailable store.
+const isLocked = error => error?.code === 'ERR_SQLITE_ERROR' && [5, 6].includes(error.errcode & 0xff)
+
 function readProjection(db, root) {
   if (db.prepare('PRAGMA application_id').get().application_id !== 0x45474f4e ||
       db.prepare('PRAGMA user_version').get().user_version !== 1 ||
@@ -251,7 +256,14 @@ export function createWikiReader(env, dataDir) {
     const checkout = fs.realpathSync(root)
     if (!fs.statSync(checkout).isDirectory()) return null
     assertPatchedSqliteRuntime()
-    const graph = readPrivateDatabase(directory, 'ontology.sqlite', dataDir, db => readProjection(db, checkout))
+    let graph
+    try {
+      graph = readPrivateDatabase(directory, 'ontology.sqlite', dataDir, db => readProjection(db, checkout))
+    } catch (error) {
+      // Only the fixed code leaves here, without the SQLite text or a cause.
+      if (isLocked(error)) throw Object.assign(new Error('Ontology storage is busy'), { code: 'ONTOLOGY_STORE_BUSY' })
+      throw error
+    }
     if (!graph?.snapshots.length || includeActivity !== true || !absolute(index) ||
         path.basename(index) !== indexName || path.basename(path.dirname(index)) !== 'agent-wiki') return graph
     try {

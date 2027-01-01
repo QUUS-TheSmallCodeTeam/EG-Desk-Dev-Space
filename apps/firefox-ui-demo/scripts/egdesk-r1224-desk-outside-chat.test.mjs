@@ -113,8 +113,9 @@ test('빈 책상과 묶음의 일, 상위 그룹 창에서 누른 것은 메모�
   assert.equal(chose(row('#egd-placement-menu', true), { frame: {} }), true, '묶기로 묶은 메모는 그 묶음을 풀어도 남는다');
 });
 
-test('옆 패널과 메모의 단추는 하는 일을 그대로 말한다', () => {
+test('옆 패널과 메모의 단추는 하는 일을 그대로 말하고, 메모 위의 체크 칸은 끝난 일인지 아닌지를 말한다', () => {
   assert.deepEqual(SIDE_DOCK_TEXT.quickActions, { chat: '대화 옆에 두기', memo: '메모 옆에 두기', ontology: '기억 지도 옆에 두기', brief: 'Agent 브리프 보기' });
   for (const words of Object.values(SIDE_DOCK_TEXT.quickActions)) assert.ok(src.includes(`|| '${words}'`), words);
-  assert.ok(src.includes("resolve.textContent = memo.resolved ? '다시 할 일로' : '끝난 일로 표시';"));
+  assert.ok(src.includes("resolve.dataset.barWords = memo.resolved ? '다시 할 일로' : '끝난 일로 표시';"));
+  assert.ok(src.includes("designVirtualWatch?.isOn?.() === true ? '끝난 일' : resolve.dataset.barWords;"));
 });

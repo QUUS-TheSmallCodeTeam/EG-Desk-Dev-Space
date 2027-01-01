@@ -429,7 +429,10 @@ export function createEGDeskGitReview({ execFile = nodeExecFile, gitExecutable =
     if (!Number.isSafeInteger(limit) || limit < 1) fail('INVALID_OPTION', 'A positive match limit is required')
     const repo = await repository(rootPath)
     if (!repo.isRepo) return null
-    const result = await run(rootPath, ['grep', '-n', '-z', '-I', '-F', '--no-color', '--untracked', `--max-count=${bounds.grepMatchesPerFile}`,
+    // On macOS Git can compose an NFD pattern in argv before matching it.
+    // Keep literal text intact for this search without changing repository settings.
+    const literal = platform === 'darwin' && query !== query.normalize('NFC') ? ['-c', 'core.precomposeUnicode=false'] : []
+    const result = await run(rootPath, [...literal, 'grep', '-n', '-z', '-I', '-F', '--no-color', '--untracked', `--max-count=${bounds.grepMatchesPerFile}`,
       ...(caseSensitive ? [] : ['-i']), '-e', query, '--', '.'], { timeoutMs: bounds.grepTimeoutMs, maxBytes: bounds.grepMaxBytes })
     const partial = result.truncated || result.timedOut
     if (result.code === 1 && !partial) return { matches: [], truncated: false }

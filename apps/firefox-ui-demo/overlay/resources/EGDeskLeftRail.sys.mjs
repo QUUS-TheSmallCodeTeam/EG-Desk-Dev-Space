@@ -118,9 +118,11 @@ export function railFocusIndex({ key, index, count } = {}) {
 //   filter-empty — Boards exist, the chosen filter has none
 export const BOARD_LIST_EMPTY_COPY = Object.freeze({
   noMatch: '검색 결과가 없습니다',
-  noneSaved: '저장한 보드가 없습니다',
+  noneSaved: '저장한 보드 없음',
   closedEmpty: '닫은 보드가 없습니다',
   recentEmpty: '최근에 쓴 보드가 없습니다',
+  archivedEmpty: '보관한 보드 없음',
+  listEmpty: '이 목록에 보드 없음',
 });
 
 export function boardListEmptyState({ total = 0, query = '', filter = 'all', canImport = false } = {}) {
@@ -130,7 +132,8 @@ export function boardListEmptyState({ total = 0, query = '', filter = 'all', can
   }
   if (filter === 'closed') return { kind: 'filter-empty', message: BOARD_LIST_EMPTY_COPY.closedEmpty, actions: [] };
   if (filter === 'recent') return { kind: 'filter-empty', message: BOARD_LIST_EMPTY_COPY.recentEmpty, actions: [] };
-  return { kind: 'no-match', message: BOARD_LIST_EMPTY_COPY.noMatch, actions: [] };
+  if (filter === 'archived') return { kind: 'filter-empty', message: BOARD_LIST_EMPTY_COPY.archivedEmpty, actions: [] };
+  return { kind: 'filter-empty', message: BOARD_LIST_EMPTY_COPY.listEmpty, actions: [] };
 }
 
 // The cues of an empty Canvas; the left one only while a saved Board stands there to open. Visible only while the Canvas holds no

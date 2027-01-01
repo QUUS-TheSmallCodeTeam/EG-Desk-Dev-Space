@@ -1,0 +1,448 @@
+{
+  "version": 6,
+  "about": "책상을 열고 보드와 카드의 배치를 다룰 때 지킬 계약",
+  "pages": [
+    {
+      "id": "protocol/first-browser-fit",
+      "kind": "protocol",
+      "area": "canvas",
+      "rankTier": 4,
+      "docStatus": "Locked",
+      "title": "첫 Browser와 책상은 같은 화면을 쓴다",
+      "readWhen": "처음 실행한 뒤 주소를 입력할 때, 줌아웃으로 책상이 드러날 때, Browser 집중 보기에서 사이트 폭이 바뀔 때",
+      "aliases": [
+        "첫 브라우저 집중",
+        "Browser camera fit",
+        "브라우저 줌아웃",
+        "첫 Desk 시작"
+      ],
+      "summary": "처음 보이는 Browser도 같은 Desk의 live View다. 책상 발견과 사이트 사용에는 별도 시작 관문이 없다.",
+      "body": [
+        "• 최초에는 기존 Desk와 Canvas의 live Browser View를 화면에 맞춰 주소 탐색을 바로 허용한다. [Desk 시작]은 이미 열린 책상의 주변을 드러내는 선택 동작이다. 집중 중에는 주변 Canvas·Sidebar·Dock만 가리고 브라우저 주소나 기존 창 이동 영역을 유지한다.",
+        "• 축소는 Browser 안에서도 일반 Canvas 카메라 동작으로 이어진다. fit은 가용폭/View폭과 가용높이/View높이 중 작은 값이다. 줌아웃과 재집중은 View ID, URL, 세션, 내부 viewport, page zoom을 유지한다. 최초에는 기본 Canvas 시점, 저장한 일반 시점이 있으면 복귀에 그 값을 쓴다.",
+        "• 최초 사용 판단을 Saved Board 유무로 대신하지 않는다. 계정 연결을 취소하거나 네트워크가 끊겨도 주소 탐색과 로컬 보존에 새 프로필 생성을 요구하지 않는다."
+      ],
+      "sources": [
+        {
+          "path": "ideas/confirmed/EGDESK_INTERACTION_AND_ORCHESTRATION_CONTRACT.md",
+          "headings": [
+            "1.0 최초 Browser 진입과 기본 Codex",
+            "좌표, 배치와 입력 소유"
+          ],
+          "sha256": "57e5a8fbfa274b6c2fca36d7702ebdda1e7f66dd355cab7154f7969cffa25da5"
+        }
+      ],
+      "links": [
+        "protocol/side-space",
+        "concept/desk-board-card"
+      ]
+    },
+    {
+      "id": "protocol/board-close-runtime",
+      "kind": "protocol",
+      "area": "canvas",
+      "rankTier": 4,
+      "docStatus": "Locked",
+      "title": "보드를 닫을 때 무엇을 종료하는가",
+      "readWhen": "보드 닫기 이후 작업이 여전히 실행되거나 사라질 때, 다른 보드도 같은 터미널을 유지할 때, 종료 응답이 돌아오지 않을 때",
+      "aliases": [
+        "보드 닫기",
+        "전용 런타임 종료",
+        "close-but-background",
+        "runtime owner set"
+      ],
+      "summary": "보드 전용 실행은 종료 확인까지 책상에 남기고, 다른 보이는 소유자가 맡은 실행은 유지한다.",
+      "body": [
+        "• 닫을 projection과 실제 runtime 소유를 먼저 확인한다. 전용 실행의 새 행동과 재개를 차단하고 종료를 요청한 뒤, 작업과 종료 진행 표시를 유지한다. 대상별 종료가 확인된 뒤 해당 Board 표현을 제거한다. 저장된 Board와 그 revision은 남긴다.",
+        "• 자료 참조와 실행의 유지 소유는 별개다. 공동 유지 실행은 다른 소유 표현이 Canvas에서 확인되는 동안 남긴다. 마지막 소유자 해제에는 종료 또는 다른 표현의 검증된 인수 receipt가 필요하다.",
+        "• 닫는 도중 소유가 바뀌면 종료 집합을 다시 계산한다. 원격 무응답이나 이미 발송한 제3자 요청의 미확인은 마지막 확인 상태로 표시하고, 종료나 취소로 앞당겨 표시하지 않는다."
+      ],
+      "sources": [
+        {
+          "path": "ideas/confirmed/EGDESK_INTERACTION_AND_ORCHESTRATION_CONTRACT.md",
+          "headings": [
+            "1.1 저장·화면·실행의 독립 수명",
+            "소유권에 따른 닫기와 삭제"
+          ],
+          "sha256": "b12750b2d3cecb79e0d76dc6db7b3eca9d146d77eae60cd7c2bc9b7816df123f"
+        }
+      ],
+      "links": [
+        "concept/desk-board-card"
+      ]
+    },
+    {
+      "id": "protocol/desk-restore-generation",
+      "kind": "protocol",
+      "area": "storage",
+      "rankTier": 4,
+      "docStatus": "Locked",
+      "title": "늦게 도착한 책상 복원은 새 배치를 덮지 않는다",
+      "readWhen": "앱을 다시 켠 직후 닫은 브라우저 카드가 돌아오거나 시작 화면에서 없앤 창이 늦은 복구로 되살아날 때",
+      "aliases": [
+        "restoreEpoch",
+        "자동 세션 복원",
+        "세션 generation",
+        "복원 tombstone",
+        "늦게 돌아온 창",
+        "닫은 카드 재등장",
+        "앱 재시작 창 복원",
+        "닫은 브라우저",
+        "늦은 복구",
+        "시작 직후 다시 열린 카드"
+      ],
+      "summary": "자동 복원은 마지막 유효 commit에서 시작하고, 재시작 이후의 사용자 동작이 늦은 응답보다 우선한다.",
+      "body": [
+        "• Desk 자동 복원은 좌표·크기·열린 View·grouping을 로컬에 보존한다. Sidebar의 Saved Board 목록은 별도로 읽고 목록에 있다고 자동 mount하지 않는다. 정상 종료 표지가 없어도 마지막 유효한 commit을 복원한다. 누락된 파일 하나는 해당 View만 degraded다.",
+        "• restoreEpoch와 View version을 비교해 사용자가 움직이거나 다시 열고 닫은 View에는 오래된 복원 값을 적용하지 않는다. 닫기 tombstone을 보존한다. Browser native session 확인에 실패하면 URL 재구성, File은 원본 revision과 초안, Chat은 원래 event, Terminal은 검증된 동일 process 또는 출력 Snapshot으로 복원한다.",
+        "• 명시 삭제의 최신 epoch를 확인할 수 없는 오래된 복구 사본은 해당 기록의 복원에 쓰지 않는다."
+      ],
+      "sources": [
+        {
+          "path": "ideas/confirmed/EGDESK_INTERACTION_AND_ORCHESTRATION_CONTRACT.md",
+          "headings": [
+            "1.1 저장·화면·실행의 독립 수명",
+            "자동 세션의 commit과 복구"
+          ],
+          "sha256": "28fee19467fad672b3bb30b2736c0a21d669442b8d6e5ec71c8f29e90376c93e"
+        }
+      ],
+      "links": [
+        "concept/desk-board-card"
+      ]
+    },
+    {
+      "id": "protocol/board-save-revision",
+      "kind": "protocol",
+      "area": "storage",
+      "rankTier": 4,
+      "docStatus": "Locked",
+      "title": "보드 저장과 늦은 저장 확인",
+      "readWhen": "저장 버튼을 누른 뒤 카드를 더 놓거나 옮겨 늦게 받은 저장 성공이 새 배치까지 포함하는지 볼 때",
+      "aliases": [
+        "expectedHead",
+        "Board revision",
+        "빠른 보드 저장",
+        "저장 확인 이후 카드"
+      ],
+      "summary": "Board 저장은 보고 있던 revision을 비교해 새 구성을 만들고, 그 뒤에 시작한 편집을 초안으로 유지한다.",
+      "body": [
+        "• 저장은 operationId, agendaId, expectedHead, draftHash, includedMemberIds를 고정하고 expectedHead 비교와 새 head 발행을 한 transaction에 둔다. 같은 operation을 재시도하면 같은 결과를 받는다. 새 이름 저장도 최초 전송 전 생성 ID를 고정한다.",
+        "• 빠른 저장은 이미 확인한 manifest 범위에서 권한과 head를 다시 본다. 구성원, 보존 또는 공개 범위가 달라지면 다시 미리 본다. 저장 ACK는 보낸 hash의 초안까지만 확정한다. 그 뒤의 변경은 저장됨 이후 변경 있음으로 남긴다.",
+        "• 기준·최신·초안을 비교해 겹치지 않는 구성은 병합 미리보기를 만들 수 있다. 같은 필드, 삭제와 수정, 배치 부모 충돌은 명시적으로 해결한다. 되돌린 구성도 새 revision으로 발행한다."
+      ],
+      "sources": [
+        {
+          "path": "ideas/confirmed/EGDESK_INTERACTION_AND_ORCHESTRATION_CONTRACT.md",
+          "headings": [
+            "저장 구성, 충돌과 정본 revision"
+          ],
+          "sha256": "f84108e2b7c116657e00fd4d4f8a7234b8e3d20c136770d09cbe854c9a9edb40"
+        }
+      ],
+      "links": [
+        "concept/desk-board-card"
+      ]
+    },
+    {
+      "id": "protocol/board-close-unsaved",
+      "kind": "protocol",
+      "area": "storage",
+      "rankTier": 4,
+      "docStatus": "Locked",
+      "title": "보드를 닫을 때 저장 안 한 배치와 파일 편집을 각각 처리한다",
+      "readWhen": "저장 안 한 변경이 있는 보드를 닫을 때, 구성은 버리되 파일은 저장하거나 구성만 저장할 때, 저장이 끝나기 전에 화면이 사라질 때",
+      "aliases": [
+        "저장하지 않고 닫기",
+        "저장 후 닫기",
+        "보드 닫기 초안",
+        "구성 변경 버리기",
+        "파일 버퍼 버전",
+        "configDraftVersion"
+      ],
+      "summary": "저장 안 한 변경이 있는 보드를 닫으면 취소, 저장하지 않고 닫기, 저장 후 닫기를 묻는다. 배치와 파일의 변경은 각각 고정해 처리한다.",
+      "body": [
+        "• 지금 화면: 저장 안 한 변경이 있는 보드를 닫으면 '보드를 닫을까요?' 창이 뜬다. '저장 후 닫기'(기본)는 변경을 저장하고 닫는다. '저장하지 않고 닫기'는 마지막으로 저장한 상태를 그대로 두고 닫는다. '취소'(Esc)는 닫지 않고 계속 작업한다. 저장된 보드는 어느 쪽을 골라도 보드 목록에 남고, 같이 닫히는 카드와 터미널 수가 창에 나온다. 저장 안 한 변경이 없으면 묻지 않고 닫는다. '초안으로 남기고 닫기'를 둘지는 아직 정하지 않았다.",
+        "• 아래는 저장과 종료를 구현할 때의 계약이다. 닫을 projection, 구성 초안 version, baseAgendaRevision, fileBufferVersions, 선택한 처리와 operationId를 묶는다. 먼저 선택과 대상 version을 확인하고 선택한 파일 저장 또는 초안 처리를 수행한다. 해당 결과의 revision을 확인한 뒤 선택된 Board 저장을 실행한다.",
+        "• 전용 실행을 닫는 일은 그 다음이다. 종료가 확인되면 projection을 제거한다. 각 단계의 receipt를 남겨 저장 충돌이나 응답 유실 뒤에는 아직 완료되지 않은 단계만 처리한다.",
+        "• 파일과 구성에는 각각의 변경 처리를 적용한다. 앱 종료로 남는 자동 Desk 세션은 별도이며 Saved Board를 자동 갱신하지 않는다."
+      ],
+      "sources": [
+        {
+          "path": "ideas/confirmed/EGDESK_INTERACTION_AND_ORCHESTRATION_CONTRACT.md",
+          "headings": [
+            "Board 구성 변경과 파일 편집을 분리한다"
+          ],
+          "sha256": "b1cc4962469e20c970be4496096853ea8560bcdb90ff43916b1c69a9c371ba4b"
+        },
+        {
+          "path": "ideas/confirmed/EGDESK_VISION_GAP_LEDGER.md",
+          "headings": [
+            "2026-11-14 UI/UX 라운드 - 추론으로 진행, 대표 확인 필요"
+          ],
+          "sha256": "bf77aca32c2402ca6daacba6f34a96d7c38cb896c8d0f9dc44cd03da1adfd0c1"
+        }
+      ],
+      "links": [
+        "protocol/board-close-runtime",
+        "protocol/board-save-revision"
+      ],
+      "fileGlobs": [
+        "apps/firefox-ui-demo/overlay/resources/EGDeskBoardLifecycle.sys.mjs"
+      ],
+      "pairedTests": [
+        "apps/firefox-ui-demo/scripts/egdesk-board-lifecycle.test.mjs"
+      ]
+    },
+    {
+      "id": "protocol/board-view-geometry",
+      "kind": "protocol",
+      "area": "canvas",
+      "rankTier": 4,
+      "docStatus": "Locked",
+      "title": "한 카드가 두 보드에 있어도 자리는 하나다",
+      "readWhen": "같은 카드를 담은 보드를 추가로 열 때, 저장 배치가 기존 카드 위치나 renderer를 바꿀 때, 공유 카드의 한쪽 소속을 해제할 때",
+      "aliases": [
+        "공유 View 좌표",
+        "viewId geometry",
+        "보드 중복 카드",
+        "공유 카드 배치"
+      ],
+      "summary": "View ID별로 좌표·크기·renderer가 한 벌이며 Board 소속은 별도의 관계다.",
+      "body": [
+        "• 같은 viewId가 이미 Canvas에 있으면 추가 Board를 열 때 기존 View에 참조를 연결한다. 저장 좌표는 새 View에만 적용한다. 이미 그려진 것을 옮기거나 renderer를 새 부모로 옮겨 URL·스크롤·작성 상태를 잃게 하지 않는다.",
+        "• resourceId가 같아도 viewId가 다르면 다른 좌표와 renderer를 가진다. 자료 일치나 같은 URL만으로 실행을 합치지 않는다. 배치 그룹도 권한이나 runtime 소유로 해석하지 않는다.",
+        "• 한 쪽 Board에서 제외할 때 고정한 projection과 membership만 수정한다. 마지막 소속이 빠져도 살아 있는 작업에는 Canvas 표현과 실제 소유 표시가 필요하다."
+      ],
+      "sources": [
+        {
+          "path": "ideas/confirmed/EGDESK_INTERACTION_AND_ORCHESTRATION_CONTRACT.md",
+          "headings": [
+            "좌표, 배치와 입력 소유",
+            "제거 대상과 활성 Board를 고정한다"
+          ],
+          "sha256": "4f4cd7f416d823c6fced84c7bb7bf9dd6ae50ff5f7ed6b2c71795d15bdfba969"
+        }
+      ],
+      "links": [
+        "concept/desk-board-card"
+      ]
+    },
+    {
+      "id": "protocol/chat-scroll-pan",
+      "kind": "protocol",
+      "area": "canvas",
+      "rankTier": 4,
+      "docStatus": "Locked",
+      "title": "두 손가락 입력을 Chat 스크롤과 Canvas 이동에 나누기",
+      "readWhen": "대화가 끝까지 스크롤됐는데 책상이 밀리거나, 빈 Canvas를 누른 뒤 카드 위에서 화면을 이동할 때.",
+      "aliases": [
+        "Chat 두 손가락",
+        "비활성 Chat 스크롤",
+        "콘텐츠 활성",
+        "wheel 소유자",
+        "활성 Chat 스크롤",
+        "빈 Canvas 클릭",
+        "비활성 Chat 패닝",
+        "스크롤 끝 Canvas",
+        "대화 글을 끝까지"
+      ],
+      "summary": "본문이나 작성기를 눌러 활성화한 Chat은 내부 스크롤을 받고, 빈 Canvas로 활성 상태를 해제하면 같은 입력이 책상 카메라를 움직인다.",
+      "body": [
+        "- 본문 또는 작성기 한 번 클릭이 콘텐츠를 활성화한다. 작성기에서는 같은 클릭으로 커서를 둔다. 활성 Chat에서는 맨 위나 끝에 닿아도 휠을 Canvas로 넘기지 않는다.",
+        "- 빈 Canvas 클릭은 콘텐츠 활성만 푼다. 같은 Chat 위에 포인터를 올려도 다시 활성화되지 않는다. 이때 보조키 없는 두 손가락으로 카메라를 팬한다. 별도 Pan 도구나 두 번째 클릭이 필요하지 않다. 빈 Canvas의 ⌘/Ctrl 드래그와 키보드 팬은 별도 대안이다.",
+        "- 활성이 바뀌면 기존 wheel 묶음의 소유를 무효화하고 표시와 라우팅이 같은 상태 revision을 본다. 대화 스크롤·초안, View 배치·Board 소속, Browser viewport, Agent 작업 대상·입력 lease는 입력 분배와 별도로 유지한다."
+      ],
+      "sources": [
+        {
+          "path": "ideas/confirmed/EGDESK_INTERACTION_AND_ORCHESTRATION_CONTRACT.md",
+          "headings": [
+            "Chat 콘텐츠 활성과 두 손가락 탐색의 입력 경계",
+            "입력 소유권·focus·접근성 인수"
+          ],
+          "sha256": "e8219a9989d5cd43256704d3dd2b671c7cba06a25c723d168c65b4a97b248dea"
+        },
+        {
+          "path": "ideas/confirmed/EGDESK_PRODUCT_INTERACTION_TRACE_ATLAS.md",
+          "headings": [
+            "V-03. Canvas 탐색 및 열려 있는 항목 찾기"
+          ],
+          "sha256": "5d9026cf06b8b642fa12c5433d4996ed8075daaa1e886b6593669bc14d4c2d35"
+        }
+      ],
+      "links": [
+        "protocol/viewport-layers"
+      ]
+    },
+    {
+      "id": "protocol/chat-minimum-rect",
+      "kind": "protocol",
+      "area": "canvas",
+      "rankTier": 4,
+      "docStatus": "Locked",
+      "title": "Chat의 최소 크기를 드래그와 복원에 같이 적용한다",
+      "readWhen": "Chat 수치 입력, 리사이즈 핸들, 작은 옛 저장 크기를 복원할 때",
+      "aliases": [
+        "Chat 320×420",
+        "최소 높이 420",
+        "Chat 최소 rect",
+        "채팅 창 크기 검증"
+      ],
+      "summary": "Chat은 320×420보다 작은 실제 View가 되지 않는다. 줌과 검토 배치는 별도로 처리한다.",
+      "body": [
+        "• [크기] 숫자 입력과 핸들 드래그, 저장 구성 복원은 하나의 유형별 validator를 쓴다. Chat 320×419나 320×240은 허용 범위 밖이고 320×420은 경계 안이다. 수치 오류가 나오면 입력 값과 작성 중인 초안을 유지하고 최소 높이 420px과 같은 이유를 표시한다.",
+        "• 과거에 저장된 더 작은 rect는 읽을 수 있게 최소 크기로 보정해 그 사실을 보여 준다. 이전 저장 revision 자체를 바꾸지는 않는다. 검토용 임시 크기와 NORMAL 저장 크기는 분리해 원래 위치와 작성기를 복귀할 수 있게 한다.",
+        "• 카메라 확대나 축소는 실제 View 크기 변경과 독립이다. 인접 Browser viewport와 Agent 실행 대상에 이 검사를 적용하지 않는다."
+      ],
+      "sources": [
+        {
+          "path": "ideas/confirmed/EGDESK_INTERACTION_AND_ORCHESTRATION_CONTRACT.md",
+          "headings": [
+            "View별 최소 rect 검사",
+            "유형별 최소 크기"
+          ],
+          "sha256": "8e65e9db43a184a787c329436b48472ba2d4057ad4b40651f1cfe0962bb80ad9"
+        }
+      ],
+      "links": [
+        "protocol/chat-scroll-pan"
+      ]
+    },
+    {
+      "id": "protocol/resize-input-fence",
+      "kind": "protocol",
+      "area": "canvas",
+      "rankTier": 4,
+      "docStatus": "Locked",
+      "title": "실제 크기 변경 뒤에는 입력 대상을 다시 확인한다",
+      "readWhen": "Browser 크기를 바꾸는 동안 입력이 도착할 때, resize 거절이나 ACK 유실 뒤 어느 크기가 적용됐는지 모를 때",
+      "aliases": [
+        "resizeId",
+        "resize ACK",
+        "geometry version",
+        "resize fence"
+      ],
+      "summary": "실제 resize만 대상 surface의 입력을 잠시 막고, 현재 크기와 권한을 확인한 뒤 푼다.",
+      "body": [
+        "• resizeId와 viewId, expectedGeometryVersion, 요청 크기, observationGeneration, leaseEpoch를 결합한다. 유효성 검사와 동일 크기 판정은 fence 전에 한다. 실제 크기가 달라지는 경우에만 resize 동안 새 입력을 막고 기존 lease의 기한은 늘리지 않는다.",
+        "• ACK가 없으면 재발송 전에 실제 크기와 document generation을 조회한다. 요청 크기면 적용, 이전 크기면 무변경, 둘 다 아니면 현재 값을 보존한 충돌이다. 조회도 실패하면 그 surface의 조작 불가를 유지한다.",
+        "• 입력을 다시 허용하기 전에 현재 소유자·권한·lease를 대조한다. 차단 중 키를 뒤늦게 입력하거나 만료된 lease를 복구하지 않는다."
+      ],
+      "sources": [
+        {
+          "path": "ideas/confirmed/EGDESK_INTERACTION_AND_ORCHESTRATION_CONTRACT.md",
+          "headings": [
+            "resize의 무변경·거부·응답 유실"
+          ],
+          "sha256": "0bfdb0e336d6cfe99a11e185136d342a11d90f48b016c945b1fe88172365a800"
+        }
+      ],
+      "links": [
+        "protocol/browser-agent"
+      ]
+    },
+    {
+      "id": "protocol/canvas-layout-undo",
+      "kind": "protocol",
+      "area": "canvas",
+      "rankTier": 4,
+      "docStatus": "Locked",
+      "title": "배치 실행 취소는 그 배치만 되돌린다",
+      "readWhen": "카드를 옮기거나 책상에 놓은 뒤 ⌘Z로 제자리에 돌아오게 할 때, 카드 위치나 그룹을 되돌리는 사이 사용자가 한 카드를 다시 움직였을 때, 브리핑의 배치를 한 번에 되감고 싶을 때",
+      "aliases": [
+        "layout write-set",
+        "geometry write-set",
+        "undoGroupId",
+        "배치 버전 충돌"
+      ],
+      "summary": "배치 변경의 전후 버전이 일치할 때만 전체 역변경을 한 번 적용한다.",
+      "body": [
+        "• 이동·그룹/해제·정리 명령은 변경 전 값, write-set과 적용 후 geometry/group version을 보존한다. 모든 대상 version이 그대로면 새 event에 역변경을 원자 적용한다. 닫힌 View나 다른 사용자가 이동한 대상이 포함되면 부분 적용으로 나머지를 덮지 않는다.",
+        "• 브리핑 한 번으로 만든 카드·이동·연결은 하나의 undoGroupId에 묶어 ⌘Z 또는 Ctrl+Z 한 번에 되돌릴 수 있게 한다. 사용자 명시 조작과 저장된 월드 좌표의 보존을 함께 확인한다.",
+        "• 배치 실행 취소의 범위에는 파일 저장, 카메라 이동, 종료된 runtime의 재시작을 넣지 않는다. 같은 자료의 다른 View까지 수정하지 않는다."
+      ],
+      "sources": [
+        {
+          "path": "ideas/confirmed/EGDESK_INTERACTION_AND_ORCHESTRATION_CONTRACT.md",
+          "headings": [
+            "Canvas 배치 실행 취소",
+            "8.1 브리핑 원리 및 책상 공용 디자인 툴 기술 계약 (`2026-12-13` 확정)"
+          ],
+          "sha256": "89bcf6ba24ac3b3c6c879598b2b48e9af276aecfc1c953dea6ee08e3de081da2"
+        }
+      ],
+      "links": [
+        "rule/desk-experience",
+        "protocol/briefing"
+      ]
+    },
+    {
+      "id": "protocol/search-open-return",
+      "kind": "protocol",
+      "area": "canvas",
+      "rankTier": 4,
+      "docStatus": "Locked",
+      "title": "검색 취소와 결과 열기의 복귀 위치",
+      "readWhen": "검색에서 Escape를 눌렀을 때와 Enter로 결과를 열었을 때, 결과 조회가 늦거나 권한이 바뀌었을 때",
+      "aliases": [
+        "검색 결과 포커스 복귀",
+        "closeReason",
+        "navigationId",
+        "검색 resolver"
+      ],
+      "summary": "취소는 출발점으로, 실행은 확인한 목적지로 간다. 두 종료 경로를 함께 실행하지 않는다.",
+      "body": [
+        "• Dock, 파일 선택, 드롭, Chat 링크, 명령 팔레트, Library는 같은 열기 resolver에서 focus-existing, open-view, open-agenda, add-reference를 구분한다. 검색 결과 수·snippet·제목은 권한을 먼저 필터링하며 실행 직전에 다시 검사한다.",
+        "• cancel은 originReturnToken으로 돌아간다. executed는 대상 또는 그 로딩 node 생성과 인계를 확인한 뒤 navigationId에 한 번만 기록한다. 대상 렌더 실패는 그 목적지에서 표시한다.",
+        "• requestGeneration이 바뀌면 늦은 검색 답을 폐기한다. 색인 실패 시 허용된 정본 제목 검색을 유지한다. 검색이나 취소 때문에 새 View 또는 모델 요청이 생기지 않게 검사한다."
+      ],
+      "sources": [
+        {
+          "path": "ideas/confirmed/EGDESK_INTERACTION_AND_ORCHESTRATION_CONTRACT.md",
+          "headings": [
+            "범위 검색, 열기 resolver와 큐레이션",
+            "검색 실행과 취소의 복귀를 나눈다"
+          ],
+          "sha256": "c005acd5387f3d5e419720ae7f256ecab46c0a1fc43a48b8d96ae7b8f4d081b5"
+        }
+      ],
+      "links": [
+        "protocol/topbar-ia"
+      ]
+    },
+    {
+      "id": "rule/desk-runtime-acceptance",
+      "kind": "rule",
+      "area": "runtime",
+      "rankTier": 4,
+      "docStatus": "Locked",
+      "title": "창이 보이는 것과 실행 준비 증거",
+      "readWhen": "설치 후 포트가 열렸거나 화면이 떴을 때 완료로 볼 수 있는지, 셸 기동이나 엔진 인증이 실패한 뒤 로컬 파일을 열 때",
+      "aliases": [
+        "frame-visible",
+        "launch nonce",
+        "셸 준비 확인",
+        "장애 독립 복구"
+      ],
+      "summary": "셸 준비, 저장된 Board 목록, Engine 연결의 완료 증거를 각각 확인한다.",
+      "body": [
+        "• 시작의 launch ID와 준비 응답의 nonce, process 세대, profile, 준비 단계를 대조한다. launching, frame-visible, interactive, unknown, failed를 나누고 취소된 실행에서 늦게 도착한 ready는 현재 화면에 적용하지 않는다. 같은 시작 의도는 기존 인스턴스에 합친다.",
+        "• 브리지나 Engine이 불가해도 셸과 허용된 로컬 자료의 사용 가능성을 따로 표현한다. 오류 복구는 고장 난 Firefox나 bridge 밖의 진입점에서 같은 설치를 진단·재시도할 수 있게 한다.",
+        "• 인수에는 실제 진입부터 결과까지의 입력, 막힌 상태의 사용자 피드백, 사용한 문맥·권한, 재현 가능한 복구와 확인 가능한 결과·영수증이 필요하다. 화면이나 포트 하나로 전체 기능 완료를 표시하지 않는다."
+      ],
+      "sources": [
+        {
+          "path": "ideas/confirmed/EGDESK_INTERACTION_AND_ORCHESTRATION_CONTRACT.md",
+          "headings": [
+            "인수 증거",
+            "셸 준비와 독립 복구 경계"
+          ],
+          "sha256": "ab805ae354c657f6b8c576ed00d944af1dfd4b523c68e0de478a4678293c3e30"
+        }
+      ],
+      "links": [
+        "rule/active-path"
+      ]
+    }
+  ]
+}

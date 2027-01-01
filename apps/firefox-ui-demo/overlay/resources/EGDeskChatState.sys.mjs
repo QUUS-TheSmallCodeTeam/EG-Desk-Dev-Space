@@ -1457,7 +1457,7 @@ export const CONTEXT_RESOLVER_RECORD_TITLE = '이번에 Agent가 볼 자료 · �
 // The helper keeps a resolution for 15 minutes; an unchosen one is sent only while clearly fresh.
 export const CONTEXT_RESOLUTION_FRESH_MS = 14 * 60 * 1000;
 const CONTEXT_REF = /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,191}$/;
-const CONTEXT_KIND_LABEL = Object.freeze({ browser: '브라우저', file: '파일', 'board-element': '캔버스 요소' });
+const CONTEXT_KINDS = new Set(['browser', 'file', 'board-element']);
 const contextRef = value => typeof value === 'string' && CONTEXT_REF.test(value);
 
 export function normalizeContextResolution(payload) {
@@ -1465,7 +1465,7 @@ export function normalizeContextResolution(payload) {
   if (typeof payload.resolutionId !== 'string' || !/^[\da-f-]{36}$/i.test(payload.resolutionId)) return null;
   const candidates = [];
   for (const item of Array.isArray(payload.candidates) ? payload.candidates.slice(0, 12) : []) {
-    if (!item || !contextRef(item.ref) || !ownGet(CONTEXT_KIND_LABEL, item.kind) || candidates.some(entry => entry.ref === item.ref)) continue;
+    if (!item || !contextRef(item.ref) || !CONTEXT_KINDS.has(item.kind) || candidates.some(entry => entry.ref === item.ref)) continue;
     const candidate = { ref: item.ref, kind: item.kind, score: Number.isFinite(item.score) ? item.score : 0,
       reasons: Array.isArray(item.reasons) ? item.reasons.filter(reason => Object.hasOwn(CONTEXT_REASON_TEXT, reason)) : [],
       // Unknown consent means consent: nothing is attached without a person's own check.
@@ -1619,13 +1619,15 @@ export function claudeContextReadErrorText(code) {
   return null;
 }
 
-// CTX-04 '왜 이것이 붙었나': names from the screen (or the capture label),
-// reason words and scores only. No captured text.
+// CTX-04 '왜 이것이 붙었나': names from the screen (or the capture label), and
+// reasons in words only. No captured text, and no score: a person cannot tell by it.
 export function contextResolverRecordView(resolver, { labelFor = () => null, captures = [], boardTitleFor = () => null } = {}) {
   if (!resolver || typeof resolver !== 'object' || !Array.isArray(resolver.candidates)) return null;
   const captureList = Array.isArray(captures) ? captures.filter(Boolean) : [];
   const rows = [];
   const covered = new Set();
+  // What the card is called on the Desk now, or else in the record, unless that says no more than "카드".
+  const named = (ref, kind, capture, otherwise) => (ref && labelFor(ref, kind)) || (typeof capture?.label === 'string' && capture.label !== '카드' && capture.label) || otherwise;
   let suggested = 0;
   let chosen = 0;
   for (const candidate of resolver.candidates) {
@@ -1637,14 +1639,13 @@ export function contextResolverRecordView(resolver, { labelFor = () => null, cap
     const capture = captureList.find(item => (candidate.sourceId && item.sourceId === candidate.sourceId) || item.sourceRef?.viewId === candidate.ref);
     if (capture?.sourceId) covered.add(capture.sourceId);
     rows.push({ ref: candidate.ref, chosen: candidate.chosen === true,
-      label: labelFor(candidate.ref, candidate.kind) || (typeof capture?.label === 'string' && capture.label) || ownGet(CONTEXT_KIND_LABEL, candidate.kind) || '자료',
-      reasonText: contextReasonText(candidate.reasons) || CONTEXT_REASON_TEXT.explicit,
-      scoreText: Number.isFinite(candidate.score) ? `점수 ${candidate.score}` : null });
+      label: named(candidate.ref, candidate.kind, capture, '지금은 없는 카드'),
+      reasonText: contextReasonText(candidate.reasons) });
   }
   for (const capture of captureList) {
     if (!capture.sourceId || covered.has(capture.sourceId)) continue;
-    rows.push({ ref: null, chosen: false, label: typeof capture.label === 'string' && capture.label ? capture.label : '자료',
-      reasonText: CONTEXT_REASON_TEXT.explicit, scoreText: null });
+    const ref = contextRef(capture.sourceRef?.viewId) ? capture.sourceRef.viewId : null;
+    rows.push({ ref, chosen: false, label: named(ref, capture.kind, capture, ref ? '지금은 없는 카드' : '자료'), reasonText: CONTEXT_REASON_TEXT.explicit });
   }
   return { title: CONTEXT_RESOLVER_RECORD_TITLE, boardText: contextBoardText(resolver.board, boardTitleFor), rows,
     summary: suggested ? `추천 ${suggested}개 중 ${chosen}개를 골라 붙였습니다` : '추천 없이 직접 고른 자료만 붙였습니다' };
@@ -3176,6 +3177,14 @@ const engineRows = engines => (Array.isArray(engines) ? engines : []).filter(row
 const ENGINE_STATUS_TEXT = [['ready', '사용 가능'], ['starting', '준비 중'], ['offline', '연결 끊김'], ['notInstalled', '설치 안 됨'],
   ['versionUnsupported', '지원하지 않는 버전'], ['loginRequired', COMMON_STATUS_COPY.loginRequired], ['decisionPending', '연결 방식 결정 대기'], ['disabled', '사용 중지됨']];
 const RUNNABLE_ENGINE_STATUSES = ['ready', 'starting', 'offline', 'loginRequired'];
+// The dot sits beside the current account or engine. A connected bridge alone cannot send a message.
+export function chatConnectionIndicator(connection, engine, accountTone, error) {
+  if (connection === 'reconnecting') return 'idle';
+  if (connection !== 'online' || error) return 'error';
+  if (accountTone === 'idle') return 'idle';
+  return engine?.ready && accountTone === 'ok' ? 'ok' : 'error';
+}
+
 // Signed out, and the Codex program is missing or its process is down: signing in fixes neither, so nothing asks for a login.
 const codexDownStatus = row => row?.installed === false || row?.status === 'notInstalled' ? 'notInstalled' : row?.status === 'offline' ? 'offline' : null;
 export function codexDownView(engines, auth = null) {

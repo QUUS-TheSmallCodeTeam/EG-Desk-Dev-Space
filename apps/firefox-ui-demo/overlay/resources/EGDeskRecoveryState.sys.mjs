@@ -320,13 +320,14 @@ function mergeRows(before, local, saved, { key = 'id', edited = (row, old) => !s
 const VIEW_ONLY_FIELDS = {
   browser: ['title', 'firstUseBrowser', 'fixedLogicalHeight', 'recentPages'],
   memo: ['version', 'seq', 'anchor', 'expanded', 'foldedSize', 'author', 'revision', 'createdAt'],
-  file: ['scrollTop', 'sourceRevision', 'bufferRevision', 'savedRevision'],
+  file: ['name', 'scrollTop', 'sourceRevision', 'bufferRevision', 'savedRevision'],
 };
 const viewOnly = (type, key) => type === 'chat' || type === 'ontology' || key === 'updatedAt' || !!VIEW_ONLY_FIELDS[type]?.includes(key);
 const rectOf = view => ['x', 'y', 'width', 'height'].map(key => view.geometry?.[key]);
 
+// So is what is kept about who laid it (agentMark): it goes on by itself, and a card without it is still the same card.
 function viewContent(view, shape = false) {
-  const { id, geometry, annotations, shapes, runtimeState, ...rest } = view;
+  const { id, geometry, annotations, shapes, runtimeState, agentMark, ...rest } = view;
   const state = shape || !isPlainObject(runtimeState) ? runtimeState
     : Object.fromEntries(Object.entries(runtimeState).filter(([key, value]) => !viewOnly(view.type, key)
       && !(view.type === 'memo' && value === false)));
@@ -363,6 +364,7 @@ function mergeView(before, local, saved, shape) {
       geometry: () => ({ ...saved.geometry, ...part(['x', 'y']), ...part(['width', 'height']), ...part(['zIndex']) }),
       annotations: (a, b, c) => mergeRows(a, b, c),
       shapes: (a, b, c) => mergeRows(a, b, c),
+      agentMark: (a, b, c) => pickSide(a, b, c, true),
       runtimeState: (a, b, c) => (isPlainObject(b) && isPlainObject(c) && !shape
         ? mergeFields(a, b, c, { loose: [...Object.keys(b), ...Object.keys(c)].filter(key => viewOnly(local.type, key)), custom: memo })
         : pickSide(a, b, c)),
@@ -551,7 +553,7 @@ function mergeStructure(before, local, saved, kept, known, splits) {
   }
 
   const frames = mergeRows(a.frames, b.frames, c.frames, { key: 'frameId', edited: acrossSplit(splits, frameEdited), merge: (was, here, there) =>
-    mergeFields(was, here, there, { loose: ['bounds', 'collapsed', 'collapsedSize', 'colorTone', 'factCount', 'createdAt', 'updatedAt'],
+    mergeFields(was, here, there, { loose: ['bounds', 'collapsed', 'collapsedSize', 'colorTone', 'factCount', 'createdAt', 'updatedAt', 'agentMark'],
       custom: { cardIds: mergeIds } }) });
   once(frames.map(row => row.cardIds));
   const frameIds = new Set(frames.map(row => row.frameId));
@@ -561,7 +563,7 @@ function mergeStructure(before, local, saved, kept, known, splits) {
 
   const pairs = new Map();
   const connectors = mergeRows(a.connectors, b.connectors, c.connectors, { edited: acrossSplit(splits, connectorEdited), merge: (was, here, there) =>
-    mergeFields(was, here, there, { loose: ['state', 'createdAt', 'updatedAt'] }) }).filter(row => {
+    mergeFields(was, here, there, { loose: ['state', 'createdAt', 'updatedAt', 'agentMark'] }) }).filter(row => {
     if ([row.from, row.to].some(end => end?.kind === 'frame' && !frameStays(end.id))) return false;
     const pair = JSON.stringify([row.from, row.to].map(end => [end?.kind === 'frame', end?.id ?? end]));
     const twin = pairs.get(pair);

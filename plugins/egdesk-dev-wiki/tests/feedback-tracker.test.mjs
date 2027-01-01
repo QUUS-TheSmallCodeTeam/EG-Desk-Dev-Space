@@ -15,8 +15,8 @@ const turn = (over = {}) => ({ fix: 0, miss1: 0, miss2: 0, miss3: 0, kind: { non
 test('합산식: 되묻기 쪽 반응의 확률과 앞 답 탓의 확률을 반씩 더한다', () => {
   const kind = { praise: 0.1, correction: 0.25, complaint: 0.1, urging: 0, change: 0.05, unclear: 0.3, approval: 0.1, ambiguous: 0, none: 0.1 }
   assert.deepEqual([evaluateTurn(turn({ kind, blame: 0.45 })).reactionPct, evaluateTurn(turn({ kind, blame: 0.45 })).action], [55, 'count_only_reaction'])
-  assert.deepEqual([evaluateTurn(turn({ kind, blame: 0.35 })).reactionPct, evaluateTurn(turn({ kind, blame: 0.35 })).action], [50, 'count_only_reaction'])
-  assert.deepEqual([evaluateTurn(turn({ kind, blame: 0.33 })).reactionPct, evaluateTurn(turn({ kind, blame: 0.33 })).action], [49, 'none'])
+  assert.deepEqual([evaluateTurn(turn({ kind, blame: 0.05 })).reactionPct, evaluateTurn(turn({ kind, blame: 0.05 })).action], [35, 'count_only_reaction'])
+  assert.deepEqual([evaluateTurn(turn({ kind, blame: 0.03 })).reactionPct, evaluateTurn(turn({ kind, blame: 0.03 })).action], [34, 'none'])
   assert.deepEqual([0.3, 0.29].map(strong => evaluateTurn(turn({ strength: { strong, none: 1 - strong } })).strongly), [true, false])
   assert.equal(evaluateTurn(turn({ kind: null, strength: null, blame: null, miss2: null, miss3: null })).reactionPct, null, '직전 답이 없으면 재지 않는다')
 })
@@ -45,9 +45,10 @@ test('지시 변경 추정은 문턱을 넘을 때 대조만 안내하고 반응
   assert.match(note, /모호할 때만 실행 전에.*알리세요/)
   assert.match(note, /추정만으로.*기록·철회·실행하지 마세요/)
   assert.doesNotMatch(note, /wiki_record_|위키 기록 확인|unused-turn/)
-  for (const kind of [{ change: 0.79, none: 0.21 }, { change: 0.5, approval: 0.5 }, { ambiguous: 1 }, { unclear: 0.9, change: 0.1 }, null]) {
+  for (const kind of [{ change: 0.79, none: 0.21 }, { change: 0.5, approval: 0.5 }, { ambiguous: 1 }, { unclear: 0.6, change: 0.4 }, null]) {
     assert.equal(evaluateTurn(turn({ kind })).action, 'none')
   }
+  assert.equal(evaluateTurn(turn({ kind: { unclear: 0.9, change: 0.1 } })).action, 'count_only_reaction', '앞 답을 탓하지 않아도 되묻는 말은 센다')
   assert.equal(evaluateTurn(turn({ kind: { change: 1 }, blame: null })).action, 'none')
 })
 
@@ -61,6 +62,7 @@ test('지시 변경 확률이 높아도 동의·정정·확인·부정 반응을
   for (const name of ['complaint', 'unclear']) {
     const result = evaluateTurn(turn({ kind: { change: 0.8, [name]: 0.2 }, blame: 0.8 }))
     assert.deepEqual([result.action, result.reactionPct], ['count_only_reaction', 50])
+    assert.equal(action({ kind: { change: 0.8, [name]: 0.2 }, blame: 0.7 }), 'review_instruction_change', '반응이 절반보다 낮으면 바뀐 지시부터 대조한다')
   }
 })
 
@@ -83,7 +85,7 @@ test('까닭 여섯 가지를 세고, 지켜지지 않은 쪽은 두 번째나 �
   mark('machinery'); mark('unattached', 'concept/ontology'); mark('outdated', 'protocol/side-space'); mark('absent'); mark('unrelated')
   add(store, 's')
   const { byCause, measuredTurns, reactionTurns, reactionRatePct, strongTurns, unclassifiedReactionTurns, proposals } = feedback.summary()
-  assert.deepEqual(byCause, { absent: 1, unattached: 1, outdated: 1, unheeded: 5, machinery: 1, unrelated: 1 })
+  assert.deepEqual(byCause, { absent: 1, unattached: 1, outdated: 1, unheeded: 5, machinery: 1, unrelated: 1, unknown: 0 })
   assert.deepEqual([measuredTurns, reactionTurns, reactionRatePct, strongTurns, unclassifiedReactionTurns], [11, 11, 100, 1, 1])
   assert.deepEqual(proposals.map(item => [item.cause, item.pageId, item.count]).sort(), [
     ['absent', null, 1], ['machinery', null, 1], ['outdated', 'protocol/side-space', 1], ['unattached', 'concept/ontology', 1], ['unheeded', 'rule/surface-css', 2], ['unheeded', 'rule/surface-js', 1],
@@ -108,6 +110,15 @@ test('까닭은 닫힌 낱말과 있는 턴만 받고, 다시 적으면 바뀐�
   const again = add(store, 's')
   store.feedback.recordCause({ turn: again, cause: 'unheeded', pageId: 'rule/surface-css' })
   assert.equal(store.feedback.recordCause({ turn: again, cause: 'unheeded', pageId: 'rule/surface-css' }).proposed, false)
+  store.close()
+})
+
+test('답이 어긴 기준은 쪽 번호로 세어 많은 것부터 보인다', () => {
+  const store = at(isolatedEnv())
+  for (const answerRules of [['rule/surface-js'], ['rule/surface-css', 'rule/surface-js'], []])
+    store.feedback.recordTurn({ sessionId: 's', result: null, engine: 'claude', answerKinds: answerRules.length ? ['rule'] : [], answerRules })
+  const { checked, byKind, byRule } = store.feedback.summary().answerChecks
+  assert.deepEqual([checked, byKind.rule, Object.entries(byRule)], [3, 2, [['rule/surface-js', 2], ['rule/surface-css', 1]]])
   store.close()
 })
 
@@ -159,6 +170,7 @@ test('훅: 반응이 있는 말에는 무엇을 할지와 턴 이름표를 한 �
   const plain = spawnSync(WRAPPER, ['doctor'], { cwd: root, env, encoding: 'utf8' }).stdout
   assert.match(plain, /결정 모델/)
   assert.match(plain, /rule\/surface-css/)
+  assert.match(plain, /^되묻거나 바로잡은 말의 까닭 \(14일\) 위키에 없음 0, .*지켜지지 않음 1, .*모름 0, 아직 살피지 않음 0$/m)
   for (const out of [doctor.stdout, plain]) assert.equal(out.includes(bridge.key) || out.includes(PROMPT), false)
 })
 
@@ -199,6 +211,29 @@ test('훅: 세기만 하는 반응에는 고치지 말라고 알리고, 한 낱�
   const store = at(off.env)
   assert.equal(store.feedback.summary().measuredTurns, 0)
   store.close()
+})
+
+test('훅: 작업 조건을 정하거나 직접 나무란 말도 앞 답에 대한 반응인지 센다. 붙이는 글은 이 컴퓨터에서 고른 그대로다', async t => {
+  const bridge = await decisionBridge(t, { answer: angry })
+  const talk = transcript(tempDir(), [['user', '시험을 돌려 줘'], ['assistant', ANSWER]])
+  const say = async (prompt, extra, file = talk) => {
+    const { env: base, root } = fixtureRepo()
+    const env = { ...base, ...extra }
+    const from = bridge.asked.length
+    const text = await hookIn(env, root)('UserPromptSubmit', { prompt, transcript_path: file })
+    const store = at(env)
+    try { const { measuredTurns, reactionTurns } = store.feedback.summary(); return { text, asked: bridge.asked.length - from, counted: [measuredTurns, reactionTurns] } } finally { store.close() }
+  }
+  for (const prompt of ['지금 그럼 뭐해? 작업자가 적어도 3명은 돌아야 하는 거 아니야?', '결과 아직도 기다리니?']) {
+    const off = await say(prompt, { EGDESK_DEV_WIKI_DECISION: 'off' }), on = await say(prompt, bridge.env)
+    assert.ok(off.text)
+    assert.deepEqual([off.asked, off.counted], [0, [0, 0]])
+    assert.deepEqual([on.asked, on.counted], [1, [1, 1]], prompt)
+    assert.equal(on.text, off.text)
+  }
+  // 멈추라는 말과, 견줄 앞 답이 없는 말은 묻지 않는다.
+  const first = transcript(tempDir(), [['user', '시험을 돌려 줘']])
+  assert.deepEqual([(await say('작업을 잠시 중단해', bridge.env)).asked, (await say('작업자 최소 4명으로 해', bridge.env, first)).asked], [0, 0])
 })
 
 test('결정 모델이 고장 나면 장치 탓으로 바로 적고 제안한다. 꺼져 있거나 한도에 찬 것은 고장이 아니다', async t => {

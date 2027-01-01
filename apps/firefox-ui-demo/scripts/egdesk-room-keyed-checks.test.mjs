@@ -8,6 +8,7 @@ import test from 'node:test'
 import { readFileSync } from 'node:fs'
 import * as ChatState from '../overlay/resources/EGDeskChatState.sys.mjs'
 import * as InputContext from '../overlay/resources/EGDeskInputContext.sys.mjs'
+import * as BrowserGrant from '../overlay/resources/EGDeskBrowserGrant.sys.mjs'
 
 const surface = readFileSync(new URL('../overlay/JS/eg-desk-surface.uc.js', import.meta.url), 'utf8')
 const decl = name => { const a = surface.indexOf(`  function ${name}(`); assert.ok(a >= 0, name); return surface.slice(a, surface.indexOf('\n  }\n', a) + 4) }
@@ -158,6 +159,50 @@ test('flag on, sending: context tools need the ROOM\'s sign-in, the resolver\'s 
   ChatState.registerChatRequest(registered, { requestId: 'n' }, w.codex.authStatus, 'codex', null); assert.equal(registered.requests.n.accountKey, null, 'a room not signed in has no key: its fences fail closed')
 })
 
+test('a page kept without its Card: a grant ends when ITS room\'s account changes, and never because another room\'s did', () => {
+  // the real window functions; both rooms were allowed on the same Card, each under its own account
+  const hidden = (flag = 'on') => {
+    const w = world({ flag }), url = 'https://site.example.test/a', runs = new Map()
+    const main = { id: 'room-a', type: 'dm', engineId: 'codex', engineProfileId: 'codex-default', clientBindingId: 'room-a' }
+    w.codex.threads.push(main)
+    const grants = new Map(), site = () => 'example.test'
+    const entry = { cardId: 'card', agentBridgeId: 'epoch', sourceRef: null, hold: null,
+      browser: { getAttribute: () => null, browsingContext: { originAttributes: { userContextId: 0 } } } }
+    const deps = { state: { ...w.state, sourceRefs: { defaultProfileId: 'profile' } }, ChatState, BrowserGrant, browserToolThreadGrants: grants, browserToolThreadSites: new Map(),
+      browserToolSiteForHost: site, browserToolAuthorityEpoch: 1, browserToolUserSelections: new Map(), browserToolRunBindings: runs }
+    const fns = new Function(...Object.keys(deps), `${['browserToolRoomKeyFor', 'revokeBrowserToolGrants', 'checkHiddenBrowserGrants'].map(decl).join('\n')}
+      return { key: browserToolRoomKeyFor, check: checkHiddenBrowserGrants };`)(...Object.values(deps))
+    for (const clientThreadId of ['room-a', 'room-b']) {
+      const current = { cardEpoch: 'epoch', profileId: 'profile', userContextId: 0, accountId: '', engineAccountKey: fns.key(clientThreadId), authorityEpoch: 1, url }
+      grants.set(clientThreadId, BrowserGrant.browserGrantRecord({ clientThreadId, cardId: 'card', current, siteForHost: site }))
+      runs.set(clientThreadId, { permission: 'interact', threadId: clientThreadId, cardId: 'card' })
+    }
+    return { w, main, grants, runs, left() { fns.check(entry, url); return [...grants.keys()] } }
+  }
+  const both = ['room-a', 'room-b'], other = signedIn('c@example.test')
+  let h = hidden()
+  assert.deepEqual([...h.grants.values()].map(grant => grant.engineAccountKey), [ChatState.codexAccountKey(signedIn('a@example.test')), SLOT_KEY('b@example.test')])
+  assert.deepEqual(h.left(), both, 'nothing changed')
+  h.w.codex.authStatus = other
+  assert.deepEqual(h.left(), ['room-b'], 'the default account changed: only the default room\'s grant ends')
+  assert.deepEqual(both.map(id => h.runs.get(id).over), ['account-changed', undefined])
+  h = hidden(); h.w.codex.engines = engines('z@example.test')
+  assert.deepEqual(h.left(), ['room-a'], 'the profile\'s account changed: only that room\'s grant ends')
+  // An account that cannot be read just now ends nothing, as on a visible Card. The next one that can is compared with the grant.
+  h = hidden(); h.w.codex.authStatus = { isLoggedIn: false }; h.w.codex.engines = engines(null)
+  assert.deepEqual(h.left(), both)
+  h.w.codex.authStatus = other; h.w.codex.engines = engines('z@example.test')
+  assert.deepEqual(h.left(), [])
+  // A room that is gone is compared with the default sign-in, so a profile room's grant ends with it.
+  h = hidden(); h.w.codex.threads = [h.main]
+  assert.deepEqual(h.left(), ['room-a'])
+  // flag off: both rooms are on the default sign-in, as before
+  h = hidden('off'); h.w.codex.engines = engines('z@example.test')
+  assert.deepEqual(h.left(), both)
+  h.w.codex.authStatus = other
+  assert.deepEqual(h.left(), [])
+})
+
 test('the window wires the flag and every fence through the room-keyed helpers; what stays on the default sign-in is listed', () => {
   assert.match(surface, /Object\.defineProperty\(state\.codex, 'roomAccountMode', \{ enumerable: false, configurable: true,\n    get: \(\) => \{ try \{ return readSurfacePref\('egdesk\.roomAccount'\) === 'on' \? 'on' : 'off'; \} catch \{ return 'off'; \} \} \}\);/)
   assert.match(surface, /ChatState\.registerChatRequest\(protocol, \{ requestId, clientThreadId: ChatState\.clientThreadBinding\(activeThread\)/)
@@ -168,6 +213,7 @@ test('the window wires the flag and every fence through the room-keyed helpers; 
     && !/roomAccountParts/.test(line)).map(([, line]) => line.trim())
   assert.deepEqual(left.map(line => line.replace(/\s+/g, ' ')), [
     '|| !!ChatState.codexAccountKey(state.codex.authStatus);', // the Agent-profile settings screen: the default sign-in gates the local profile store (not a room)
+    'const account = room === undefined ? ChatState.codexAccountKey(state.codex.authStatus) : room;', // a page kept without its Card: `room` is the granted room's own key, and the default stands in only for a room that is gone (the test above)
     'engineAccountKey: (roomKey === undefined ? ChatState.codexAccountKey(state.codex.authStatus) : roomKey) || null,', // the Browser card's binding without a room: the default sign-in is only the fallback when no room key is given (c25 passes every room's own key); listed in the c24 report
   ])
   // the room-keyed helpers are the ChatState module's, flag-aware and pure

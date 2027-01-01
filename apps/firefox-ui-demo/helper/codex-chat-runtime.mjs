@@ -221,6 +221,12 @@ import { topicTransitionOf } from './egdesk-context-topic-shift.mjs'
 import { refineTurnContext } from './egdesk-context-two-pass.mjs'
 import { askMemoryEvidenceFollowup } from './egdesk-memory-evidence.mjs'
 import { planScreenContext } from './egdesk-screen-context.mjs'
+import { secretsIn } from './egdesk-secret-mask.mjs'
+
+export const CODEMAP_CONTEXT_KEY = 'egdesk_codemap_context'
+const CODEMAP_CONTEXT_TIMEOUT_MS = 800
+const CODEMAP_CONTEXT_MAX_CHARS = 1200
+const CODEMAP_CONTEXT_MAX_PATHS = 8
 
 const ontologySelfSkipOn = setup => {
   try { return placeTopicsEnabled(typeof setup?.ontologySelfSkip === 'function' ? setup.ontologySelfSkip() : setup?.ontologySelfSkip) } catch { return false }
@@ -1181,6 +1187,7 @@ export class CodexChatRuntime {
     this.talkResults = typeof talkResults === 'function' ? talkResults : null // flag EGDESK_TALK_RESULTS_TO_ENGINE: the bridge gives the reader only while the flag is on
     this.membrainPreTurn = typeof membrainPreTurn === 'function' ? membrainPreTurn : null // round y (O-14): pre-turn memory cancel/forbid host runner (EGDESK_MEMBRAIN_ONTOLOGY + EGDESK_MEMBRAIN_AUTO)
     this.readMemoryGraph = typeof readMemoryGraph === 'function' ? readMemoryGraph : null // flag EGDESK_AGENT_PROJECTS: the memory as it is now, so that what was forgotten or corrected is not carried into another project
+    this.codeMap = null // flag EGDESK_CODEMAP_RUST (default off): optional Rust code-map bridge client wired by codex-bridge-server.mjs
     Object.assign(this, { emitEvent: emit, emitLegacy, verifyFile, now, setTimer, clearTimer, monotonicNow })
     if (resolveProjectWorkspace !== null && typeof resolveProjectWorkspace !== 'function') throw new TypeError('resolveProjectWorkspace must be a server-owned callback')
     this.resolveProjectWorkspace = resolveProjectWorkspace
@@ -1883,12 +1890,13 @@ export class CodexChatRuntime {
     catch (error) { throw this.providerFailure(error, provider) }
   }
 
-  collectToolSpecs(policy = null, { forManifest = false, browserInteraction = false, toolCeiling = null, engineId = 'codex', authority, slot } = {}) {
+  collectToolSpecs(policy = null, { forManifest = false, browserInteraction = false, toolCeiling = null, engineId = 'codex', authority, slot, codeMapFolder = null } = {}) {
     const specs = [], owners = new Map(), selected = [], manifest = []
     // the slot that runs the turn: the caller's own (the run's route), else the context authority's; never the shared slot by default for a profile run
     const routeHint = Object.freeze({ engineId: authority?.engineId ?? engineId, engineProfileId: slot ?? authority?.engineProfileId ?? null })
     for (const [index, provider] of this.toolProviders.entries()) {
       if (!this.providerSupportsEngine(provider, engineId)) continue
+      if (provider === this.codeMap?.provider && !forManifest && (policy || !codeMapFolder || toolCeiling?.mcp === 'none')) continue
       const providerId = provider === this.contexts ? 'egdesk-context-v1' : provider.providerId
       // Ordinary Browser attachments are immutable Context sources, not live
       // actor grants. Keep older persisted Browser manifests verifiable without
@@ -1964,6 +1972,105 @@ export class CodexChatRuntime {
     }
     const pairs = Object.entries(context)
     return pairs.length ? Object.fromEntries(pairs) : null
+  }
+
+  // Prompt context and read tools use the same folder and restrictions. In
+  // particular, never read a memo for an engine that cannot use this provider.
+  codeMapTurnFolder(engineId, context, ceiling) {
+    if ((engineId !== 'codex' && engineId !== 'claude') || context.executionPolicy ||
+        context.cardTurn || context.stateless || ceiling?.mcp === 'none') return null
+    const folder = context.prefetchFolder
+    if (typeof folder !== 'string' || !path.isAbsolute(folder)) return null
+    return this.codeMap?.enabled?.() === true ? folder : null
+  }
+
+  async prepareCodeMapContext(body, _context, { cwd = null, preparedProviders = null } = {}) {
+    if (!this.codeMap || typeof this.codeMap.enabled !== 'function' || typeof this.codeMap.context !== 'function') return null
+    let enabled = false
+    try { enabled = this.codeMap.enabled() === true } catch { return null }
+    if (!enabled) return null
+    if (typeof cwd !== 'string' || !cwd.trim() || !path.isAbsolute(cwd) || /[\0\r\n]/.test(cwd) || secretsIn(cwd).length > 0) return null
+
+    const resolvedCwd = path.resolve(cwd)
+    const collectedPaths = new Set()
+    const addCandidatePath = raw => {
+      if (collectedPaths.size >= CODEMAP_CONTEXT_MAX_PATHS || typeof raw !== 'string') return
+      let value = raw.trim()
+      if (!value || value.length > 1024 || /[\0\r\n#\\]/.test(value) || /^(?:[a-z][a-z0-9+.-]*:\/\/|~|[A-Za-z]:)/i.test(value)) return
+      if (secretsIn(value).length > 0) return
+      if (path.isAbsolute(value)) {
+        const rel = path.relative(resolvedCwd, path.resolve(value))
+        if (!rel || rel.startsWith('..') || path.isAbsolute(rel)) return
+        value = rel.split(path.sep).join('/')
+      }
+      while (value.startsWith('./')) value = value.slice(2)
+      const segments = value.split('/')
+      if (segments.length === 0 || segments.some(seg => !seg || seg === '.' || seg === '..')) return
+      collectedPaths.add(segments.join('/'))
+    }
+
+    if (Array.isArray(body?.openFiles)) {
+      for (const item of body.openFiles) {
+        addCandidatePath(typeof item === 'string' ? item : (item?.relativePath ?? item?.filePath ?? item?.path ?? null))
+      }
+    }
+    for (const list of [body?.selectedSources, body?.attachments, preparedProviders?.get?.(this.contexts)?.captures]) {
+      if (!Array.isArray(list)) continue
+      for (const item of list) {
+        if (!item || typeof item !== 'object') continue
+        if (item.kind && item.kind !== 'file') continue
+        addCandidatePath(item.relativePath ?? item.filePath ?? item.path ?? null)
+      }
+    }
+
+    const rawPrompt = typeof body?.message === 'string' ? body.message.trim() : ''
+    const safePrompt = rawPrompt && secretsIn(rawPrompt).length === 0 ? rawPrompt : ''
+    const paths = [...collectedPaths]
+    if (!safePrompt && paths.length === 0) return null
+
+    const params = {
+      cwd: resolvedCwd,
+      ...(safePrompt ? { prompt: safePrompt } : {}),
+      ...(paths.length > 0 ? { paths } : {}),
+      limit: 6,
+      createIfMissing: false,
+      rejectSecrets: true,
+    }
+
+    let timer = null
+    try {
+      const rpcPromise = Promise.resolve()
+        .then(() => this.codeMap.context(params, { timeoutMs: CODEMAP_CONTEXT_TIMEOUT_MS }))
+        .catch(() => null)
+      const timeoutPromise = new Promise(resolve => {
+        timer = this.setTimer(() => resolve(null), CODEMAP_CONTEXT_TIMEOUT_MS)
+        timer?.unref?.()
+      })
+      const result = await Promise.race([rpcPromise, timeoutPromise])
+      if (!result || typeof result !== 'object') return null
+      const notes = typeof result.context_text === 'string'
+        ? result.context_text.trim()
+        : (typeof result.contextText === 'string' ? result.contextText.trim() : '')
+      if (secretsIn(notes).length > 0) return null
+      let concepts = ''
+      try {
+        const block = await Promise.race([this.codeMap.concepts?.(params, result), timeoutPromise])
+        if (typeof block === 'string' && !secretsIn(block).length) concepts = block.trim()
+      } catch { /* An unavailable ontology must not suppress valid file notes. */ }
+      const rawText = [concepts, notes].filter(Boolean).join('\n')
+      if (!rawText) return null
+      if (rawText.length <= CODEMAP_CONTEXT_MAX_CHARS) return rawText
+      const budget = CODEMAP_CONTEXT_MAX_CHARS - 3
+      const cut = rawText.slice(0, budget)
+      const lastNewline = cut.lastIndexOf('\n')
+      return (lastNewline >= 400 ? cut.slice(0, lastNewline) : cut).trimEnd() + '...'
+    } catch {
+      return null
+    } finally {
+      if (timer !== null) {
+        try { this.clearTimer(timer) } catch {}
+      }
+    }
   }
 
   dispatchToolProvider(provider, run, event) {
@@ -3838,8 +3945,15 @@ export class CodexChatRuntime {
     if (!bounded && !context.stateless && this.talkResults) { try { const block = await this.talkResults({ clientThreadId: context.clientThreadId, conversationId: context.conversationId ?? null, requestId: context.requestId ?? null }); talkResults = typeof block === 'string' && block ? block : null } catch { talkResults = null } }
     // Design §4.3 (flag EGDESK_AGENT_PROJECTS): spoken-only lines from this Agent's other project rooms since the last message here. Off: nothing is read or added.
     const otherProjectTalk = bounded ? null : this.recentOtherProjectTalk(context, body)
+    // Flag EGDESK_CODEMAP_RUST (default off): lightweight read-only code-map context (800ms timeout, 0-byte secret check, 1200-char cap, silent fallback).
+    const codeMapFolder = bounded ? null : this.codeMapTurnFolder(engine.id, context, ceiling)
+    if (this.codeMap?.provider && preparedProviders.has(this.codeMap.provider)) preparedProviders.set(this.codeMap.provider, codeMapFolder)
+    const codeMapContext = codeMapFolder
+      ? await this.prepareCodeMapContext(body, context, { cwd: codeMapFolder, preparedProviders })
+      : null
     const extraContext = bounded ? {} : { ...(context.extraContext || {}), ...decisionExtra, ...channel, ...(shares.length ? { egdesk_shared_messages: sharedMessagesBlock(shares) } : {}),
       ...(otherProjectTalk ? { [AGENT_OTHER_PROJECT_TALK_KEY]: otherProjectTalk } : {}),
+      ...(codeMapContext ? { [CODEMAP_CONTEXT_KEY]: codeMapContext } : {}),
       ...(postedInstead ? { [POSTED_ANSWER_KEY]: postedAnswerBlock(postedInstead) } : {}), ...(stoppedCommand ? { [STOPPED_COMMAND_KEY]: stoppedCommandBlock(stoppedCommand) } : {}), ...(untoldCommand ? { [APPROVAL_RESULT_KEY]: untoldCommand.join('\n\n') } : {}), ...(talkNote ? { [TALK_NOTE_KEY]: talkNote } : {}), ...(talkResults ? { [TALK_RESULTS_KEY]: talkResults } : {}) }
     const toolContext = this.additionalToolContext(preparedProviders)
     // Design 4.5 (flag EGDESK_AGENT_MULTI_SEARCH): what the person put on this message, read again now that this message's own forgetting was carried out. No such field, or off: nothing is read or added.
@@ -4061,14 +4175,14 @@ export class CodexChatRuntime {
       if (engine.id === 'codex' && typeof engine.bindThreadTools === 'function') {
         // The reload above let go of what is behind `egdesk`, and a restarted helper never had it: without this every message after the
         // first ended in "Unsupported dynamic tool". The list is made the way a new thread's is, for this turn's own policy and ceiling.
-        const tools = this.collectToolSpecs(policy, { browserInteraction: browserInteractionRequested, toolCeiling: ceiling, engineId: engine.id, authority: contextAuthority, slot })
+        const tools = this.collectToolSpecs(policy, { browserInteraction: browserInteractionRequested, toolCeiling: ceiling, engineId: engine.id, authority: contextAuthority, slot, codeMapFolder })
         if (engine.bindThreadTools(cid, tools.specs)) this.egdeskToolOwners.set(cid, tools.owners)
         else this.egdeskToolOwners.delete(cid)
         if (this.takesNewTools(cid)) this.threadToolManifestStatus.set(cid, 'verified') // made just now by this helper, whatever the list the thread started with
       }
       if (bounded) this.persistExecutionPolicy(context, cid)
     } else {
-      const nativeTools = this.collectToolSpecs(policy, { browserInteraction: browserInteractionRequested, toolCeiling: ceiling, engineId: engine.id, authority: contextAuthority, slot })
+      const nativeTools = this.collectToolSpecs(policy, { browserInteraction: browserInteractionRequested, toolCeiling: ceiling, engineId: engine.id, authority: contextAuthority, slot, codeMapFolder })
       if (nativeTools.specs.length) overrides.dynamicTools = nativeTools.specs
       // Without any tool the thread does not get `egdesk`, and no later message could be given one: such a conversation stays limited as a whole, as before.
       if (cardTurn && !nativeTools.specs.length) context.cardTurn = false

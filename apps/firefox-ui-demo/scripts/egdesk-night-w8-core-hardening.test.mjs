@@ -1028,6 +1028,8 @@ test('P2 #3 & P2 #4: Entity Frame Drag-to-Chat supports Alt/Escape cancel + .egd
   assert.equal(sideDockEl.classList.contains('egd-chat-drop-active'), true, 'Side-Dock glows on Entity Frame hover');
   assert.equal(frameEl.classList.contains('egd-card-dragging-over-chat'), true, 'Entity Frame lifts over Side-Dock');
   assert.equal(frameEl.style.zIndex, '100060', 'Entity Frame elevates zIndex above Side-Dock');
+  win.dispatchEvent({ type: 'pointermove', clientX: 1186, clientY: 326, altKey: false });
+  assert.equal(frameEl.style.zIndex, '100060', 'Entity Frame keeps elevated zIndex on continued pointermove over Side-Dock');
 
   // 2. Alt key cancels Chat drop highlight & restores zIndex; releasing with Alt held does NOT drop to Chat
   win.dispatchEvent({ type: 'keydown', key: 'Alt' });

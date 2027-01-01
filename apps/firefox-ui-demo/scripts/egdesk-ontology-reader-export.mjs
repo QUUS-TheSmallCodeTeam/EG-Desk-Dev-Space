@@ -1,7 +1,7 @@
 // Standalone, read-only rendering of exactly one host-pinned wiki projection.
 // This module cannot serve files, write the graph, or contact the bridge.
-import { readFileSync, writeFileSync } from 'node:fs'
-import { isAbsolute } from 'node:path'
+import { lstatSync, readFileSync, writeFileSync } from 'node:fs'
+import { dirname, isAbsolute, join, parse, resolve, sep } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import {
   capabilityWorkspace, planCapabilityChange, planCapabilitySnapshot, projectWikiReaderGraph,
@@ -32,8 +32,27 @@ function freezeView(graph) {
     if (!keys.has(token)) keys.set(token, 'r' + keys.size)
     return keys.get(token)
   }
+  // A missing plan status stays missing. Rebuild each conflict from known
+  // words and clocks, so no other field or text can travel with it.
+  const instant = at => typeof at === 'string' && Number.isFinite(Date.parse(at)) && new Date(at).toISOString() === at
+  const side = s => s && typeof s === 'object' && typeof s.source === 'string' && Object.hasOwn(T.proofSource, s.source) &&
+    ['yes', 'no'].includes(s.state) && instant(s.observedAt)
+    ? { source: s.source, state: s.state, observedAt: s.observedAt } : null
+  const conflicts = rows => (Array.isArray(rows) ? rows : []).flatMap(row => {
+    const left = side(row?.left), right = side(row?.right)
+    return left && right && ['claim_vs_claim', 'claim_vs_observation', 'observation_vs_observation'].includes(row.kind)
+      ? [{ kind: row.kind, left, right }] : []
+  })
+  const findings = p => {
+    const pairs = conflicts(p.conflicts)
+    return {
+      ...(['matched', 'verified_absent', 'unobserved'].includes(p.planStatus) ? { planStatus: p.planStatus } : {}),
+      ...(pairs.length ? { conflicts: pairs } : {}),
+    }
+  }
   const proof = p => !p ? null : ({
     ...(p.observationKey ? { observationKey: key(p.observationKey, 'observation') } : {}),
+    ...findings(p),
     ...pick(p, 'at clock stale simulation source name concept category confirmed aspect engine declaration settings hookList version result note observedCount expectedCount role state verified wasPlan'),
     statements: p.statements.filter(s => typeof s === 'string'),
   })
@@ -533,18 +552,24 @@ function renderPage(topics, exercise = null, needsRecheck = false, conversation 
       'html{scroll-padding-top:126px}',
       'main:not([data-practice-plan="true"]) [data-practice-target]:focus{outline:3px solid var(--egd-primary)!important;outline-offset:3px}',
       'main[data-practice-plan="true"] :is(.egd-reader-gesture,.egd-reader-topic-title,.egd-reader-topic-head:not(:has(.egd-reader-trail))),main[data-practice-plan="true"]~small{display:none}',
-      'main[data-practice-plan="true"]:has(.egd-reader-table[data-plan-desk="true"]) .egd-reader-summary{display:none}',
-      ':root.egd-design-virtual main[data-practice-plan="true"] .egd-ontology-reader .egd-reader-intro{justify-content:flex-end}',
+      'main[data-practice-plan="true"]:has(.egd-reader-table[data-plan-desk="true"]) .egd-reader-summary,',
+      'main[data-practice-plan="true"] .egd-ontology-reader:has(> .egd-reader-trail) .egd-reader-summary{display:none}',
+      // Opening a part adds the way back to the line above the scene, so neither
+      // the scene nor the guide below it moves.
+      '@container egd-reader (min-width:360px){',
+      ':root.egd-design-virtual main[data-practice-plan="true"] .egd-reader-visual:has(> .egd-reader-trail){grid-template-columns:minmax(0,1fr) auto;',
+      '&>*{grid-column:1/-1}&>.egd-reader-intro{grid-area:1/2}',
+      '&>.egd-reader-trail{grid-area:1/1;margin-block:-4px -8px;flex-wrap:nowrap;column-gap:2px;',
+      '&>:not(.egd-reader-home){translate:0 -2px}',
+      '&>:is(.egd-reader-crumb,.egd-reader-drill){display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}}}}',
+      ':root.egd-design-virtual main[data-practice-plan="true"] .egd-ontology-reader .egd-reader-intro{justify-content:flex-end;margin-block:0}',
       ':root.egd-design-virtual main[data-practice-plan="true"] .egd-reader-table[data-plan-desk="true"] + .egd-reader-plan-summary[data-state="on"]{',
       'position:absolute;clip-path:inset(50%);width:1px;height:1px;overflow:hidden;white-space:nowrap}',
       'main .practice-facts{font-size:13px;line-height:1.55;word-break:keep-all}',
       'main .practice-guide{display:block;align-self:stretch;font:inherit;font-size:14px;line-height:1.55;',
       'color:inherit;text-align:left;word-break:keep-all;text-wrap:pretty;font-weight:600;cursor:pointer;',
       'padding:6px 8px;margin:0;border:none;background:none;min-height:44px;flex:1 1 100%}',
-      'main[data-practice-plan="true"] .egd-reader-table[data-plan-desk="true"] ~ .practice-guide{position:relative;margin-top:-58px;z-index:1;padding-inline:16px}',
-      '@container egd-reader (max-width:620px){',
-      'main[data-practice-plan="true"] .egd-reader-table[data-plan-desk="true"] ~ .practice-guide{margin-top:0}',
-      'main[data-practice-plan="true"] .egd-reader-table[data-plan-desk="true"][data-picked="false"]:not(:has(.egd-reader-plan-detail)) ~ .practice-guide{margin-top:-86px}}',
+      'main[data-practice-plan="true"] .egd-reader-spread > .egd-reader-table ~ .practice-guide{min-height:44px;padding-inline:16px}',
       'main .practice-guide:hover{text-decoration:underline;text-underline-offset:3px}',
       'main .practice-guide:focus-visible{outline:2px solid var(--egd-primary);outline-offset:1px}',
       'main .practice-guide[hidden]{display:none}',
@@ -558,6 +583,22 @@ function renderPage(topics, exercise = null, needsRecheck = false, conversation 
   ].join('')
 }
 
+// A link or parent step can put the copy in another folder. macOS itself links
+// these root-owned folders into /private; no other link is followed. This is
+// the same rule the wiki plugin applies to its private copies.
+const DARWIN_SYSTEM_LINKS = new Set(['/tmp', '/var', '/etc'])
+function assertPlainFolder(file) {
+  if (resolve(file) !== file) invalid()
+  const folder = dirname(file), { root } = parse(folder)
+  let current = root
+  for (const part of folder.slice(root.length).split(sep).filter(Boolean)) {
+    current = join(current, part)
+    const info = lstatSync(current)
+    const systemLink = process.platform === 'darwin' && info.uid === 0 && DARWIN_SYSTEM_LINKS.has(current)
+    if (info.isSymbolicLink() ? !systemLink : !info.isDirectory()) invalid()
+  }
+}
+
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   try {
     const plan = process.argv[2] === '--demo-plan'
@@ -565,9 +606,12 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     const local = process.argv[2] === '--this-mac'
     const file = process.argv[demo || local ? 3 : 2]
     if (process.argv.length !== (demo || local ? 4 : 3) || !isAbsolute(file) || !file.endsWith('.html')) invalid()
+    assertPlainFolder(file)
     const html = demo ? renderWikiReaderDemo(plan ? 'plan' : undefined)
       : local ? await renderLocalMacSnapshot()
         : renderWikiReaderSnapshot({ env: process.env, dataDir: process.env.EGDESK_DATA_DIR })
+    // Drawing takes time, and the folder may have changed since.
+    assertPlainFolder(file)
     writeFileSync(file, html, { encoding: 'utf8', flag: 'wx', mode: 0o600 })
   } catch {
     console.error('Could not export a public read-only wiki snapshot to a new HTML file.')

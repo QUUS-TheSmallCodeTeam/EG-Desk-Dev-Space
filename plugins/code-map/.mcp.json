@@ -1,8 +1,8 @@
 {
   "mcpServers": {
     "code-map": {
-      "command": "python3",
-      "args": ["${CLAUDE_PLUGIN_ROOT}/bin/code_map.py", "mcp"]
+      "command": "${CLAUDE_PLUGIN_ROOT}/bin/code-map",
+      "args": ["mcp"]
     }
   }
 }

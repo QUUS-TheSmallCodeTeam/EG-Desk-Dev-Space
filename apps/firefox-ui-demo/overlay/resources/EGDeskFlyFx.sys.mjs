@@ -75,11 +75,12 @@ export const removeAfter = ms => Math.min(FLY_REMOVE_MAX_MS, Math.max(0, num(ms)
 
 /**
  * createFlyFx({ isOn, isReduced, viewport, makeToken, setTimer, clearTimer }) → { fly }.
- * fly({ from, to, kind, pulse, arriveAt }) → true when something was shown.
+ * fly({ from, to, kind, pulse, arriveAt, maxMs }) → true when something was shown.
  * - from / to: an element or a list of elements; the first one that is on screen is the end of the flight.
  * - edge(): a safe rect (or null). Only when no end of `to` is on screen: the flight ends at edgePointToward the first `to` that has a size (no mark at landing).
  * - pulse (default true): the far end is marked once with FLY_ARRIVE_CLASS for FLY_ARRIVE_MS when the token lands (at once with reduced motion).
  * - arriveAt(): the element to mark at landing, when the far end may have been drawn again meanwhile (falls back to the far end).
+ * - maxMs: optional shorter flight limit, down to FLY_MIN_MS.
  * - makeToken(plan, kind) → an object with remove(): the window makes the fixed overlay; this module only decides if and for how long.
  */
 export function createFlyFx({ isOn, isReduced, viewport, makeToken, setTimer, clearTimer } = {}) {
@@ -122,7 +123,7 @@ export function createFlyFx({ isOn, isReduced, viewport, makeToken, setTimer, cl
     } catch { return false; }
   };
   return {
-    fly({ from, to, kind = 'board', pulse = true, arriveAt = null, edge = null } = {}) {
+    fly({ from, to, kind = 'board', pulse = true, arriveAt = null, edge = null, maxMs = FLY_MAX_MS } = {}) {
       if (!on() || !canTime || !FLY_KINDS.includes(kind)) return false; // without a timer the token could never be taken off again
       try {
         const view = typeof viewport === 'function' ? viewport() : null;
@@ -140,6 +141,7 @@ export function createFlyFx({ isOn, isReduced, viewport, makeToken, setTimer, cl
         try { reduced = typeof isReduced === 'function' ? isReduced() === true : false; } catch { reduced = true; }
         const plan = flightPlan({ from: a.rect, to: b.rect, viewport: view, reduced });
         if (!plan) return false;
+        plan.ms = Math.min(plan.ms, Math.max(FLY_MIN_MS, num(maxMs) ?? FLY_MAX_MS));
         const land = () => {
           if (pulse !== true) return false;
           let end = null;

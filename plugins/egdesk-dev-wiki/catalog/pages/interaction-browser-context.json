@@ -1,0 +1,81 @@
+{
+  "version": 2,
+  "about": "Firefox에서 재사용할 사이트 구조 지도와 유효성 확인",
+  "pages": [
+    {
+      "id": "concept/browser-website-roadmap",
+      "kind": "concept",
+      "area": "browser",
+      "rankTier": 4,
+      "docStatus": "Locked",
+      "title": "사이트 구조 지도에 남길 화면 요소와 경로",
+      "readWhen": "반복 방문할 사이트에서 보이는 메뉴·단추·입력란을 어떤 구조로 모으고 무엇을 제외할지 확인할 때",
+      "aliases": [
+        "Website Roadmap",
+        "사이트 구조 지도",
+        "interactive elements",
+        "DOM 구조 참고"
+      ],
+      "summary": "승인된 초기 POC는 사이트의 탐색 구조와 조작 요소를 지도에 담는다. 로그인 정보와 개인 데이터는 제외한다.",
+      "body": [
+        "• 승인된 Phase 1 POC의 구조 지도에는 도메인, revision 및 관찰 시간, 메뉴 경로, 로그인 진입 방식, 주요 버튼·입력·링크의 역할과 semantic locator를 담는다. 관련 화면의 보이고 조작 가능한 요소부터 선택해 짧은 문맥으로 제공한다.",
+        "• 로그인 정보와 개인 데이터 및 세션 상태는 구조 지도의 입력·보존 대상에서 제외한다. 선택 요소의 설명과 현재 페이지 계정 권한을 구별하고, 알려진 selector도 실제 화면에서 해소한다.",
+        "• 2026-04-17 방향은 Firefox chrome JS의 gBrowser, browsingContext, JSActor, progress listener로 옮겼다. 옛 Electron·CDP 예제, 예상 성능과 Phase 1의 승인만으로 현행 구조 지도 제품 기능이 검증된 것은 아니다."
+      ],
+      "sources": [
+        {
+          "path": "ideas/confirmed/CONTEXT_AWARE_BROWSER_AUTOMATION.md",
+          "headings": [
+            "PRD Metadata",
+            "Website Roadmap Schema",
+            "HTML Parsing Strategy",
+            "4. Privacy"
+          ],
+          "sha256": "b098e0490bde402a7af770d3dbb9bc5f87a9fa1ed142567f93523e40de8e5f23"
+        }
+      ],
+      "links": [
+        "protocol/browser-agent",
+        "decision/firefox-live-browser-shell",
+        "protocol/browser-roadmap-staleness"
+      ]
+    },
+    {
+      "id": "protocol/browser-roadmap-staleness",
+      "kind": "protocol",
+      "area": "browser",
+      "rankTier": 4,
+      "docStatus": "Proposed",
+      "title": "사이트 개편 뒤 오래된 구조 지도를 확인하는 방안",
+      "readWhen": "사이트가 바뀌어 저장한 위치에서 요소가 안 보이거나 낡은 지도의 다시 관찰하는 절차를 설계할 때",
+      "aliases": [
+        "Website Roadmap stale",
+        "오래된 사이트 selector",
+        "사이트 구조 재검증",
+        "구조 지도 fallback"
+      ],
+      "summary": "지도와 실제 페이지가 어긋나면 현재 화면과 대상을 다시 확인한다. 자동 갱신 주기는 제안 단계다.",
+      "body": [
+        "• 먼저 예상 페이지와 실제 관찰, 현재 대상의 selector가 맞는지 살핀다. 대상이 없거나 예상과 다르면 같은 위치의 다른 요소를 이전 권한으로 누르지 않는다. 실제 페이지를 다시 관찰하고 필요한 범위만 갱신한다. 미확인 외부 제출은 지도 실패만으로 재전송하지 않는다.",
+        "• 기존 제안의 혼합 방식은 자주 쓰는 곳은 미리 구조를 만들고 처음 보는 곳은 요청 시 확인하며 30일 이후의 오래됨을 갱신 후보로 쓰는 것이다. 적용 기간과 갱신은 승인 전 후속 계획이다.",
+        "• 2026-04-17 이후 Firefox의 실제 탭·계정 관찰과 제품 권한 규칙을 따라야 한다. 과거 샘플의 좌표 자동 클릭과 자동 crawler를 현행 기능으로 간주하지 않는다."
+      ],
+      "sources": [
+        {
+          "path": "ideas/confirmed/CONTEXT_AWARE_BROWSER_AUTOMATION.md",
+          "headings": [
+            "Roadmap Generation Mechanisms",
+            "1. Site Change Detection",
+            "2. Roadmap Granularity",
+            "3. Graceful Fallback"
+          ],
+          "sha256": "fb6b4e73b722f974ea2fe8dd10eedd2f1460ca1b18b4de25d88002870e7a8c0c"
+        }
+      ],
+      "links": [
+        "concept/browser-website-roadmap",
+        "protocol/firefox-target-binding"
+      ]
+    }
+  ]
+}

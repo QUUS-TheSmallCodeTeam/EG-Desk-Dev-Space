@@ -1,0 +1,688 @@
+{
+  "version": 7,
+  "about": "비전 원장에서 확인한 범위와 아직 남은 인수 조건",
+  "pages": [
+    {
+      "id": "rule/atlas-gap-acceptance",
+      "kind": "rule",
+      "area": "docs",
+      "rankTier": 4,
+      "docStatus": "Locked",
+      "title": "Gap 원장의 완료 판정과 남은 결정 기록",
+      "readWhen": "구현한 비전 항목의 상태를 올리거나 체크박스와 원장 상태가 다를 때.",
+      "aliases": [
+        "Gap 원장 상태 열",
+        "Gap 상태 갱신",
+        "환경 제약 실화면",
+        "비전 갭 판정"
+      ],
+      "summary": "Gap의 상태는 영역 표의 상태 열에서 읽고, 실제로 확인한 범위만 갱신한다.",
+      "body": [
+        "- Gap의 상태는 영역 표의 상태 열에서 읽고, 실제로 확인한 범위만 갱신한다.",
+        "- 기준 집계는 2026-11-18 코드·단위 시험·fixture headless다. 이후 관찰은 해당 항목의 증거를 좁혀 기록한다. helper·모듈만 이어진 상태, 제품 화면에서 이어진 상태, 실제 환경에서 사용자 흐름을 확인한 상태를 나눈다. 일부 연결을 확인했다고 다른 항목이나 전체 집계를 한꺼번에 승격하지 않는다.",
+        "- 결정 열에는 정해진 범위와 아직 선택할 정책을 표시한다. 추론으로 구현한 기본값은 사용자 결정과 다르다. 날짜·근거·남은 경계를 적고 설치판·실계정·실모델이 필요한 시험의 환경을 명시한다."
+      ],
+      "sources": [
+        {
+          "path": "ideas/confirmed/EGDESK_VISION_GAP_LEDGER.md",
+          "headings": [
+            "갱신 규칙",
+            "대표님 결정이 필요한 것"
+          ],
+          "sha256": "eb765db3cab81de6571bb07bfbb3404b1c42c49f4c9401a5b84a1bd5050227db"
+        }
+      ],
+      "links": [
+        "rule/doc-precedence"
+      ]
+    },
+    {
+      "id": "ref/atlas-gap-board-conversation",
+      "kind": "ref",
+      "area": "chat",
+      "rankTier": 4,
+      "docStatus": "Proposed",
+      "title": "DM에서 Board로 메시지를 옮기고 여러 Agent가 답하는 검증 범위",
+      "readWhen": "DM 발언을 보드 대화로 넘기는 기능과 담당자가 여럿일 때 확인된 부분·남은 테스트를 찾을 때.",
+      "aliases": [
+        "CHAT-03",
+        "CHAT-10",
+        "AGENT-05",
+        "DM 선택 메시지 공유",
+        "DM에서 보드로 넘기기",
+        "보드 공동 답변 검증 범위",
+        "여러 담당자 진행 확인",
+        "DM에서 Board Thread로 보내기"
+      ],
+      "summary": "선택 메시지 사본과 원 DM 링크를 옮기는 경로가 있으며, 여럿에게 맡기는 동작은 지원되는 Codex Board의 접수와 공개 답변 범위에서 확인한다.",
+      "body": [
+        "- 지원되는 Codex Board에서 @지목·대상별 접수와 공개 답변은 이어지지만 모든 참여자·자료 경로가 검증된 범위는 아니다.",
+        "- 2026-11-18 원장 CHAT-03·CHAT-10·AGENT-05는 일부다. DM에서 고른 메시지 사본과 원 대화 링크만 넘기고, 초대·발송·대상별 접수·최종 결과를 나눠 검증한다. 발언이 보내졌다는 기록으로 상대가 읽었다고 세지 않는다.",
+        "- 후속 Atlas 2026-12-13은 지원 Codex에서 여러 대상 실행이 겹치고 공개 최종 인용이 들어올 수 있다고 명시한다. Agent 얼굴·작업 버블·Browser 배지에 더해 File 작업 대상 귀속을 별도로 확인해야 한다. 이전 상세의 '없음'은 최초 조사 기록이다."
+      ],
+      "sources": [
+        {
+          "path": "ideas/confirmed/EGDESK_VISION_GAP_LEDGER.md",
+          "headings": [
+            "CHAT-03 - Agent DM에서 Board Thread로 보내기: 스레드로 옮기기, 스레드에서 사용자 태그, DM으로 돌아오기",
+            "CHAT-10 - Board Thread에 여러 Agent가 실제로 참여하고 각자의 상태(작업 중·막힘·완료)를 표시",
+            "AGENT-05 - Agent 정체성 표시: 메시지 작성자 아바타·이름, 작업 중 생각 버블 [···]+'Agent 작업 중', 버블 클릭 시 기록 패널, 실제 작업 대상의 Agent 배지",
+            "CHAT-05 - Canvas run playback → Answer Briefing(단계 탐색·카메라 이동·단계 의견을 다음 Chat 초안에 넣기)"
+          ],
+          "sha256": "a83b2d851c6d2bdc619a5c6a9ef1c633aa0f00bc3f9939fd20b6c9be93b619eb"
+        }
+      ],
+      "links": [
+        "protocol/room-public-speech",
+        "vision/side-agent-chat"
+      ]
+    },
+    {
+      "id": "ref/atlas-gap-engine-run",
+      "kind": "ref",
+      "area": "agent",
+      "rankTier": 4,
+      "docStatus": "Proposed",
+      "title": "이지데스크 대화에서 Engine을 바꿔도 이어야 할 것과 도구 경계",
+      "readWhen": "이지데스크의 Agent마다 구독 Engine과 모델을 고정하거나 Claude의 Chat·도구·Reader 왕복 범위를 확인할 때.",
+      "aliases": [
+        "AGENT-08",
+        "SUB-06",
+        "SUB-09",
+        "SUB-10",
+        "Claude Reader 왕복"
+      ],
+      "summary": "Claude로 일반 대화를 보낼 수 있는 것과 Codex와 같은 승인·도구·재개를 쓰는 것은 검증 범위가 다르다.",
+      "body": [
+        "- Claude로 일반 대화를 보낼 수 있는 것과 Codex와 같은 승인·도구·재개를 쓰는 것은 검증 범위가 다르다.",
+        "- 2026-11-18 원장은 AGENT-08·SUB-06·SUB-09·SUB-10을 일부로 본다. 이후 2026-11-19 보충에는 선택한 Claude 계정과 일반 채팅 연결이 있다. 이전 상세의 어댑터 부재는 당시 조사다. Engine 변경 전 Run에 기록된 provider·account·Profile revision은 재개와 시도 기록에 남겨야 한다.",
+        "- 확인할 범위는 스트리밍·질문·승인·중지·재개, Browser 권한 및 첨부와 Reader 결과의 실제 왕복이다. 모델을 바꿀 때 기존 실행 바인딩을 무음으로 교체하면 완료로 세지 않는다."
+      ],
+      "sources": [
+        {
+          "path": "ideas/confirmed/EGDESK_VISION_GAP_LEDGER.md",
+          "headings": [
+            "AGENT-08 - Profile의 provider/model 정책: Agent마다 Codex 또는 Claude 구독 Engine·모델을 고름",
+            "SUB-06 - Agent 실행 엔진 계층(engine adapter 경계)과 대화·Run별 엔진/프로필/버전 고정",
+            "SUB-09 - Claude 엔진 실행 어댑터: Codex와 같은 Chat 이벤트 계약으로 스트리밍·도구 카드·승인·질문·중단·재개",
+            "SUB-10 - EG-Desk 도구(Browser card 읽기·조작, 붙인 자료 읽기)를 Claude 엔진에도 같은 허락 절차로 제공"
+          ],
+          "sha256": "097b317b1f4b733ecf1c93eba2153f79164aeeff1d11cfcc5d7c32db451418e2"
+        }
+      ],
+      "links": [
+        "protocol/engine-login-verification",
+        "rule/bridge-engines"
+      ]
+    },
+    {
+      "id": "ref/atlas-gap-subscription-scope",
+      "kind": "ref",
+      "area": "account",
+      "rankTier": 4,
+      "docStatus": "Proposed",
+      "title": "이지데스크의 구독 로그인 방식과 여러 계정·API 비용 범위",
+      "readWhen": "이지데스크에서 기기 코드 로그인, 대화마다 사용할 구독 계정 선택, API 키 과금을 구독과 별도로 검증할 때.",
+      "aliases": [
+        "SUB-04",
+        "SUB-11",
+        "SUB-15",
+        "HUM-ENGINE-001",
+        "D-S4"
+      ],
+      "summary": "공식 계정 연결 뒤에도 기기 코드, 계정별 격리, 별도 종량제 비용은 각각 확인할 범위다.",
+      "body": [
+        "- 공식 계정 연결 뒤에도 기기 코드, 계정별 격리, 별도 종량제 비용은 각각 확인할 범위다.",
+        "- 2026-11-18 원장의 SUB-04·SUB-11·SUB-15는 일부다. 2026-11-19에는 전용 Codex와 선택한 Claude 로그인 경로가 연결됐다. 그 결과만으로 모든 대화의 계정별 격리, 실제 로그인, 기기 코드 인증 완료를 증명하지 않는다.",
+        "- 계정 교체 후 이전 기록·실행·도구 권한이 새 계정과 섞이지 않아야 한다. 사용량 제한으로 로그아웃하거나 초기화 뒤 자동 실행하지 않는다(D-S5). 종량제 API 경고와 의도한 구독 경로를 구분하고 과금 상한·대체 정책은 남은 결정으로 둔다."
+      ],
+      "sources": [
+        {
+          "path": "ideas/confirmed/EGDESK_VISION_GAP_LEDGER.md",
+          "headings": [
+            "SUB-04 - device code 방식 ChatGPT 로그인",
+            "SUB-11 - 계정별 격리(ChatGPT 계정 여러 개·Claude 계정 여러 개를 Engine Profile로 분리)",
+            "SUB-15 - API 키 Engine Profile(OpenAI·Anthropic 종량 과금 키)",
+            "대표님 결정이 필요한 것"
+          ],
+          "sha256": "ef48798833d7a94474aeb5542f9b2b2e2e95e4ad65ebae3728993836c653b5e2"
+        }
+      ],
+      "links": [
+        "protocol/engine-login-verification",
+        "protocol/decision-model"
+      ]
+    },
+    {
+      "id": "ref/atlas-gap-browser-account",
+      "kind": "ref",
+      "area": "browser",
+      "rankTier": 4,
+      "docStatus": "Proposed",
+      "title": "사이트 계정 기본값과 팝업 로그인 완료 판정",
+      "readWhen": "같은 주소를 다른 사이트 계정으로 열거나 로그인 팝업 뒤 대기 작업을 풀 때.",
+      "aliases": [
+        "BRW-02",
+        "BRW-04",
+        "D-B10",
+        "D-B11",
+        "로그인 팝업 후속 이동"
+      ],
+      "summary": "계정 전환과 로그인 작업 대기 해제는 현재 계정·권한의 증거로 결정한다.",
+      "body": [
+        "- 계정 전환과 로그인 작업 대기 해제는 현재 계정·권한의 증거로 결정한다.",
+        "- 2026-11-18 원장은 BRW-02·BRW-04를 일부로 본다. D-B10의 2026-11-17 시험 후보는 Firefox 프로필에 eTLD+1과 계정 문맥 키만 저장하고 기본은 ask다. 계정을 바꾸면 같은 위치에서 다른 Browser 문맥을 열고 이전 탐색 기록을 넘기지 않는다.",
+        "- D-B11 후보는 페이지가 스스로 닫은 로그인 팝업 뒤 30초 안의 같은 사이트 후속 이동·로드를 본다. 사람이 닫은 경우를 성공으로 치지 않는다. 두 정책은 추론 구현이며 실제 계정의 완료 조건·사이트 기본값은 검증과 결정이 남는다."
+      ],
+      "sources": [
+        {
+          "path": "ideas/confirmed/EGDESK_VISION_GAP_LEDGER.md",
+          "headings": [
+            "BRW-02 - SourceRef에서 콘텐츠/정규 자원 중복 제거와 프로필·계정 실행 컨텍스트를 분리하고, Browser 카드 포커스 동작에 반영",
+            "BRW-04 - OAuth/브라우저 완료 이벤트를 감지해 Await Token(의존 게이트)을 충족",
+            "2026-11-17 비전 라운드 - 추론으로 진행, 대표 확인 필요"
+          ],
+          "sha256": "e8334a870b7bd966884de5eb8bb1ae0af41c8a5f3ad919894e17cb898f705ef0"
+        }
+      ],
+      "links": [
+        "concept/resource-identity-planes",
+        "protocol/atlas-browser-reauth"
+      ]
+    },
+    {
+      "id": "ref/atlas-gap-browser-operator",
+      "kind": "ref",
+      "area": "browser",
+      "rankTier": 4,
+      "docStatus": "Proposed",
+      "title": "Browser Agent 조작에서 실제 사이트로 확인할 범위",
+      "readWhen": "브라우저 조작이나 다운로드·제출 실사용 확인을 도구·권한·실제 효과까지 나눠 할 때.",
+      "aliases": [
+        "BRW-07",
+        "BRW-08",
+        "BRW-09",
+        "BRW-10",
+        "BRW-12",
+        "BRW-14"
+      ],
+      "summary": "권한 있는 실제 카드에서 관찰·탐색·입력·결과 확인을 한 작업 흐름으로 검증해야 한다.",
+      "body": [
+        "- 권한 있는 실제 카드에서 관찰·탐색·입력·결과 확인을 한 작업 흐름으로 검증해야 한다.",
+        "- 2026-11-18 원장은 BRW-01·07~10·12·14를 일부로 본다. 복수 카드 권한 승계, 프레임·편집 요소 입력, 시각 관찰, 클릭 뒤 확인 누락과 시간 초과의 처리에는 각각 기능 단위 증거가 있다. 실제 외부 사이트·계정·모델에서 이를 함께 쓴 검증과 OS 차이는 따로 확인한다.",
+        "- 실패가 확정되지 않은 클릭·제출을 중복 수행하지 않는지가 인수 조건이다. 툴바 이름·비활성 사유·키보드와 포커스 복귀도 실제 화면에서 확인한다. 합성 페이지 성공을 실제 사이트 접수로 기록하지 않는다."
+      ],
+      "sources": [
+        {
+          "path": "ideas/confirmed/EGDESK_VISION_GAP_LEDGER.md",
+          "headings": [
+            "BRW-01 - Browser 카드 툴바 polish: 예측 가능한 아이콘, 비활성 상태, 툴팁, 포커스 동작 (비전 P1 미체크)",
+            "BRW-07 - Agent의 다중 카드/탭 관리: 새 카드 열기, 카드 전환, 닫기, 뒤로/앞으로/새로고침",
+            "BRW-08 - iframe·shadow DOM·contenteditable·긴 값 입력 지원",
+            "BRW-09 - Agent용 시각 관찰(카드 스크린샷)",
+            "BRW-10 - DOM click에 반응하지 않는 사이트를 위한 좌표·포인터 순서 입력(사람처럼 누르기)",
+            "BRW-12 - REA §6~7 남은 항목(EG-01~08 적용 이후 R-01~R-06)",
+            "BRW-14 - 실제 모델로 일반(외부) 사이트에서 브라우저 도구 E2E 검증"
+          ],
+          "sha256": "2220b94ecfbdf68f5ca7a1587213d66e57cff11e4af5d7c6019a769436c72c17"
+        }
+      ],
+      "links": [
+        "protocol/browser-agent",
+        "protocol/atlas-browser-effect-receipt"
+      ]
+    },
+    {
+      "id": "ref/atlas-gap-local-host-input",
+      "kind": "ref",
+      "area": "runtime",
+      "rankTier": 4,
+      "docStatus": "Proposed",
+      "title": "이지데스크의 다른 앱 조작 기능에 남은 일: 입력권 회수와 기기별 검증",
+      "readWhen": "이지데스크가 다른 앱을 조작하는 기능에서 입력권 회수·긴급 중지·격리 또는 macOS 외 adapter를 실제 검증할 때.",
+      "aliases": [
+        "CU-01",
+        "CU-02",
+        "CU-03",
+        "CU-04",
+        "CU-05",
+        "CU-07",
+        "CU-09"
+      ],
+      "summary": "사람에게 입력을 넘긴 뒤 Agent 입력이 중단됐는지 대상 기기에서 증명해야 한다.",
+      "body": [
+        "- 사람에게 입력을 넘긴 뒤 Agent 입력이 중단됐는지 대상 기기에서 증명해야 한다.",
+        "- 2026-11-18 원장은 CU-01~03·05·07 일부, CU-04·09 없음을 기록한다. host activity 화면과 lease 구현 범위는 OS 입력 전체 인수와 별개다. 이미 승인된 실화면 확인의 관찰 전용 범위에서는 앱·창 상태까지만 확인한다.",
+        "- 남은 것은 별도 watchdog 및 긴급 중지가 보호하는 입력 경로, 격리 실행과 활성 데스크톱 인계, 일반 대화에서 상속한 제어 MCP의 가시화·제한, Windows/Linux adapter다. 세션이 끊겼다가 돌아와도 옛 입력권이 복구되지 않는지 확인한다."
+      ],
+      "sources": [
+        {
+          "path": "ideas/confirmed/EGDESK_VISION_GAP_LEDGER.md",
+          "headings": [
+            "CU-01 - Desk 밖 computer-use를 Desk 안에서 보는 host-activity view (대상 앱/창, 현재 제어자·lease, Agent 포인터·포커스 표시, 행동 타임라인, 일시중지/중지, 결과 검증, privacy 경계)",
+            "CU-02 - Desk 밖 computer-use의 control-lease 모델 (입력권 확보·양보·회수, epoch, deadline, 사람 입력과 비중첩)",
+            "CU-03 - macOS native adapter: 선택 창 캡처(ScreenCaptureKit) + 접근성(AX) action 우선 + CGEvent 좌표 입력 fallback",
+            "CU-04 - 격리 실행 우선(가상 디스플레이·VM·분리 데스크톱), 사용자 활성 데스크톱 제어 전 명시적 handoff",
+            "CU-05 - 전역 긴급 중지 키(Ctrl+Alt+Shift+.)와 별도 watchdog 프로세스의 fail-closed 입력 gate",
+            "CU-07 - 일반 thread가 상속하는 외부 제어 MCP(playwright, firefox-devtools, node_repl 등) 가시화·제한",
+            "CU-09 - Windows/Linux computer-use adapter (Graphics Capture·UI Automation, XDG RemoteDesktop/EIS)"
+          ],
+          "sha256": "6db6a7361e43af97a84797841c53d5bf031e882d6ba24027b81832c38ea4e113"
+        }
+      ],
+      "links": [
+        "protocol/host-input-gate-epoch"
+      ]
+    },
+    {
+      "id": "ref/atlas-gap-org-remote",
+      "kind": "ref",
+      "area": "collaboration",
+      "rankTier": 4,
+      "docStatus": "Proposed",
+      "title": "조직 가입과 두 기기의 원격 화면·입력 인수 범위",
+      "readWhen": "로컬 공용 보드는 확인했고, 실제 사내·외부망 기기의 가입·화면 수신·권한 회수가 어디까지 검증됐는지 볼 때.",
+      "aliases": [
+        "CU-08",
+        "조직 첫 관리자",
+        "조직 중계",
+        "두 기기 첫 화면",
+        "A-INFRA-02"
+      ],
+      "summary": "격리한 두 Firefox 프로필에서 확인한 로컬 카드 공개·회수 뒤에도 조직 가입, 첫 원격 화면 수신과 제어 회수의 인수가 남아 있다.",
+      "body": [
+        "- 두 Firefox 프로필에서 로컬 카드 공개와 회수를 확인한 뒤에도 조직과 실제 원격 전달은 별도 인수다.",
+        "- 원장의 조직 전달 순서와 CU-08은 미실행 범위다. 승인된 환경에서 조직·첫 관리자를 준비하고 다른 기기에서 가입을 확인한다. 가입으로 Board 읽기·화면 보기·입력 제어가 자동 연결되지 않아야 한다.",
+        "- 기존 네트워크가 다른 두 기기에서 조직 인증, 연결 정보 교환, 첫 화면 수신, 지연·중계 트래픽, 철회 이후 중단과 재접속을 따로 측정한다. 실제 경로 실측과 보안 정책으로 직결과 조직 중계 기본값을 결정한다. 모니터 없는 Linux 제품 기동은 이와 독립된 시험이다."
+      ],
+      "sources": [
+        {
+          "path": "ideas/confirmed/EGDESK_VISION_GAP_LEDGER.md",
+          "headings": [
+            "조직 사용을 위한 개발 전달 순서",
+            "CU-08 - 원격 host-activity 스트리밍·identity·authorization은 외부 인프라 승인 게이트 뒤에 둠"
+          ],
+          "sha256": "001cdf0de1dc0e77eb209cd0655669cca0cbff38ee1d45ec1b3bc3898ff30c8a"
+        }
+      ],
+      "links": [
+        "protocol/joint-board-card-disclosure",
+        "protocol/host-input-gate-epoch",
+        "protocol/org-host-setup"
+      ]
+    },
+    {
+      "id": "ref/atlas-gap-canvas-board-placement",
+      "kind": "ref",
+      "area": "canvas",
+      "rankTier": 4,
+      "docStatus": "Proposed",
+      "title": "배치 조작과 Board 소속에서 확인할 경계",
+      "readWhen": "창을 드래그·그룹·키보드로 옮기거나 현재 Board 소속과 집중 동작을 문서에 판정할 때.",
+      "aliases": [
+        "CNV-03",
+        "UX-05",
+        "UX-06",
+        "창 Board 소속",
+        "View bar 배치 메뉴"
+      ],
+      "summary": "창을 어디에 놓았는지와 실제 Board 소속을 따로 유지하는지 확인한다.",
+      "body": [
+        "- 창을 어디에 놓았는지와 실제 Board 소속을 따로 유지하는지 확인한다.",
+        "- 원장 CNV-03·UX-05는 2026-11-18 일부다. 명시적 넣기·빼기와 View bar의 실제 소속은 연결됐다. 도형의 소속 정책, 다양한 창에서의 편집, 방향키 조작과 실행 취소·숫자 입력의 적용 범위는 같은 완료로 묶지 않는다.",
+        "- UX-06의 집중·크게 보기와 오른쪽 Chat 엿보기, Esc 순서의 일부 동작은 후보 검증까지 확인됐다. 현재 구현의 창 또는 플래그별 경로를 본 뒤 승인 정책과 비교한다. 새 카드나 느슨하게 놓은 카드가 Board에 묵시적으로 포함되지 않아야 한다."
+      ],
+      "sources": [
+        {
+          "path": "ideas/confirmed/EGDESK_VISION_GAP_LEDGER.md",
+          "headings": [
+            "CNV-03 - Board 소속 편집과 표시: 열린 Board에 화면을 추가하거나 제외하고, View bar에 실제 소속 Board 이름을 보인다. 한 View는 한 Board에 속하며 새 View를 자동으로 넣지 않는다.",
+            "UX-05 - 배치 조작을 제공한다. 24px 격자와 8px 안내선 맞춤(Option/Alt로 해제), 배치 실행 취소(View bar 포커스일 때 ⌘/Ctrl+Z), [선택 N개 겹침 없이 정리], [그룹으로 묶기]·[그룹 해제], [이동]/[크기] 숫자 입력이다.",
+            "UX-06 - 최대화와 집중 보기 표현 모드를 나눈다. 최대화 중 HUD는 엿보기(덮어 보이고 재배치 없음)와 고정(최대화 카드만 재배치) 두 방식을 둔다. Browser 외 유형에도 전체 화면 집중 모드를 두고, Esc는 위에 열린 것부터 닫는다. View 최소화는 접힌 node로 대신한다."
+          ],
+          "sha256": "4583e824524844e92eee5155b3e55d674e0f47df128016c411c1f64172de9513"
+        }
+      ],
+      "links": [
+        "rule/desk-experience",
+        "protocol/desk-snap-and-escape",
+        "protocol/atlas-nested-view-group"
+      ]
+    },
+    {
+      "id": "ref/atlas-gap-answer-canvas-tools",
+      "kind": "ref",
+      "area": "briefing",
+      "rankTier": 4,
+      "docStatus": "Proposed",
+      "title": "답변 카드·표식·브리핑에서 이어지지 않은 근거",
+      "readWhen": "AI 표식이나 브리핑의 범위를 확인하거나 긴 결과를 Board에 저장하는 정책을 정할 때.",
+      "aliases": [
+        "D-K3",
+        "CNV-05",
+        "CNV-06",
+        "CNV-07",
+        "브리핑 화면 밖 근거"
+      ],
+      "summary": "브리핑으로 열린 원문 근거와 아직 열리지 않거나 권한이 없는 표식을 같은 상태로 집계하지 않는다.",
+      "body": [
+        "- 브리핑으로 열린 원문 근거와 아직 열리지 않거나 권한이 없는 표식을 같은 상태로 집계하지 않는다.",
+        "- 2026-11-18 원장은 CNV-05~07 일부다. 긴 답변을 Canvas에서 꺼내는 CHAT-04·08은 완료 표기와 별도로 D-K3의 사본·참조·파일 저장 결정이 남아 있다. 제안 표식은 카메라를 움직이지 않고 대상과 revision을 보존해야 하며 받지 않은 제안의 보존·편집 범위를 확인한다.",
+        "- 메모 답글·브리핑 단계의 열린 근거에는 연결이 있다. 화면 밖 Canvas 영역, 누락 대상, 의견의 삭제·수정 및 권한 변화에서 동일 대상과 근거를 계속 찾을 수 있는지는 따로 본다."
+      ],
+      "sources": [
+        {
+          "path": "ideas/confirmed/EGDESK_VISION_GAP_LEDGER.md",
+          "headings": [
+            "CHAT-04 - Chat 요약/결과 칩에서 Canvas 결과 카드 만들기",
+            "CHAT-08 - 긴 출력을 Canvas 결과로 보내고 Chat에는 연결 칩만 두기",
+            "CNV-05 - AI Canvas annotation 레이어를 만든다. 에이전트는 구조화된 AnnotationSet(box·ellipse·line·arrow·label·highlight)을 반환하고, EG-Desk는 이를 카드 기준 정규화 좌표로 편집 가능한 도형으로 표시한다. 상태(제안·수락·편집·기각)와 출처(run·message)를 보존하고, 카드·Board별로 표시하거나 숨길 수 있다. Chat에는 짧은 요약과 결과 chip만 남긴다.",
+            "CNV-06 - Canvas Memo를 만든다. 대상이나 위치에 고정되는 240×160 메모(펼치면 320×280)로, 사용자 본문과 작성자별 Agent 답글을 분리한다. [Rio에게 묻기]처럼 실제 수신자를 명시해 질문하고, 저장만으로는 에이전트를 호출하지 않는다.",
+            "CNV-07 - Canvas 후속 설명 모드(Answer Briefing)를 완성한다. 단계별 카메라 이동과 단계 의견은 이미 있다. 남은 것은 단계 대상으로 캔버스 영역·annotation·Browser View를 지정하는 것, 진행 중 화면 chrome 조정, 미니맵의 다음·이전 화면 밖 대상 표시, 단계 내 표식 강조다."
+          ],
+          "sha256": "384e78709bf795145e6ed52d2d8dbb1ff3cbf236e1e98cacd0ac5399670926f4"
+        }
+      ],
+      "links": [
+        "protocol/briefing-comment-revision",
+        "protocol/canvas-memo-routing"
+      ]
+    },
+    {
+      "id": "ref/atlas-gap-ai-from-find",
+      "kind": "ref",
+      "area": "chat",
+      "rankTier": 4,
+      "docStatus": "Proposed",
+      "title": "상단 찾기에서 요청할 Agent와 전송 키",
+      "readWhen": "상단 검색의 Agent 요청 초안에 누가 받는지와 Enter·Tab 처리 정책을 정할 때.",
+      "aliases": [
+        "UX-04",
+        "D-K2",
+        "상단 검색 Agent 초안",
+        "Ctrl Enter 요청 줄"
+      ],
+      "summary": "상단 찾기에서 Agent에게 넘기는 경로는 초안만 만들며 실제 전송은 작성기에서 한다.",
+      "body": [
+        "- 상단 찾기에서 Agent에게 넘기는 경로는 초안만 만들며 실제 전송은 작성기에서 한다.",
+        "- UX-04는 2026-11-14 코드·단위 시험으로 일부로 바뀌었다. 그때 D-K2의 추론값은 열린 Chat을 먼저, 그다음 고정 Codex 대화를 쓰며 둘 다 없으면 요청 줄을 숨긴다. 일반 Enter는 전체 범위에서 웹 검색을 유지하고 Ctrl/⌘+Enter가 요청 줄 지름길이다.",
+        "- 받는 쪽과 Tab, 로컬 결과가 없을 때 Enter 의미는 소유자 확인이 남아 있다. 한글 조합 중 Enter, 결과가 많은 경우, 초안 생성 뒤 수신자가 보이는지와 실제 전송 왕복을 따로 확인한다."
+      ],
+      "sources": [
+        {
+          "path": "ideas/confirmed/EGDESK_VISION_GAP_LEDGER.md",
+          "headings": [
+            "2026-11-14 UI/UX 라운드 - 추론으로 진행, 대표 확인 필요",
+            "UX-04 - 상단 검색창 '검색 또는 AI에게 요청...'에서 실제로 AI 요청을 보낼 수 있게 한다. 입력 문장을 지정된 Agent 대화의 초안으로 넘기고, 수신자를 표시한다."
+          ],
+          "sha256": "8608e053cda63c70ab5ac5937846db38e3c9b714cce95192c9c0347607c82feb"
+        }
+      ],
+      "links": [
+        "protocol/topbar-ia",
+        "protocol/atlas-request-submit"
+      ]
+    },
+    {
+      "id": "ref/atlas-gap-resource-measurement",
+      "kind": "ref",
+      "area": "runtime",
+      "rankTier": 4,
+      "docStatus": "Proposed",
+      "title": "Windows·Linux 자원 측정과 앱 범위의 남은 검증",
+      "readWhen": "실제 기기에서 네트워크와 디스크 전송률을 확인하거나, EG-Desk 앱별 측정·경고·이력을 검수할 때.",
+      "aliases": [
+        "CNV-08",
+        "Windows 네트워크 실측",
+        "디스크 전송률",
+        "PC 앱 측정 범위"
+      ],
+      "summary": "원장 기준 자원 고리와 일부 Windows 수치 해석기는 연결됐으며 실제 Windows 측정과 Linux 네트워크, 앱 범위 검증이 남아 있다.",
+      "body": [
+        "- 값에 대상과 단위를 붙이고 값이 나오지 않는 경우를 사용량 0으로 표시하지 않는다.",
+        "- CNV-08은 2026-11-18 원장 기준 일부다. 작은 자원 고리와 상세 조회가 있고 Windows 수치 해석기 일부는 연결됐지만 실제 Windows 측정 증거와 Linux 네트워크 범위가 남아 있다. 디스크 저장 공간은 디스크 읽기·쓰기 전송률과 별개로 본다.",
+        "- 지금 측정이 PC 전체인지 해당 앱인지 식별하고 앱 범위의 측정, 경고 기준, 이력 보존은 별도 판단한다. 수치가 오가는 실제 연결에서 표시가 깜박이는지와 단위·폭 정렬도 확인한다. 고리는 특정 명령의 완료 증거가 아니다."
+      ],
+      "sources": [
+        {
+          "path": "ideas/confirmed/EGDESK_VISION_GAP_LEDGER.md",
+          "headings": [
+            "CNV-08 - 자원 모니터의 남은 범위: Windows·Linux 네트워크 측정, 디스크 읽기·쓰기 전송률(공간과 별개), PC 전체와 EG-Desk 앱 범위의 구분, 경고 임계값·이력 보존 결정.",
+            "2026-11-17 비전 라운드 - 추론으로 진행, 대표 확인 필요"
+          ],
+          "sha256": "0a85fb0aa55dbd4347a27aae513239fc9083a7fde76a4c2322efefdfe3780763"
+        }
+      ],
+      "links": [
+        "protocol/resource-use",
+        "protocol/shell-resource-observation"
+      ]
+    },
+    {
+      "id": "ref/atlas-gap-approved-palette",
+      "kind": "ref",
+      "area": "design",
+      "rankTier": 4,
+      "docStatus": "Proposed",
+      "title": "Desk 팔레트와 화면 입력의 확인 범위",
+      "readWhen": "밝은 테마·어두운 테마·글자 크기나 키보드 포커스가 어느 자료 기준으로 합격인지 확인할 때.",
+      "aliases": [
+        "DSN-02",
+        "DSN-03",
+        "DSN-04",
+        "D-G4",
+        "Desk 시안 그림자 색"
+      ],
+      "summary": "비교 기준은 승인된 Desk 토큰과 실제 표면에서 측정한 표시·조작이다.",
+      "body": [
+        "- 비교 기준은 승인된 Desk 토큰과 실제 표면에서 측정한 표시·조작이다.",
+        "- DSN-02는 2026-11-18 원장 일부다. 후보 구현은 세이지 선택색, 공통 그림자·글자와 동일한 포커스 테두리를 적용했다. 토큰 밖의 레거시 색과 같은 선택자 덮어쓰기, 밝은 테마 그림자 색은 확인이 남았다. D-G4 화면 모드 직접 선택 역시 추론 구현이며 외부 Browser 페이지와 Terminal까지 같은 테마가 적용된 것으로 보지 않는다.",
+        "- 작은 창과 동작 줄이기에서 내용과 상태를 키보드로 조작할 수 있는지 확인한다. headless fixture나 토큰 대비 계산만으로 사용자의 실제 화면 색이나 보조기술 지원을 완료로 세지 않는다."
+      ],
+      "sources": [
+        {
+          "path": "ideas/confirmed/EGDESK_VISION_GAP_LEDGER.md",
+          "headings": [
+            "2026-11-14 UI/UX 라운드 - 추론으로 진행, 대표 확인 필요",
+            "DSN-02 - 승인 팔레트에서 벗어난 색과 이중 덧칠 CSS를 정리한다. 레거시 파란 계열 하드코딩 색을 --egd-* 토큰으로 치환하고, 같은 선택자를 여러 번 덮어쓰는 구간을 하나로 합친다.",
+            "DSN-03 - 디자인 기준 문서끼리의 충돌을 정리한다. ux-realization-proposals의 공통 시각 기준선(파란 행동색 #2B57C8, Canvas #F5F6F8, 본문 16px, 보조 14px)을 승인된 데스크톱 스타일(세이지 #49634F, 나무결 #E8E2D7, 셸 13px·말풍선 12px)에 맞춰 갱신하거나, 두 값 중 하나로 확정한다.",
+            "DSN-04 - 접근성 기본값: 동작 줄이기 설정에서 카메라 이동과 전환을 즉시 처리하고, 글자를 키우면 행과 버튼 높이도 늘어나며, 상태를 색만으로 구분하지 않게 한다."
+          ],
+          "sha256": "a8344ac69b5a576de9501c2771033030b13089a7ba9ab63518fdd1110076762f"
+        }
+      ],
+      "links": [
+        "protocol/design-contrast",
+        "vision/uiux-philosophy"
+      ]
+    },
+    {
+      "id": "ref/atlas-gap-project-file",
+      "kind": "ref",
+      "area": "files",
+      "rankTier": 4,
+      "docStatus": "Proposed",
+      "title": "Board 프로젝트 연결과 File 루트·Agent cwd의 검증 범위",
+      "readWhen": "IDE에서 선택한 Board의 프로젝트와 실제 실행 cwd가 같은지, 원본 쓰기나 외부 변경 반영이 어디까지 검증됐는지 볼 때.",
+      "aliases": [
+        "CODE-02",
+        "CODE-03",
+        "CODE-04",
+        "CODE-07",
+        "프로젝트 dev ino"
+      ],
+      "summary": "Board의 프로젝트를 Agent cwd와 File 루트에 연결하는 경로가 있으며 실제 엔진 왕복과 환경별 원본 쓰기 검증이 남아 있다.",
+      "body": [
+        "- Board에서 선택한 프로젝트와 File의 루트, Agent의 cwd가 같은 대상으로 이어져야 한다.",
+        "- 2026-11-18 원장 CODE-02·03·04·07은 일부다. IDE는 선택한 Board의 File을 열거나 연결하며 지원되는 텍스트 편집·트리·작업사본·새 파일 경로가 있다. D-X3의 재연결은 동일 폴더 식별(dev/ino)이 확인되는 범위에 적용한다.",
+        "- 원본 덮어쓰기는 사용자 명시 저장과 검토 경로에서만 하고 해시가 바뀌면 비교한다(D-X1). 명시 원본 저장 코드와 2026-12-13 Atlas가 확인한 관리 작업사본·새 파일 저장은 검증 범위가 다르다. 외부 변경의 트리 반영과 실제 Engine·프로젝트 왕복은 따로 확인한다."
+      ],
+      "sources": [
+        {
+          "path": "ideas/confirmed/EGDESK_VISION_GAP_LEDGER.md",
+          "headings": [
+            "CODE-02 - Project/folder as the unit of coding work: let the user choose a project folder for a Chat/Board so the agent cwd and the File Card root use the same project",
+            "CODE-07 - IDE에서 선택한 Board의 프로젝트 File 열기",
+            "CODE-04 - Editor/viewer: code-editing quality and saving to the original file",
+            "CODE-03 - File tree and search"
+          ],
+          "sha256": "48451793bfaa5483ede55184bb64153792b19484fe29a998c5b98db2ca5f88aa"
+        }
+      ],
+      "links": [
+        "protocol/atlas-file-folder",
+        "protocol/atlas-file-save-copy",
+        "vision/side-agent-chat"
+      ]
+    },
+    {
+      "id": "ref/atlas-gap-change-and-check",
+      "kind": "ref",
+      "area": "files",
+      "rankTier": 4,
+      "docStatus": "Proposed",
+      "title": "Agent 변경 비교와 실제 검사를 원본과 함께 검증",
+      "readWhen": "Agent가 바꾼 파일의 차이와 빌드·테스트 결과가 같은 리비전인지 확인할 때.",
+      "aliases": [
+        "CODE-05",
+        "CODE-06",
+        "D-X2",
+        "D-X6",
+        "적용 후 덩어리별 되돌리기"
+      ],
+      "summary": "변경 제안의 검토, 원본 반영, 검사 결과는 확인할 대상과 리비전을 각각 갖는다.",
+      "body": [
+        "- 변경 제안의 검토, 원본 반영, 검사 결과는 확인할 대상과 리비전을 각각 갖는다.",
+        "- 2026-11-18 원장은 CODE-05·06을 일부로 본다. 변경은 승인 전에 [변경 보기]와 전체 허용·거절, 적용한 뒤에는 덩어리별 되돌리기를 제공한다(D-X2). 회차별 git checkpoint는 기본 꺼짐이다. 실제 생성된 변경을 바른 파일과 줄에 연결하는 증거가 남아야 한다.",
+        "- 사용자가 직접 입력한 명령의 결과 카드와 실패 줄에서 File로 가는 경로는 연결됐다(D-X6). 명령 실행·종료 코드·통과/실패·검사 대상·리비전은 별개다. 편집 중 작업사본과 디스크 버전을 바꾸어 검사하고 같은 결과라 가정하지 않는다."
+      ],
+      "sources": [
+        {
+          "path": "ideas/confirmed/EGDESK_VISION_GAP_LEDGER.md",
+          "headings": [
+            "CODE-05 - Diff and proposed changes: show the hunks the agent changed or proposed",
+            "CODE-06 - Run/build/test/review result surface"
+          ],
+          "sha256": "c547ab35a179305a5c7e211f4b1afd49cdc15c666fbd26227f07ae7f43f468b6"
+        }
+      ],
+      "links": [
+        "protocol/atlas-file-folder",
+        "protocol/terminal-session-continuity"
+      ]
+    },
+    {
+      "id": "ref/atlas-gap-context-hints",
+      "kind": "ref",
+      "area": "chat",
+      "rankTier": 4,
+      "docStatus": "Proposed",
+      "title": "Agent에게 보낼 자료 제안과 실제 포함 범위",
+      "readWhen": "요청마다 지금 보는 창과 Board를 바탕으로 자료 후보와 포함 이유를 보여 줄 때.",
+      "aliases": [
+        "CTX-03",
+        "CTX-04",
+        "D-R2",
+        "자료 추천 항상 추천",
+        "Context 후보 선택 이유"
+      ],
+      "summary": "자동으로 나온 자료 후보는 사용자와 현재 권한이 정한 실제 요청 입력과 구분한다.",
+      "body": [
+        "- 자동으로 나온 자료 후보는 사용자와 현재 권한이 정한 실제 요청 입력과 구분한다.",
+        "- CTX-03·04는 2026-11-18 원장 일부다. D-R2 추론 기본값은 항상 추천이며 자동 첨부는 없다. Board, 명시 선택, 일시적 배치·포커스, 리소스와 계정·권한을 후보 단서로 쓸 수 있으나 이 값이 전체 Desk를 모델에 넣을 근거가 되지는 않는다.",
+        "- 전송 전 이유·대상·권한을 보고 자료마다 빼거나 더하는 경로를 검증한다. 합성 후보·모듈 시험은 실제 요청에 들어간 payload를 입증하지 않는다. 기본값과 추천하지 않을 자료 목록의 정책은 소유자 확인이 남아 있다."
+      ],
+      "sources": [
+        {
+          "path": "ideas/confirmed/EGDESK_VISION_GAP_LEDGER.md",
+          "headings": [
+            "CTX-03 - Resolve run context: combine explicit selection, best-matching Board, transient Desk grouping/layout, visible resources and account/permission scope",
+            "CTX-04 - Selected run context can be inspected and corrected without exposing the whole Desk by default",
+            "2026-11-17 비전 라운드 - 추론으로 진행, 대표 확인 필요"
+          ],
+          "sha256": "864222b74de91d5b5671db1646d746e14cb7250c736c3432a03b82a62e18e5b1"
+        }
+      ],
+      "links": [
+        "protocol/atlas-run-context-edit",
+        "protocol/observation-fidelity"
+      ]
+    },
+    {
+      "id": "ref/atlas-gap-storage-history",
+      "kind": "ref",
+      "area": "data",
+      "rankTier": 4,
+      "docStatus": "Proposed",
+      "title": "Desk 복구와 저장 Board 버전·이동 파일의 완성 범위",
+      "readWhen": "자동 Desk 복구, Board 변경·충돌, portable 내보내기의 완료 근거가 섞였을 때.",
+      "aliases": [
+        "RT-07",
+        "CTX-01",
+        "CTX-02",
+        "RT-03",
+        "Board headRevision"
+      ],
+      "summary": "Desk 복구 기록의 성공만으로 Board immutable revision과 복수 기기 이동이 끝났다고 세지 않는다.",
+      "body": [
+        "- Desk 복구 기록의 성공만으로 Board immutable revision과 복수 기기 이동이 끝났다고 세지 않는다.",
+        "- 2026-11-18 원장은 RT-07·CTX-01·RT-03을 일부, CTX-02를 완료로 표시했다. Desk 복구는 기록에서 현재 화면을 보존하면서 이전 배치로 돌아간다. Board는 과거 구성·head와 충돌을 다루는 저장 수명이고 불변 리비전과 병합을 별도로 검증한다.",
+        "- 현재 코드와 다름: 원장의 RT-03 최초 상세는 HTTP와 어댑터가 없다고 했으나 작업 사본에 portable HTTP·service·providers가 있다. 파일의 첨부·작업사본·새 사본 정합, 이전 버전 지원 및 실제 다른 기기 왕복은 각각 확인한다."
+      ],
+      "sources": [
+        {
+          "path": "ideas/confirmed/EGDESK_VISION_GAP_LEDGER.md",
+          "headings": [
+            "RT-07 - Local persistence schema decision: SQLite-first, possible PocketBase/Convex sync bridge later",
+            "CTX-02 - Automatically journaled Desk recovery surface (journal of generations and a browsable recovery list)",
+            "CTX-01 - Separate saved Board revisions from the Desk recovery journal: Board immutable revisions, head, conflict handling",
+            "RT-03 - Connect the .egdesk portable bundle (Desk/Board/Chat export and import) to the app"
+          ],
+          "sha256": "6a8dfa286d8d84b618980203978873a9557dcdc98d9551542dc2652185780323"
+        }
+      ],
+      "links": [
+        "protocol/atlas-desk-journal",
+        "protocol/portable-bundle-import"
+      ]
+    },
+    {
+      "id": "ref/atlas-gap-portable-install",
+      "kind": "ref",
+      "area": "runtime",
+      "rankTier": 4,
+      "docStatus": "Proposed",
+      "title": "독립 설치판과 네이티브 도우미에서 남은 결정",
+      "readWhen": "Firefox가 없는 PC에 설치할 EGDesk나 플랫폼별 도우미·업데이트·헤드리스 배포를 계획할 때.",
+      "aliases": [
+        "RT-02",
+        "RT-04",
+        "D-R4",
+        "D-R5",
+        "D-R6",
+        "독립 Firefox 동봉"
+      ],
+      "summary": "기존 Firefox 위의 로컬 실행, 단독 설치판, native helper 통합을 따로 완료 판정한다.",
+      "body": [
+        "- 기존 Firefox 위의 로컬 실행, 단독 설치판, native helper 통합을 따로 완료 판정한다.",
+        "- 2026-11-18 원장의 RT-02는 없음, RT-04는 일부다. macOS 조작을 Rust helper로 모으는 방향(D-C1)은 정해졌다. Terminal·PTY·트레이 통합과 운영체제별 설치판에서의 실제 실행·갱신은 그 방향을 정했다는 사실과 별개로 확인한다.",
+        "- D-R4~R6에는 패키징·업데이트 경로, Terminal·Node 동봉, 트레이가 남아 있다. 기존 Firefox 없이 설치하고 실행하며 업데이트·복구하는 인수 범위를 입증할 때까지 로컬 스크립트 성공이나 clean-profile 시험을 설치판 완료로 올리지 않는다."
+      ],
+      "sources": [
+        {
+          "path": "ideas/confirmed/EGDESK_VISION_GAP_LEDGER.md",
+          "headings": [
+            "RT-04 - Rust helper consolidation for terminal/PTY/native functions",
+            "RT-02 - Portable EGDesk packaging path (a single app that runs without an existing Firefox)",
+            "대표님 결정이 필요한 것"
+          ],
+          "sha256": "28817314d4f89610ebb7683eee91a98a169da9265b0fd2f413b036af71dbec05"
+        }
+      ],
+      "links": [
+        "rule/active-path",
+        "rule/atlas-gap-acceptance"
+      ]
+    }
+  ]
+}

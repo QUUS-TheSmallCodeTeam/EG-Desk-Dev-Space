@@ -73,7 +73,7 @@ function desk() {
     ${section('    const viewBarHasFocus =', '    // Sync Layer-2 chrome bar, overlays, frames, and connectors immediately after a window-header keyboard move').replace("window.addEventListener('keydown'", "listenUndo('keydown'")}
     ${fn('editEntityFrame')}
     ${fn('clearCanvasEntitiesForRestore')}
-    const dock = (item, kind = 'left') => {${handler("...(item.id === 'shelf' ? { testid: 'file-dock-open' }", 'onclick: () => {')}};
+    const dock = (item, kind = 'left', ev = { currentTarget: null }) => {${handler("...(item.id === 'shelf' ? { testid: 'file-dock-open' }", 'onclick: (ev) => {')}};
     const bundle = () => {${handler("testid: 'design-tool-frame'", 'onclick: () => {')}};
     bridgeReopenClosedField({ capabilities: { reopenClosed: true } });
     return { editEntityFrame, closeCanvasCard, clearCanvasEntitiesForRestore, dock, bundle, kept: () => reopenSession.stack.length };

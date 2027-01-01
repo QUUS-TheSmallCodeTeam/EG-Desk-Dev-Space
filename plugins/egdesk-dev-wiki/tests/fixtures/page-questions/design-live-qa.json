@@ -1,0 +1,58 @@
+[
+  {
+    "query": "분할 보기 들어가면 투어가 떠서 입력을 막아. 나올 때는 투어를 처음부터 틀어야 돼?",
+    "page": "protocol/desk-transient-overlay-lifetime"
+  },
+  {
+    "query": "코드는 카드 본문이 있는데 캡처에서 브라우저만 비어 있어. 화면 누락이야?",
+    "page": "protocol/gecko-rendered-capture-and-contrast"
+  },
+  {
+    "query": "역할별로 하루 동안 쓰는 시나리오로 화면을 살펴봐 줘",
+    "page": "protocol/first-use-tryout"
+  },
+  {
+    "query": "신입 직원의 하루를 따라가며 화면을 검수해 줘",
+    "page": "protocol/first-use-tryout"
+  },
+  {
+    "query": "사용자 시뮬레이션 돌려서 화면 불편한 데 찾아 줘",
+    "page": "protocol/first-use-tryout"
+  },
+  {
+    "query": "처음 온 사람으로 써 보는 쪽을 저장소 밖에서 새 대화로 띄우는 도구가 뭐야?",
+    "page": "protocol/first-use-tryout"
+  },
+  {
+    "query": "하루 시뮬레이션 만들어 줘",
+    "page": "protocol/first-use-tryout"
+  },
+  {
+    "query": "하루 흐름 검수를 만들어 줘",
+    "page": "protocol/first-use-tryout"
+  },
+  {
+    "query": "시뮬레이션 돌려 줘",
+    "page": "protocol/first-use-tryout"
+  },
+  {
+    "query": "예약 관리 화면을 새로 그려 줘",
+    "page": "protocol/day-before-drawing"
+  },
+  {
+    "query": "화면 흐름을 확 바꿔 줘",
+    "page": "protocol/day-before-drawing"
+  },
+  {
+    "query": "새 화면 하나 만들어 줘",
+    "page": "protocol/day-before-drawing"
+  },
+  {
+    "query": "화면 다듬을 때 쓰라던 디자인 스킬이 뭐였지?",
+    "page": "protocol/design-skill"
+  },
+  {
+    "query": "대화 카드를 보기 좋게 다듬어 줘",
+    "page": "protocol/design-skill"
+  }
+]

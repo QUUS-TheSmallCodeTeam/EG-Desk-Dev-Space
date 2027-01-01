@@ -187,13 +187,14 @@ test('with the attach window open a press on a card of the desk attaches it with
   };
   const card = (id, head) => Object.assign(made('div'), { id, querySelector: selector => selector === ':scope > .egd-card-header' && head ? { offsetHeight: head } : null, getBoundingClientRect: () => ({ left: 10, top: 10 }) });
   const cards = [card('page', 36), card('memo', 0), card('blocked', 36)], input = Object.assign(made('textarea'), { dataset: { threadId: 'dm' } }), sent = [];
+  let composers = [input];
   const root = made('html'), codex = { activeThreadId: 'dm' }, sourceOf = view => view.id === 'blocked' ? null : { id: `s-${view.id}`, label: view.id, kind: 'file', sourceRef: { viewId: view.id } };
   const open = vm.runInNewContext(`${section('  function coverCardsToAttach(', '  function openChatInputPanel(')}${section('  function openChatInputPanel(', '\n  }\n')}\n  }\nopenChatInputPanel`, {
     el: made, state: { codex, codexBridge: { addInputSources: (id, sources) => sent.push([id, sources.map(source => source.label)]) } }, ChatState, getCodexThreadById: () => ({ id: 'dm', title: '방', inputSources: [] }),
     InputContext: { inputSourceLocation: () => null }, window: { innerWidth: 1440, innerHeight: 900 }, SurfaceState: { contextVisibleArea: () => 1 }, chatInputSourceForView: sourceOf,
     userSelectedChatSources: (id, sources) => [...sources], chatInputSources: ids => cards.filter(view => ids.includes(view.id)).map(sourceOf).filter(Boolean),
     document: { getElementById: id => cards.find(view => view.id === id) || null, documentElement: root,
-      querySelectorAll: selector => selector === '.egd-entity-selected' ? [cards[0]] : selector === '.egd-codex-input' ? [input] : cards } });
+      querySelectorAll: selector => selector === '.egd-entity-selected' ? [cards[0]] : selector === '.egd-codex-input' ? composers : cards } });
   const panel = open('dm'), covers = () => cards.flatMap(view => view.children);
   assert.deepEqual(cards.map(view => view.children.map(cover => cover.style.top)), [['36px'], ['0px'], []], 'the head of a card stays free, and a card that cannot be attached stays as it is');
   let stopped = 0;
@@ -229,6 +230,16 @@ test('with the attach window open a press on a card of the desk attaches it with
   codex.activeThreadId = 'other';
   left._closeAwayFromRoom();
   assert.deepEqual([root.children.includes(left), covers().length], [false, 0], 'gone to another room, the window does not stay to attach in this one');
+  codex.activeThreadId = 'dm';
+  const kept = open('dm');
+  kept._closeWithChat();
+  assert.equal(root.children.includes(kept), true, 'another chat card was closed: this conversation is still written in');
+  composers = [];
+  kept._closeWithChat();
+  assert.deepEqual([root.children.includes(kept), covers().length], [false, 0], 'its own chat card was closed: no card of the desk stays covered');
+  const menu = open('dm', { viewIds: ['page'] });
+  menu._closeWithChat();
+  assert.equal(root.children.includes(menu), true, "a Board's '대화에 첨부' needs no chat card on the desk");
 });
 
 test('the run tag stays off the conversation that already shows the run, and back on when that conversation is not in view', () => {

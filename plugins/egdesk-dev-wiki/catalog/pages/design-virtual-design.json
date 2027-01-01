@@ -1,0 +1,703 @@
+{
+  "version": 16,
+  "about": "Virtual 룩의 카드, 크롬, 입력과 넓은 내용 규칙",
+  "pages": [
+    {
+      "id": "rule/virtual-rendering-boundary",
+      "kind": "rule",
+      "area": "css",
+      "rankTier": 4,
+      "docStatus": "Locked",
+      "title": "Virtual 룩을 켜고 끄는 pref와 브리지 값",
+      "readWhen": "Virtual 룩을 꺼도 카드와 크롬 스타일이 남거나 사용자 pref와 브리지 값이 다를 때",
+      "aliases": [
+        "egdesk.design.virtual",
+        "EGD-DESIGN-VIRTUAL-BEGIN",
+        "DESK_CONTROL_SHEET",
+        "가상 겉모습 끔",
+        "Virtual을 껐는데"
+      ],
+      "summary": "이 책상의 Virtual 룩 적용 여부는 명시한 pref를 먼저 보고 구역과 기능별 루트 속성을 확인한다.",
+      "body": [
+        "- `eg-desk-surface.uc.css` L1..L17856은 0바이트 변경 구간이다. 새 룩 규칙은 L17857의 `EGD-DESIGN-VIRTUAL-BEGIN` 이후 `:root.egd-design-virtual` 안으로 좁힌다. 기능별 플래그는 해당 루트 속성까지 함께 확인한다.",
+        "- 앱 pref `egdesk.design.virtual`이 true 또는 false로 명시되면 그 값을 쓴다. 미설정에서 브리지가 `designVirtual: false`를 주면 꺼지고 그 밖에는 기본 켜짐이다. 늦게 온 capability와 실행 중 pref 변경도 반영한다.",
+        "- 색은 기존 토큰의 혼합으로 두고 원시 색과 `!important`를 새로 더하지 않는다. 2026-12-22의 Firefox 공통 시트 조정도 책상 루트 안에만 적용한다. 룩을 끈 상태에서 이름만 같은 다른 앱 요소까지 고쳐지지 않아야 한다.",
+        "- 룩을 끄면 보드의 작은 판, 일 쪽지, 대화방 줄의 모양, 찾기와 기록의 그림, 책상을 바꾸는 물음의 그림, 미니맵의 종이, 접어 둔 보드 작업 메뉴, 빈 옆 공간의 점선 자리와 종이, 짚으면 드러나는 선은 쉬고 예전 모습이 나온다. 바뀐 이름(`빈 메모`, `이 폴더에서 찾기`, `다른 폴더 열기`)과 적다가 떠난 메모의 이어 쓰기는 룩과 관계없이 그대로다."
+      ],
+      "sources": [
+        {
+          "path": "apps/firefox-ui-demo/docs/design/VIRTUAL_DESIGN.md",
+          "headings": [
+            "Virtual 디자인 (라운드 m, L184)",
+            "6. 성능",
+            "7. 접근성",
+            "새 토큰(`--egdv-t-`)",
+            "라운드 2026-12-15 V9 표식 블록 정리 및 CSS 스코핑"
+          ],
+          "sha256": "d41917249faf0021f8ac70491d4592a06f9d88faf6fe0393953d8a0f51c3e0c0"
+        }
+      ],
+      "links": [
+        "rule/surface-css",
+        "protocol/virtual-design",
+        "rule/has-audit"
+      ]
+    },
+    {
+      "id": "rule/virtual-solid-chrome-material",
+      "kind": "rule",
+      "area": "css",
+      "rankTier": 4,
+      "docStatus": "Locked",
+      "title": "카드와 떠 있는 도구에도 웹 글자가 비치지 않게 한다",
+      "readWhen": "원격 웹 내용이 도구 막대나 미니맵 뒤에서 비치거나 카드 모서리와 안쪽 모서리의 차이가 어긋날 때",
+      "aliases": [
+        "egdv-glass 불투명",
+        "원격 웹 위 크롬",
+        "18px 카드 모서리",
+        "egdv-radius-card-inner"
+      ],
+      "summary": "기존 이름에 glass가 남아도 실제 떠 있는 크롬은 불투명 면을 쓰고 카드 안쪽 모서리를 맞춘다.",
+      "body": [
+        "- 1차 유리는 불투명 82%와 18px 흐림, 2차는 94%와 `blur(14px) saturate(120%)`였다. 원격 웹뷰에서는 그 흐림이 글자를 가리지 않아 3차부터 `--egdv-glass`를 불투명 `--egd-surface-elevated`로 바꿨다. 같은 선택자의 뒤 규칙이 흐림을 끈다.",
+        "- 카드 모서리 기본값은 14px에서 18px, 안쪽은 13px에서 17px로 맞췄다. 1px 바깥 선과 만날 때 몸체와 안쪽 면이 끊겨 보이지 않게 한다. 홈은 `--egdv-well`의 본문 잉크 5%, 포인터에서 8% 혼합을 쓴다.",
+        "- 본문은 계속 불투명이다. 원래 선언이 도구 막대, 왼쪽 레일, 확대 묶음에 있다는 사실을 현재 화면에 블러를 다시 켜라는 뜻으로 읽지 않는다. 대비 강화와 강제 색에서는 또렷한 외곽과 기본 초점 표시를 보존한다."
+      ],
+      "sources": [
+        {
+          "path": "apps/firefox-ui-demo/docs/design/VIRTUAL_DESIGN.md",
+          "headings": [
+            "2. 방향",
+            "모서리",
+            "색(기존 토큰의 혼합)",
+            "2차 C: 상단 바, Board, 미니맵, 설정, 메뉴",
+            "원인(실제 창 29%에서 켬과 끔이 같아 보인 이유)",
+            "1차 구간에서 고친 토큰 값",
+            "요소별 전후 의도",
+            "접근성, 성능"
+          ],
+          "sha256": "9fa7c11d6a5b3f3d1e9e8428c3de0783deb3ea638b17eb47a6534b9e00279116"
+        }
+      ],
+      "links": [
+        "protocol/virtual-design",
+        "rule/surface-css"
+      ]
+    },
+    {
+      "id": "rule/virtual-zoom-shadow-radius",
+      "kind": "rule",
+      "area": "css",
+      "rankTier": 4,
+      "docStatus": "Locked",
+      "title": "멀리서도 카드 윤곽이 남는 그림자와 모서리",
+      "readWhen": "캔버스를 축소했을 때 그림자가 사라지거나 카드 몸체와 요약 타일의 둥근 정도가 맞지 않을 때",
+      "aliases": [
+        "egdv-t-k",
+        "egdv-v6-radius-card",
+        "역배율 카드 그림자",
+        "캔버스 머리카락 선"
+      ],
+      "summary": "화면 배율에서 사라질 그림자와 모서리를 토큰으로 보정하고 카드 좌표에 손대지 않는다.",
+      "body": [
+        "- 그림자는 좁은 접촉과 넓은 주변을 나누고, 카드가 쉴 때·포인터 아래·초점일 때 높이가 달라진다. 캔버스 그림자 길이의 `max(1, 1 / 배율)`로 100% 아래 화면 크기를 지킨다. 100% 미만이면 화면 1px 머리카락 선을 쓴다.",
+        "- 모서리 역배율은 6차에서 최대 3을 쓰고 100% 이상에서는 1이다. 요약 타일의 모서리 16px, 가장 작은 표시 타일의 11px은 화면 크기다. 좌표와 크기나 클릭 범위를 바꾸어 물체의 높이를 흉내 내지 않는다.",
+        "- 7차의 쉬는 카드 그림자는 1/3px·10/24px(잉크 14%·26%)로 낮췄다. 초점은 굵은 색 띠보다 높이와 1px 옅은 가장자리를 쓰며 `:focus-visible` 고리는 남긴다."
+      ],
+      "sources": [
+        {
+          "path": "apps/firefox-ui-demo/docs/design/VIRTUAL_DESIGN.md",
+          "headings": [
+            "그림자(높이)",
+            "2차 A: 전체 다듬기와 채팅 카드 안쪽",
+            "새 토큰(`--egdv-t-`)",
+            "요소별 전후 의도",
+            "어느 스킬의 어느 규칙을 어디에",
+            "새 토큰(`--egdv-v6-`)",
+            "7차(우리 UI/UX 철학 반영)",
+            "새 토큰(`--egdv-v7-`)"
+          ],
+          "sha256": "24d6d9e91799de233400c4d893b1deb6cf499d52df240beb27ca3fb1825c5d89"
+        }
+      ],
+      "links": [
+        "protocol/virtual-design",
+        "rule/design-p6-opaque-card-content"
+      ]
+    },
+    {
+      "id": "rule/virtual-reveal-timing",
+      "kind": "rule",
+      "area": "css",
+      "rankTier": 4,
+      "docStatus": "Locked",
+      "title": "쉬던 도구가 드러나고 사라지는 공통 시간",
+      "readWhen": "카드 위에서 포인터가 잠깐 빠질 때 단추가 깜박이거나 키보드 초점에서는 가려진 도구를 고칠 때",
+      "aliases": [
+        "egdv-reveal-out",
+        "egdv-reveal-dur",
+        "80ms 숨김 대기",
+        "FOCUSALL 표시"
+      ],
+      "summary": "드러나기는 즉시 시작하고 숨기는 80ms를 기다려 같은 150ms 페이드로 끝낸다.",
+      "body": [
+        "- 드러날 때는 `--egdv-dur-fast` 150ms를 바로 시작하고, 숨을 때는 `--egdv-reveal-out` 80ms를 기다린 뒤 같은 페이드를 쓴다. 곡선은 `cubic-bezier(.2, .8, .2, 1)`이다. 카드 칠의 기본 190ms와 쉬는 크롬의 150ms를 구별한다.",
+        "- `opacity`와 필요한 `visibility`만 바꾼다. `visibility`는 페이드 끝에 바뀌고 키보드 초점에는 공통 외곽선과 완전한 표시를 둔다. 앱과 시스템의 동작 줄이기에서는 전환하지 않는다. 높은 대비, 강제 색과 포인터 없는 장치에서는 쉬는 감춤을 끈다.",
+        "- 연결·오류 같은 상태로 숨는 경우와 제목 폭을 확보하는 먼 타일의 예외는 이 공통 페이드에 끼워 넣지 않는다."
+      ],
+      "sources": [
+        {
+          "path": "apps/firefox-ui-demo/docs/design/VIRTUAL_DESIGN.md",
+          "headings": [
+            "움직임",
+            "9차 REVEAL: 쉬는 것이 드러나고 숨는 방식은 하나 (라운드 n)"
+          ],
+          "sha256": "fa01959f7b774c549abba2fd6abe7f5ccb0bc8d28bbd91cc09fd4070150add9b"
+        }
+      ],
+      "links": [
+        "protocol/virtual-design",
+        "rule/design-p5-quiet-chrome"
+      ]
+    },
+    {
+      "id": "protocol/virtual-terminal-frame-skin",
+      "kind": "protocol",
+      "area": "css",
+      "rankTier": 4,
+      "docStatus": "Locked",
+      "title": "터미널 셸 줄이 자기 팔레트와 상태를 지키는 방법",
+      "readWhen": "터미널 셸 선택과 새 터미널 위치의 색이 호스트 설정을 안 따라오거나, 세션 없음과 실패가 같은 상자로 나올 때",
+      "aliases": [
+        "EGD-DESIGN-V4-FRAME",
+        "egdv-a2-frame-control",
+        "DESIGN_V9_TERM_WORDS",
+        "터미널 프레임 색 전달"
+      ],
+      "summary": "터미널 iframe에 필요한 세 색만 넘기고, 세션 실패와 재연결은 계속 보인다.",
+      "body": [
+        "- 호스트 CSS가 직접 닿지 않는 terminal.html의 셸 줄은 호스트 루트가 Virtual일 때만 `--egdv-a2-frame-line`, `-control`, `-control-line`을 프레임의 대응 토큰으로 받는다. xterm과 터미널 배경·기본 잉크는 자체 팔레트를 쓴다.",
+        "- 늦게 켜지면 같은 클래스를 달고, 끄면 호스트의 기존 세 값을 되돌리고 클래스를 제거한다. 겉모습에 관계없는 루트 변화에서는 값을 다시 쓰지 않는다. 고대비와 강제 색의 셸 컨트롤 경계와 키보드 기본 초점을 지킨다.",
+        "- 세션 없는 터미널은 쉬는 동안 빈 상태 상자를 빼고 짧은 안내만 둔다. 잡고 있는 세션, 재연결 중, 실패는 읽혀야 한다. 높은 대비와 강제 색에서 숨김에 기대지 않는다."
+      ],
+      "sources": [
+        {
+          "path": "apps/firefox-ui-demo/docs/design/VIRTUAL_DESIGN.md",
+          "headings": [
+            "2차 B: 도구 카드 머리와 글자 위계",
+            "3차 A2: 터미널, 메모, 파일, 온톨로지 카드 안쪽",
+            "요소별 전후 의도",
+            "터미널 프레임이 값을 받는 방식",
+            "접근성, 성능",
+            "9차 TERM: 세션 없는 터미널 창은 조용하다 (라운드 n)"
+          ],
+          "sha256": "6bb802913cae68ce700225f6a8c0063b2a20040628d87f1150f68b209bf75bea"
+        }
+      ],
+      "links": [
+        "protocol/virtual-design",
+        "rule/design-p7-show-real-state"
+      ]
+    },
+    {
+      "id": "rule/browser-tile-compact-header",
+      "kind": "rule",
+      "area": "browser",
+      "rankTier": 4,
+      "docStatus": "Locked",
+      "title": "50% 이하 브라우저 타일은 제목 한 줄로 쉰다",
+      "readWhen": "먼 책상 보기에서 브라우저 타일의 주소와 머리 단추가 페이지를 밀어내거나, 호버에서 페이지 크기가 출렁일 때",
+      "aliases": [
+        "TILE_HEAD_MAX_ZOOM",
+        "data-egd-tile-head",
+        "32px 브라우저 타일",
+        "먼 배율 주소 겹침"
+      ],
+      "summary": "쉬는 브라우저 타일의 제목은 화면 32px 한 줄로 두고 주소는 포인터에서 겹쳐 띄운다.",
+      "body": [
+        "- Virtual이 켜져 있고 50% 이하이면 브라우저 카드의 `data-egd-tile-head=\"compact\"`를 페이지 맞춤 전에 정한다. 쉬는 머리는 화면 32px 한 줄이다. 창 단추와 손잡이를 줄에서 빼고 주소는 흐름 밖의 투명한 상태라 키보드 초점에는 들어갈 수 있다.",
+        "- 포인터가 들어오면 주소가 본문 위에 겹쳐 보이므로 페이지 높이를 다시 줄이지 않는다. 선택·키보드 초점·최대화·접힘 카드는 이 쉼 규칙에서 빠진다. 달라진 본문 높이만 페이지 맞춤에 반영한다.",
+        "- 카드의 책상 좌표와 크기, 장애물 경계, 끌기를 바꾸지 않는다. 다른 종류는 이 브라우저 전용 조건을 쓰지 않는다. 낮은 배율에서도 실제 보안 경고는 아이콘이나 온전한 이름으로 보인다."
+      ],
+      "sources": [
+        {
+          "path": "apps/firefox-ui-demo/docs/design/VIRTUAL_DESIGN.md",
+          "headings": [
+            "원인(실제 창 29%에서 켬과 끔이 같아 보인 이유)",
+            "9차 TILES: 먼 배율의 브라우저 타일은 제목 한 줄 (라운드 n)",
+            "9차 FOCUSHEAD: 쓰는 카드의 머리줄도 값 없는 단추는 그림 하나 (라운드 n)",
+            "9차 INSECURE: \"보안되지 않음\"은 잘리지 않는다 (라운드 n)"
+          ],
+          "sha256": "c2b518b19cf562bd80a7b54a06a30af1e7d20a6dd4d63a367dc3922e66802b77"
+        }
+      ],
+      "links": [
+        "protocol/virtual-design",
+        "rule/design-p5-quiet-chrome"
+      ]
+    },
+    {
+      "id": "rule/browser-security-title-signs",
+      "kind": "rule",
+      "area": "browser",
+      "rankTier": 4,
+      "docStatus": "Locked",
+      "title": "브라우저의 보안되지 않음은 반대 뜻으로 잘리지 않는다",
+      "readWhen": "HTTPS 자물쇠와 HTTP 경고 중 무엇을 제목 옆에 남길지, 먼 타일에서 보안 문구가 반대로 읽힐 때 고칠 곳",
+      "aliases": [
+        "data-egd-insecure-head",
+        "보안 연결 자물쇠",
+        "보안되지 않음 말줄임",
+        "EGDeskInsecureHead"
+      ],
+      "summary": "안전한 연결은 자물쇠와 읽는 이름을 보존하고 실제 위험은 아이콘과 온전한 문구로 남긴다.",
+      "body": [
+        "- 다 불러온 HTTPS에서만 `보안 연결` 글자를 시각적으로 1px에 접는다. 주소 앞 자물쇠와 title 및 보조 기술 이름은 그대로 둔다. 아직 불러오는 중, 인증서 오류 같은 내부 페이지, 로컬 페이지의 사실 표기는 그 조건에 넣지 않는다.",
+        "- 다 불러온 HTTP에는 `data-egd-insecure-head`와 경고 아이콘을 둔다. 글 전체가 들어갈 때만 `보안되지 않음`을 보이고 중간을 잘라 `보안…`으로 만들지 않는다. 50% 이하 한 줄 타일에서는 아이콘을 보이며 title과 접근성 이름은 온전하다. 이 컴퓨터가 내보내는 페이지(127.x.x.x, [::1], localhost)는 Firefox처럼 경고하지 않고 `이 컴퓨터`로 적는다.",
+        "- 화면에서 숨기는 사실은 원래 이름을 DOM과 보조 기술에 남긴다. 제목 폭을 주기 위해 위험을 성공처럼 보이게 하지 않는다."
+      ],
+      "sources": [
+        {
+          "path": "apps/firefox-ui-demo/docs/design/VIRTUAL_DESIGN.md",
+          "headings": [
+            "9차 SECURE: 안전한 연결은 자물쇠만 (라운드 n)",
+            "9차 INSECURE: \"보안되지 않음\"은 잘리지 않는다 (라운드 n)",
+            "곳마다 바뀐 것"
+          ],
+          "sha256": "486ee20ea7a57c576d8d0afb928aa3458231a2cd9a812cf6857617bf6fdbe75e"
+        }
+      ],
+      "links": [
+        "rule/design-p7-show-real-state",
+        "protocol/virtual-design"
+      ]
+    },
+    {
+      "id": "rule/board-title-rest-and-unsaved",
+      "kind": "rule",
+      "area": "css",
+      "rankTier": 4,
+      "docStatus": "Locked",
+      "title": "보드 이름은 한 줄이고 저장 안 됨은 읽을 수 있는 곳에 남긴다",
+      "readWhen": "먼 배율의 보드 꼬리표가 카드보다 튀거나 상단 막대를 숨겼는데 저장 안 됨 글자까지 없어질 때",
+      "aliases": [
+        "BOARDROW",
+        "data-egd-unsaved-dot",
+        "520px 저장 안 됨",
+        "현재 Board 꼬리표"
+      ],
+      "summary": "보드 이름의 장식을 덜고 저장 안 됨을 상단에서 못 읽으면 이름 옆 글자로 보이고, 자동 저장 시각은 보드 목록에서 확인한다.",
+      "fileGlobs": [
+        "apps/firefox-ui-demo/overlay/resources/EGDeskRecordStatus.sys.mjs"
+      ],
+      "pairedTests": [
+        "apps/firefox-ui-demo/scripts/egdesk-record-status.test.mjs",
+        "apps/firefox-ui-demo/scripts/egdesk-design-v9-topbar.test.mjs"
+      ],
+      "body": [
+        "- 80% 미만에서 보드 이름 줄이 화면 크기를 갖고, 이름은 바탕과 테두리 없는 글자로 보인다. 주제 및 정상 연결된 폴더 꼬리표는 쉬다가 포인터·초점·메뉴 열림에서 돌아온다. 다시 연결해야 할 폴더와 Agent 표시는 사실이라 남는다.",
+        "- 활성 보드는 상단 바가 같은 `저장 안 됨` 글자를 실제로 보여 줄 때만 이름 옆을 `data-egd-unsaved-dot=\"bar\"` 점으로 바꾼다. 글자 노드와 title은 남긴다. 상단 바는 11px, 굵기 500의 보조 잉크에 배경 없는 글자다.",
+        "- 520px 이하 창, 상단 바 숨김, 초기 브라우저·카드 포커스와 다른 보드라면 이름 줄에 글자가 다시 보인다. 저장 실패와 [다시 저장]은 조용한 정상 상태와 함께 접지 않는다. 실패했을 때만 상단 바의 보드 이름 옆에도 ‘자동 저장 실패’와 [다시 저장]이 저장될 때까지 남는다. 로컬 서버의 복구 기록에 사본이 있어도 다음에 열리는 책상은 아니므로 실패로 두고, 사본의 시각은 도움말에 적는다."
+      ],
+      "sources": [
+        {
+          "path": "apps/firefox-ui-demo/docs/design/VIRTUAL_DESIGN.md",
+          "headings": [
+            "9차 BOARDROW: Board 이름 줄은 조용한 이름 하나 (라운드 n)",
+            "9차 TOPBAR: 상단 바는 쉴 때 필요한 것만 (라운드 n)",
+            "9차 UNSAVED: \"저장 안 됨\"은 글자로 한 곳 (라운드 n)"
+          ],
+          "sha256": "133819fe918db1ab0094b003e65400e74439550d4679b14bb70b611e072e4073"
+        }
+      ],
+      "links": [
+        "protocol/topbar-ia",
+        "rule/design-p7-show-real-state"
+      ]
+    },
+    {
+      "id": "rule/virtual-chat-secondary-text",
+      "kind": "rule",
+      "area": "chat",
+      "rankTier": 4,
+      "docStatus": "Locked",
+      "title": "대화에서 쉬어도 되는 글과 남겨야 하는 기록",
+      "readWhen": "Agent DM의 꼬리표, 실행 완료 줄, 입력 곁 단추와 이전 답의 제안을 간결하게 할 때 어떤 글을 지울 수 있는지 다룰 때",
+      "aliases": [
+        "CHATHEAD 꼬리표",
+        "LOCAL_HISTORY_ONLY_TEXT",
+        "이전 답 제안 칩",
+        "contextSuggestRestTitle"
+      ],
+      "summary": "평범한 안내는 필요할 때만 드러내고 실패·실행·로컬 기록과 결과 링크는 남긴다.",
+      "body": [
+        "- 평범한 Agent DM, 이어진 대화, 새 대화, 받는 이 꼬리표는 쉴 때 비켜서고 로컬 기록·분기됨·일회성은 남긴다. 이미 끝나고 기다리는 것이 없으면 입력 위에 응답 완료를 반복하지 않는다. 실패·멈춤·대기·실행 중과 로컬 기록 사실은 그대로 보인다.",
+        "- 접힌 자료 추천은 한 줄 사실로, 첨부 트리거와 일반 실행 프로젝트는 글자로 둔다. 이번 요청에 특별히 정한 프로젝트나 오류·사용 불가에는 상태 모양을 준다.",
+        "- 답 아래 제안은 마지막 답에서만 바로 보이고 이전 답에서는 포인터·초점이 닿으면 돌아온다. 게시된 결과, 파일, 메모 링크는 늘 보인다. 버튼을 숨기려 줄 간격과 탭 순서를 바꾸지 않는다."
+      ],
+      "sources": [
+        {
+          "path": "apps/firefox-ui-demo/docs/design/VIRTUAL_DESIGN.md",
+          "headings": [
+            "9차 CHATHEAD: Agent DM 머리는 평범한 꼬리표를 쉬게 한다 (라운드 n)",
+            "9차 STATUS: 끝난 실행은 끝났다고 말하지 않는다 (라운드 n)",
+            "9차 COMPOSER: 입력창 둘레는 글자로 (라운드 n)",
+            "9차 CHIPS: 답 아래 단추는 조용한 한 줄 (라운드 n)",
+            "곳마다 바뀐 것"
+          ],
+          "sha256": "a1744988a107a84d2060ae3967b97309ccd87ade530dbb5430f2cd83253ba3a3"
+        }
+      ],
+      "links": [
+        "rule/native-chat-composer",
+        "rule/design-p5-quiet-chrome"
+      ]
+    },
+    {
+      "id": "rule/virtual-memo-wait-status",
+      "kind": "rule",
+      "area": "css",
+      "rankTier": 4,
+      "docStatus": "Locked",
+      "title": "답을 기다리는 메모에서 상태와 시간을 자르지 않는다",
+      "readWhen": "긴 Agent 이름 때문에 메모의 대기 문구나 지난 시간이 잘리고, 취소와 답으로 가는 단추가 쉬는 카드에 빽빽할 때",
+      "aliases": [
+        "MEMOCARD 대기",
+        "메모 답 기다리는 중",
+        "egd-memo-ask-pending",
+        "메모 지난 시간"
+      ],
+      "summary": "대기와 지난 시간은 읽히게 두고 인접 조작은 필요할 때 나타나게 한다.",
+      "body": [
+        "- 메모의 대기는 알약 대신 글자로 표시한다. 자를 공간이 필요하면 긴 Agent 이름을 줄이고 `답 기다리는 중`과 지난 시간은 그대로 둔다. 실패한 질문과 오류 동작, 이미 기록한 영수증과 답은 유지한다.",
+        "- Chat에서 보기와 기다리지 않기, 머리의 연결·펼치기 단추는 자리를 보존하고 포인터, 키보드 초점, 최대화에서 보이게 한다. 끝난 일은 머리가 아니라 글 아래의 체크 칸이고, 끝난 메모의 체크와 열린 메뉴는 계속 보인다.",
+        "- 메모의 종이와 머리를 두 겹 상자로 나누지 않고, 입력과 읽는 본문을 구별한다. 쉰 도구를 감춰도 키보드 순서와 눌러야 하는 범위를 줄이지 않는다."
+      ],
+      "sources": [
+        {
+          "path": "apps/firefox-ui-demo/docs/design/VIRTUAL_DESIGN.md",
+          "headings": [
+            "3차 A2: 터미널, 메모, 파일, 온톨로지 카드 안쪽",
+            "9차 MEMOCARD: 답을 기다리는 메모는 조용한 글자로 (라운드 n)",
+            "9차 FOCUSHEAD: 쓰는 카드의 머리줄도 값 없는 단추는 그림 하나 (라운드 n)",
+            "라운드 2026-12-30 처음 만지는 사람"
+          ],
+          "sha256": "ee2651f3930a2505311574f7d16ff64db4d8a41caf82b2885513032271e92f8d"
+        }
+      ],
+      "links": [
+        "rule/design-p7-show-real-state",
+        "protocol/virtual-design"
+      ]
+    },
+    {
+      "id": "protocol/desktop-code-wrap",
+      "kind": "protocol",
+      "area": "css",
+      "rankTier": 4,
+      "docStatus": "Proposed",
+      "title": "파일 카드의 CodeMirror 긴 줄 줄바꿈 시안",
+      "readWhen": "책상의 파일 편집기에서 한 줄 코드가 폭을 넘거나 확대·사이드독에서 편집기의 줄바꿈이 달라질 때",
+      "aliases": [
+        "EGDESK_DESIGN_DESK_CODE_WRAP",
+        "DESKCODEWRAP",
+        "requestMeasure CodeMirror",
+        "데스크 코드 줄바꿈"
+      ],
+      "summary": "일반 책상의 CodeMirror에서 긴 코드 한 줄을 카드 폭에 맞춰 접는 시안이다.",
+      "body": [
+        "- `EGDESK_DESIGN_DESK_CODE_WRAP=on`과 Virtual이 함께 켜진 일반 캔버스 파일 카드만 대상으로 한다. `.cm-content`에서 `white-space: break-spaces`, `word-break: break-word`, `overflow-wrap: anywhere`, `flex-shrink: 1`, `min-width: 0`을 쓴다.",
+        "- 집중 보기, 최대화, 사이드독은 기존 `white-space: pre`와 가로 스크롤을 유지한다. 언어별 기본 판단 `shouldSoftWrapLanguage`를 바꾸지 않는다. 루트 클래스 변화에서 기존 CodeMirror에 `requestMeasure()`를 요청한다.",
+        "- 2026-12-15 기준 플래그는 기본 꺼짐이며 시안의 채택과 이름은 승인 대기다. 단위 시험의 범위와 Gecko에서 실제 그린 줄바꿈의 범위는 구별한다."
+      ],
+      "sources": [
+        {
+          "path": "apps/firefox-ui-demo/docs/design/VIRTUAL_DESIGN.md",
+          "headings": [
+            "데스크 카드 코드 줄바꿈 (라운드 2026-12-15, 레인 D5A)",
+            "라운드 2026-12-15 V9 표식 블록 정리 및 CSS 스코핑"
+          ],
+          "sha256": "5c91036cb30a56976863638f28d140134b4b37fddc7fe740df7b7057c117eca2"
+        }
+      ],
+      "links": [
+        "rule/surface-css",
+        "protocol/viewport-layers",
+        "protocol/desktop-wide-table-clipping"
+      ]
+    },
+    {
+      "id": "protocol/desktop-wide-table-clipping",
+      "kind": "protocol",
+      "area": "css",
+      "rankTier": 4,
+      "docStatus": "Proposed",
+      "title": "채팅과 위젯의 넓은 표를 열 폭 그대로 가리는 시안",
+      "readWhen": "채팅이나 위젯의 표가 좁아져 글자가 한 자씩 꺾이거나 오른쪽에 남은 열을 어디에서 볼지 표시할 때",
+      "aliases": [
+        "EGDESK_DESIGN_DESK_WIDE_TABLE_CLIP",
+        "DESKWIDETABLE",
+        "data-egd-desk-h-overflow",
+        "넓은 표 가로 클립",
+        "표 글자 한 자씩",
+        "잘린 표 오른쪽 열"
+      ],
+      "summary": "넓은 표의 열 폭을 유지하고, 보이지 않는 오른쪽 열은 기존 집중 보기로 열도록 표시한다.",
+      "body": [
+        "- `EGDESK_DESIGN_DESK_WIDE_TABLE_CLIP=on`과 Virtual이 함께 켜진 일반 책상에서는 넓은 표·매트릭스·Diff·pre의 열 폭을 보존하고 가로로 클립한다. 집중 보기와 사이드독에서는 가로 스크롤한다.",
+        "- `scrollWidth - clientWidth > 4px`이면 래퍼·카드·기존 크롬 항목에 `data-egd-desk-h-overflow=\"1\"`을 준다. 오른쪽 페이드와 강조 선, 기존 초점 진입 단추로 남은 쪽을 뜻하게 한다. 새로운 단추나 안내 문장을 추가하지 않는다.",
+        "- 강제 색과 고대비에서는 페이드 마스크 대신 선만 남긴다. 2026-12-15 구현은 기본 꺼짐이며 시안 C의 채택과 이름은 대기다. 꺼져 있으면 루트 클래스와 넘침 표식을 쓰지 않는다."
+      ],
+      "sources": [
+        {
+          "path": "apps/firefox-ui-demo/docs/design/VIRTUAL_DESIGN.md",
+          "headings": [
+            "데스크 넓은 표 가로 클립 (라운드 2026-12-15, 레인 D5C)",
+            "라운드 2026-12-15 V9 표식 블록 정리 및 CSS 스코핑"
+          ],
+          "sha256": "78b28363b86908ca8a3e14b9c061db61b80cd2114e9b369fdcb39371111a5a0e"
+        }
+      ],
+      "links": [
+        "rule/surface-css",
+        "protocol/viewport-layers",
+        "protocol/desktop-code-wrap"
+      ]
+    },
+    {
+      "id": "protocol/virtual-fixed-subbar-and-connector-label",
+      "kind": "protocol",
+      "area": "css",
+      "rankTier": 4,
+      "docStatus": "Proposed",
+      "title": "화면 고정 카드 바 아래의 서브바와 연결 이름 시안",
+      "readWhen": "브라우저 두 번째 줄이나 메모 대상 줄, 연결선의 이름 알약이 배율에서 잘리거나 카드 크롬에 덮일 때 고칠 곳",
+      "aliases": [
+        "CHROMESUBBAR",
+        "CHROMEPILL",
+        "CHROMEPILLLAYER",
+        "화면 고정 서브바"
+      ],
+      "summary": "화면 모양은 일정한 크기로 유지하면서 카드 본체와 연결의 움직임은 각자의 층을 따른다.",
+      "body": [
+        "- 서브바 선택 경로에서 브라우저 도구 줄 32px, 메모 대상 줄 28px, 온톨로지 렌즈 22px, 채팅 머리 40px, 최소화 타일 96×96px을 화면 고정 층으로 분리한다. 줌 0.405 이하에서는 브라우저와 메모 서브바가 활성·선택·포인터·초점 카드에만 나타난다.",
+        "- 아래에 붙는 연결 알약은 `translateY(24 / zoom - 24)`로 화면 24px 간격을 유지하고 편집 칸도 화면 크기를 유지한다. 전용 알약 호스트를 사용할 때는 카드 바 위에 두되 캔버스 카메라 변환을 받는다.",
+        "- 이 경로에는 각각 기본 꺼짐 플래그가 있다. 연결을 숨기는 보기에서는 함께 숨기고 연결 모드에서만 지우기 동작을 드러낸다. 카드 위치와 선의 상대를 바꾸지 않는다."
+      ],
+      "sources": [
+        {
+          "path": "apps/firefox-ui-demo/docs/design/VIRTUAL_DESIGN.md",
+          "headings": [
+            "라운드 2026-12-15 V9 표식 블록 정리 및 CSS 스코핑"
+          ],
+          "sha256": "5d66a6285580ab58c35b824e69f990d12ce3a8545ea688d28aca0226624a4a41"
+        }
+      ],
+      "links": [
+        "rule/surface-css",
+        "protocol/viewport-layers"
+      ]
+    },
+    {
+      "id": "rule/virtual-control-shapes",
+      "kind": "rule",
+      "area": "css",
+      "rankTier": 4,
+      "docStatus": "Locked",
+      "title": "선과 캡슐과 초점 고리에 한 가지 뜻을 준다",
+      "readWhen": "12월 22일 책상 다듬기 기준으로 양식, 설정, 입력칸 모양과 제목 굵기를 맞추거나 왼쪽 색 띠를 추가할 때",
+      "aliases": [
+        "R1222-POLISH",
+        "400 500 600 굵기",
+        "인용 왼쪽 선",
+        "창마다 초록 단추"
+      ],
+      "summary": "모양이 뜻을 드러내게 하고 같은 사실을 여러 장식으로 표시하지 않는다.",
+      "body": [
+        "- 선택은 옅은 면과 얇은 선으로 표시한다. 왼쪽 선은 인용이나 변경 비교의 양쪽에 쓴다. 상자와 캡슐은 누르는 것과 실제 상태에 두고 요금제·출처·개수·연결 라벨은 글자로 표시한다.",
+        "- 채운 초록 단추는 창마다 주 행동 하나이고 취소 뒤에 적용이나 저장을 둔다. 눌린 홈은 쓰는 칸, 읽어야 할 값은 같은 종이 위에 둔다. 바깥에 키보드 초점 고리가 있으면 안쪽에서 고리를 한 번 더 그리지 않는다.",
+        "- 본문 400, 이름과 단추 500, 제목 600의 굵기를 쓰고 사이 값은 쓰지 않는다. 평소에는 `--egdv-edge`, `--egdv-edge-soft`, `--egdv-quiet-edge`, 진한 선은 고대비에서 쓴다."
+      ],
+      "sources": [
+        {
+          "path": "apps/firefox-ui-demo/docs/design/VIRTUAL_DESIGN.md",
+          "headings": [
+            "라운드 2026-12-22 책상 전체 다듬기",
+            "모양 하나에 뜻 하나",
+            "곳마다 바뀐 것"
+          ],
+          "sha256": "3627130a5e24b60f0558b68a984c8e9f20b3f299b02d6d7c740803eba6e397c9"
+        }
+      ],
+      "links": [
+        "rule/design-p13-state-colors",
+        "rule/anti-slop-briefing"
+      ]
+    },
+    {
+      "id": "protocol/virtual-persistent-desk-actions",
+      "kind": "protocol",
+      "area": "design",
+      "rankTier": 4,
+      "docStatus": "Locked",
+      "title": "크게 보던 카드를 닫고 돌아올 자리와 취소 입력",
+      "readWhen": "⌘W 뒤 원래 책상이 안 보이거나, 이동·크기 창에서 취소에 초점을 뒀는데 Enter가 값을 적용하는 문제를 고칠 때",
+      "aliases": [
+        "집중 보기 닫기 복귀",
+        "취소 Enter 동작",
+        "⌘W 보호",
+        "복구 기록 지금"
+      ],
+      "summary": "카드 보기에서 나오면 이전 책상 상태로 돌아오고 대화상자는 실제로 선택한 동작을 따른다.",
+      "body": [
+        "- 12월 22일 변경에서 크게 보던 카드의 닫기는 들어가기 전 시야로 돌아온다. 안쪽 프레임이 바뀌어도 책상 `⌘W` 보호를 유지한다. 활성 브라우저 주소 줄이 이미 보이는 동안 상단 막대에는 주소와 이동 도구를 반복해서 그리지 않는다.",
+        "- 이동·크기 대화상자에서 취소에 초점을 두고 Enter를 누르면 취소한다. 새 보드 창에서는 체크한 첫 카드가 실제 목록 안에 보인다. 자동 저장이 복구 기록의 지금을 바꿨으면 새 시점을 보여 주고 삭제된 옛 시점은 그 사실을 알린다.",
+        "- 보드 수가 바뀌면 도구 막대의 자리만 맞춘다. 이 동작 변경은 Virtual을 꺼도 적용되며 카드 좌표, 크기, 쌓임을 몰래 조정하지 않는다."
+      ],
+      "sources": [
+        {
+          "path": "apps/firefox-ui-demo/docs/design/VIRTUAL_DESIGN.md",
+          "headings": [
+            "모양이 아니라 동작이 바뀐 것",
+            "손대지 않은 것",
+            "확인 한계"
+          ],
+          "sha256": "b2432aeea9c10159f2364cb94cc70332849699825948e99e606646ba6e7e9a57"
+        }
+      ],
+      "links": [
+        "rule/desk-experience",
+        "protocol/viewport-layers"
+      ]
+    },
+    {
+      "id": "protocol/desk-pictures-and-links",
+      "kind": "protocol",
+      "area": "design",
+      "rankTier": 4,
+      "docStatus": "Locked",
+      "title": "보드의 작은 판, 일 쪽지, 대화방 줄이 모양으로 말하는 것",
+      "readWhen": "보드 목록이나 왼쪽 레일의 보드 그림, 대화의 일 목록, 대화방 목록, 찾기의 결과, 복구 기록과 보드 버전 기록의 그림, 책상 빠른 정리나 보드 지우기를 묻는 창, 미니맵, 아무것도 두지 않은 옆 공간, 보드 작업 메뉴, 짚으면 드러나는 회색 선을 고치거나 새 모양을 더할 때",
+      "aliases": [
+        "보드의 작은 판",
+        "종이 쪽지",
+        "일 쪽지",
+        "짚으면 드러나는 선",
+        "EGDeskBoardMini",
+        "EGDeskTaskSlips",
+        "EGDeskTalkRooms",
+        "EGDeskTouchLinks",
+        "EGDeskThenAndNow",
+        "EGDeskAskPictures",
+        "EGDeskBoardMenuFold",
+        "EGDeskSidePlace",
+        "빈 옆 공간"
+      ],
+      "summary": "보드는 실제 배치를 줄인 작은 판으로, 일과 대화방은 종이의 모양으로 상태를 보인다. 찾기의 결과, 지난 시점의 책상, 책상을 바꾸는 물음, 미니맵도 같은 그림이다. 짚으면 이어진 것에 회색 선이 생기고 책상은 그대로다.",
+      "fileGlobs": [
+        "apps/firefox-ui-demo/overlay/resources/EGDeskBoardMini.sys.mjs",
+        "apps/firefox-ui-demo/overlay/resources/EGDeskTaskSlips.sys.mjs",
+        "apps/firefox-ui-demo/overlay/resources/EGDeskTalkRooms.sys.mjs",
+        "apps/firefox-ui-demo/overlay/resources/EGDeskTouchLinks.sys.mjs",
+        "apps/firefox-ui-demo/overlay/resources/EGDeskThenAndNow.sys.mjs",
+        "apps/firefox-ui-demo/overlay/resources/EGDeskAskPictures.sys.mjs",
+        "apps/firefox-ui-demo/overlay/resources/EGDeskBoardMenuFold.sys.mjs",
+        "apps/firefox-ui-demo/overlay/resources/EGDeskSidePlace.sys.mjs"
+      ],
+      "pairedTests": [
+        "apps/firefox-ui-demo/scripts/egdesk-board-mini.test.mjs",
+        "apps/firefox-ui-demo/scripts/egdesk-task-slips.test.mjs",
+        "apps/firefox-ui-demo/scripts/egdesk-talk-rooms.test.mjs",
+        "apps/firefox-ui-demo/scripts/egdesk-desk-pictures-live.test.mjs",
+        "apps/firefox-ui-demo/scripts/egdesk-then-and-now.test.mjs",
+        "apps/firefox-ui-demo/scripts/egdesk-ask-pictures.test.mjs",
+        "apps/firefox-ui-demo/scripts/egdesk-board-menu-fold.test.mjs",
+        "apps/firefox-ui-demo/scripts/egdesk-side-place.test.mjs"
+      ],
+      "body": [
+        "- 작은 판은 그 보드의 종이를 실제 자리, 크기, 쌓임 그대로 그린다. 정렬하거나 종류를 뜻하는 그림을 붙이지 않고, 내용을 모르는 카드는 빈 종이로 둔다. 펴 놓지 않은 보드는 서류철, 아무것도 없는 보드는 빈 매트다.",
+        "- 판, 쪽지, 대화방 모두 둘레가 움직이면 지금 일하는 중이다. 책상의 대화 카드도 그 대화에서 지금 답을 쓰는 동안 둘레가 움직이고, 고른 카드의 초록 선은 그 안쪽에 따로 있다. 메모색으로 위에 놓인 쪽지와 대화방은 내 답을 기다린다. 줄 그은 납작한 쪽지는 끝난 일, 밑에 끼운 쪽지는 바로 위의 일이 끝나야 시작하는 일, 납작한 대화방은 조용한 방이다. 판 모서리의 말풍선은 그 보드에 나를 기다리는 것이 있다는 뜻이고, 대화방 끝의 작은 판은 그 방이 맡은 보드다.",
+        "- 대화방 줄은 열기 전에도 지금 하는 일을 알 수 있게 미리보기 맨 앞에 답변 작성 중이나 중지하는 중을 적는다. 줄 높이는 그대로다. 실패, 취소, 답변이나 승인을 기다리는 까닭, 모르는 상태도 글로 남긴다. 그 밖에 모양으로 읽히는 말은 화면 읽기 프로그램에 남긴다(P7).",
+        "- 레일의 작은 판은 이름 아래에 작업 중, 답변 대기, 승인 대기를 적는다. 여러 종류의 확인이 섞이면 확인 필요라고 적고, 동시에 진행 중인 일도 함께 보인다. 일이 끝나면 표시를 거둔다.",
+        "- 짚거나 키보드 초점이 오면 양쪽 어디서든 이어진 것에 회색 선 하나가 생기고 떠나면 사라진다. 색은 책상 어디서나 `--egdv-link-line` 하나다. 초록은 고른 것의 색이라 쓰지 않고, 옅어 보이면 굵기나 간격으로 푼다. 고르거나 저장하거나 카메라를 옮기지 않고, 무엇을 끄는 동안이나 글을 쓰는 칸의 초점에는 드러내지 않는다. 대화방의 줄과 책상의 대화 카드는 그 방에 붙였거나 그 방이 만들었거나 지금 다루는 카드를, 미니맵과 책상은 서로를 가리킨다. 글이 카드나 보드를 가리키면 그 글에 `data-egd-leads=\"card:<id> board:<id>\"`를 단다. 활동 기록의 자료와 파일의 줄, 답변에서 근거 카드를 여는 글도 그렇다. 카드의 좌표, 크기, 쌓임은 읽기만 한다.",
+        "- 찾기의 결과에서 보드는 작은 판, 카드는 종이 한 장, 펴 놓지 않은 보드의 카드는 서류철에 꽂힌 종이, 대화는 오간 말이 좌우로 놓인 종이다. 종이는 모두 같은 배율이고, 웹이나 요청처럼 종이가 없는 결과는 글만 있다. 짚거나 위아래 화살표로 간 결과만 책상에서 드러나고 글자를 치는 것만으로는 드러나지 않는다.",
+        "- 복구 기록과 보드 버전 기록의 한 시점은 그때의 책상이나 보드다. 지금과 다른 종이(없어진 것, 옮긴 것, 내용이 바뀐 것)에만 회색 선이 있고 쌓임만 바뀐 것은 세지 않는다. 시점을 고르면 지금과 그때가 같은 배율로 나란히 놓이고 되돌리는 단추는 돌아올 그림 아래에 있다. 적힌 글은 줄 길이로만 보인다. 저장본은 눈에 보이는 줄만 차례로 읽고, 읽지 못한 시점은 빈 책상이다.",
+        "- 책상을 바꾸는 물음은 누르기 전에 그림으로 보인다. 책상 빠른 정리는 지금과 적용한 뒤를, 저장하지 않은 보드를 닫을 때는 지금과 저장된 모습을, 다른 곳에서 바뀐 보드는 내 것과 최신 버전을 나란히 놓고, 보드를 지울 때는 그 보드의 작은 판을 보인다. 나에게만 반영된다는 것이나 되돌릴 수 없다는 것처럼 그림이 말하지 못하는 사실은 화면에 글로 남긴다. 명령 실행, 네트워크, 다른 앱, 계획의 승인은 글로만 묻고, 그림을 만들지 못해도 물음은 그대로 나온다.",
+        "- 미니맵은 책상 전체를 그린 작은 판이다. 창에 보이는 곳이 밝고, 그 안쪽 어디를 끌어도 화면이 옮겨 간다. 이름은 짚거나 초점이 온 보드만 보인다. 보드 작업 메뉴는 `저장`, `보드 대화`, `보드 닫기`를 펴 두고 나머지는 `더 보기` 안에 같은 차례로 둔다. 공유 보드의 짧은 메뉴는 접지 않는다.",
+        "- 아무것도 두지 않은 옆 공간은 점선 자리 하나와 그 아래 종이 넷이다. 책상에서 카드를 들면 자리가 그 카드의 크기가 되고, 옆 공간 어디에 놓아도 그 자리에서 펴지며 책상은 보던 자리 그대로다. 드는 동안의 Esc는 카드만 제자리로 돌려놓는다. 종이는 한 번 눌러 옆에 두는 것이라, 책상에 있는 카드는 지금 모습으로, 아직 없는 것은 점선 빈 종이로 보인다. 이미 카드가 있는 옆 공간은 전과 같다.",
+        "- 활동 기록은 Agent가 볼 자료를 책상에서 부르는 이름(카드의 제목이나 글의 첫 줄, 파일 이름, 보드 이름)으로 말한다. 종류와 점수는 보이지 않고, 이미 치운 카드는 `지금은 없는 카드`다.",
+        "- 그림의 폭은 CSS가 아니라 `BOARD_MINI_SIZES`에서 정한다. CSS에서 SVG에 규칙을 걸 때는 선택자 앞에 `*|*`를 붙인다."
+      ],
+      "links": [
+        "rule/desk-experience",
+        "rule/virtual-rendering-boundary",
+        "rule/design-p7-show-real-state"
+      ],
+      "sources": [
+        {
+          "path": "apps/firefox-ui-demo/docs/design/VIRTUAL_DESIGN.md",
+          "headings": [
+            "라운드 2026-12-29 그림으로 읽히는 책상"
+          ],
+          "sha256": "342a952116b0678c888f0541072a0d98b851a7632cefc85ab6470194c54acd6f"
+        }
+      ]
+    },
+    {
+      "id": "protocol/desk-first-use-touches",
+      "kind": "protocol",
+      "area": "design",
+      "rankTier": 4,
+      "docStatus": "Locked",
+      "title": "점선 자리와 체크 칸이 뜻하는 것, 적던 메모로 돌아가기",
+      "readWhen": "메모의 글 칸, 끝난 일의 체크 칸, 적던 자리로 돌아오는 커서, 닫은 카드가 돌아올 자리의 점선, 덮인 메모가 비치는 모양, 이름 없는 메모, 파일 카드의 이름과 좁은 카드의 파일 목록, AI가 기다린다는 알림, 보드와 이음의 이름, 화면 밖 카드 알림을 고칠 때",
+      "aliases": [
+        "빈 메모",
+        "덮인 메모",
+        "EGDeskMemoReturn",
+        "EGDeskReopenPreview",
+        "EGDeskSeeThrough"
+      ],
+      "summary": "점선 테두리는 곧 무엇이 올 자리, 체크 칸은 했다와 안 했다를 뜻한다. 설명 글과 새 단추 없이 모양과 이름으로 알린다.",
+      "fileGlobs": [
+        "apps/firefox-ui-demo/overlay/resources/EGDeskMemoReturn.sys.mjs",
+        "apps/firefox-ui-demo/overlay/resources/EGDeskReopenPreview.sys.mjs",
+        "apps/firefox-ui-demo/overlay/resources/EGDeskSeeThrough.sys.mjs",
+        "apps/firefox-ui-demo/overlay/resources/EGDeskMemoState.sys.mjs"
+      ],
+      "pairedTests": [
+        "apps/firefox-ui-demo/scripts/egdesk-memo-return.test.mjs",
+        "apps/firefox-ui-demo/scripts/egdesk-reopen-preview.test.mjs",
+        "apps/firefox-ui-demo/scripts/egdesk-see-through.test.mjs",
+        "apps/firefox-ui-demo/scripts/egdesk-r1225-memo-done.test.mjs"
+      ],
+      "body": [
+        "- 점선 테두리는 지금 있는 물건의 테두리에 쓰지 않고, 체크 칸은 닫기, 지우기, 여는 단추에 쓰지 않는다. 끝난 일은 × 곁이 아니라 메모 글 아래의 체크 칸이고 다시 누르면 돌아온다. 펼친 메모에서는 글과 체크 칸이 제 높이를 지키고 답글이 그 아래에서 시작한다.",
+        "- 메모의 글 칸은 손이 오거나 고른 동안 밝은 종이로 드러난다. 카드 머리는 띠 전체가 손잡이다. 적다가 떠난 메모의 머리를 끌지 않고 누르면 커서가 적던 자리로 돌아온다. 글 칸 아래나 옆의 빈 종이를 누르면 글 끝에 놓인다(답글이 펼쳐진 메모의 가장자리는 빼고). 한글은 커서가 이미 서 있는 칸에서만 첫 글자부터 조합되므로 칠 때가 아니라 누를 때 놓는다.",
+        "- 처음 누른 메모, 끝난 메모, 접힌 메모의 머리는 카드만 집는다. 커서가 글에 있을 때 머리를 한 번 더 누르면 카드를 다루는 것이라 Delete가 카드를 닫는다.",
+        "- ×에 손이 오면 돌아올 단추의 자리가, `다시 열기`에 손이 오면 카드가 돌아올 자리와 메모의 글이 점선으로 보인다. 적는 동안 덮인 카드에 손을 0.2초 두면 겹친 부분의 메모만 비친다. 둘 다 그림일 뿐 좌표, 크기, 쌓임을 바꾸지 않는다.",
+        "- 이름 없는 메모는 번호 대신 첫 줄로 부르고 글이 없으면 `빈 메모`다.",
+        "- 12월 31일 구현에서 ‘AI가 놓음’은 카드를 새로 펼친 쪽을 말한다. 글쓴이를 판정하지 않는다. 옮긴 카드, 다시 연 카드, 어느 쪽인지 모르는 옛 기록에는 붙이지 않는다.",
+        "- 항목까지 세 열 이하인 짧은 표는 낱말이 잘리지 않을 때만 열 폭을 96px까지 줄인다. 기억 지도가 화면 밖에 있으면 ‘보기’를 눌러 이동하고, 상세 목록에서 남은 관계를 넘긴다.",
+        "- 파일을 펼친 카드의 이름은 그 파일의 이름이고 폴더 이름은 그 뒤에 작게 선다. 접거나 멀리서 볼 때, 찾기와 작은 판에서도 같다. 좁은 카드는 고르기 전까지 목록이, 고른 뒤에는 글이 쓴다. 목록은 `이 폴더에서 찾기`나 `다른 폴더 열기`에 손을 0.2초 두거나 초점이 오면 글 위로 나오고, 고르거나 떠나면 들어간다. 좁은 카드와 옆 칸에서 찾은 것은 그 목록 자리에 놓이고, 찾기를 닫으면 목록이 돌아온다.",
+        "- AI가 기다린다는 위쪽 알림은 무엇을 허락하거나 골라 달라는지 그대로 적고, 길면 둘째 줄로 잇는다. 손이나 초점이 오면 그 물음이 나온 보드와 함께 보는 카드가 책상과 왼쪽 줄에서 드러나고, 누르면 그 물음이 열린다. 나를 기다리는 보드로 가도 나오고, 물음이 이미 보이면 나오지 않는다.",
+        "- 위쪽에는 지금 보는 보드의 이름만 있고, 함께 보이는 보드는 거기에 손을 두면 나온다. 왼쪽 줄의 긴 보드 이름은 둘째 줄로 잇고, 이음의 이름은 손이나 초점이 오면 끝까지 펴지며 손이 이름표에 있는 동안 이웃 카드의 크기 조절 가장자리가 비켜 양 끝 단추까지 닿는다. 기억 지도의 개념은 우리말 이름으로 보이고 원래 이름은 점의 설명과 찾기에 있다.",
+        "- 화면 밖 카드 알림은 책상을 옮기다 멈출 때마다 아직 못 본 것만 다시 센다. 접었던 보드를 펼 때 통째로 덮일 카드는 보드 위에 남는다."
+      ],
+      "links": [
+        "rule/desk-experience",
+        "rule/design-p17-visible-result",
+        "rule/virtual-rendering-boundary"
+      ],
+      "sources": [
+        {
+          "path": "apps/firefox-ui-demo/docs/design/VIRTUAL_DESIGN.md",
+          "headings": [
+            "라운드 2026-12-30 처음 만지는 사람"
+          ],
+          "sha256": "8147086c80b7594cc66a7549cec584efbb9c25b1fcd2785efd3c1e336c0b1a9b"
+        }
+      ]
+    }
+  ]
+}

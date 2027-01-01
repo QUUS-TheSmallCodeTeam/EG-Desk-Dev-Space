@@ -25,6 +25,132 @@ function sendJson(res, status, payload) {
   res.end(data)
 }
 
+test('책상에서 위키의 개념과 이웃을 ID 그대로 지정하며 모호한 요청은 열지 않는다', () => {
+  const item = { kind: 'ontology', subjectId: 'egdesk.card', relatedId: 'source.ref' }
+  const read = (items, extra = {}) => validateDeskArrangePayload({ openCards: items, ...extra })
+  const schema = DESK_MCP_TOOLS.find(t => t.name === 'desk_arrange').inputSchema.properties.openCards
+  assert.ok(schema.items.properties.kind.enum.includes('ontology'))
+  const req = read([{ ...item, text: 'omit', url: 'about:blank', profileId: 'other', graph: {} }], { dryRun: true })
+  assert.equal(req.ok, true)
+  assert.equal(req.payload.dryRun, true)
+  assert.deepEqual(req.payload.openCards, [item])
+  assert.equal(read([{ kind: 'ontology', subjectId: '지식.카드' }]).ok, true)
+  assert.equal(read([item, item]).ok, false)
+  assert.equal(read([item], { dryRun: 'false' }).ok, false)
+  assert.equal(read([...Array(8).fill({ kind: 'memo', text: 'A' }), item]).ok, false)
+  for (const subjectId of ['', undefined, {}, true, 'source.ref', ' egdesk.card', 'x/../z', 'a\n', '__proto__', 'prototype', 'constructor', 'x'.repeat(161)]) {
+    assert.equal(read([{ ...item, subjectId }]).ok, false)
+  }
+  for (const relatedId of [null, '', 'a b', 0, 'x#y', 'egdesk.card']) assert.equal(read([{ ...item, relatedId }]).ok, false)
+})
+
+test('이전 브리지도 실시간 가림 표시가 있을 때만 카드 위치에 주의를 붙인다', async () => {
+  let snapshot
+  const server = createDeskMcpServer({ env: {}, fetchImpl: async () => Response.json(snapshot) })
+  const inspect = async () => JSON.parse((await server.callTool('desk_inspect')).content[0].text)
+  const cards = [{ id: 'full', inView: true, seenPart: 1 }]
+  const covered = { ok: true, live: true, cards, ontologyMapObstruction: 'window-dialog' }
+  for (const extra of [{}, { emptyPlaces: [], topography: { existingArtifacts: cards } }]) {
+    snapshot = { ...covered, ...extra, visibleCards: cards, visibleCardsCount: 5,
+      visibleCardsOmitted: 4, visibleCardsTruncated: true }
+    const seen = await inspect()
+    assert.equal(seen.visibleCardsRead, false)
+    assert.deepEqual(seen.screenEvidence, { source: 'obstructed', image: false })
+    assert.match(seen.note, /inView.*seenPart/)
+    assert.ok(Object.keys(seen).indexOf('note') < Object.keys(seen).indexOf('cards'))
+    assert.equal(seen.visibleCards, undefined)
+    assert.equal(seen.visibleCardsCount, undefined)
+    assert.equal(seen.visibleCardsOmitted, undefined)
+    assert.equal(seen.visibleCardsTruncated, undefined)
+    assert.deepEqual(seen.cards, cards)
+    assert.equal(seen.topography?.existingArtifacts, undefined)
+  }
+  for (const patch of [{ live: false }, { live: false, vpcBrokered: true }, { ontologyMapObstruction: 'unknown' },
+    { ontologyMapObstruction: ['window-dialog'] }, { ontologyMapObstruction: 'constructor' }]) {
+    snapshot = { ...covered, ...patch }
+    assert.deepEqual(await inspect(), snapshot)
+  }
+})
+
+test('지도와 메모를 같이 열 때 구버전, 저장본, 공유 보드에는 일부도 보내지 않는다', async () => {
+  const args = { openCards: [{ kind: 'memo', text: '관계 확인' }, { kind: 'ontology', subjectId: 'egdesk.card' }] }
+  const actions = []
+  let snapshot
+  const server = createDeskMcpServer({ env: {}, fetchImpl: async (url, opts) => {
+    actions.push([opts.method, new URL(url).pathname])
+    return Response.json(opts.method === 'GET' ? snapshot : { ok: true })
+  } })
+  for (const [data, expected] of [
+    [{ live: true }, 'ONTOLOGY_MAP_UNSUPPORTED'],
+    [{ live: true, ontologyMapVersion: 1 }, 'ONTOLOGY_MAP_UNSUPPORTED'],
+    [{ live: true, capabilities: { ontologyMap: '1' } }, 'ONTOLOGY_MAP_UNSUPPORTED'],
+    [{ live: false, capabilities: { ontologyMap: 1 } }, 'DESK_SURFACE_OFFLINE'],
+    [{ live: false, vpcBrokered: true }, 'ONTOLOGY_UNAVAILABLE'],
+  ]) {
+    snapshot = { ok: true, ...data }
+    const reply = await server.callTool('desk_arrange', args)
+    assert.equal(reply.isError, true)
+    assert.equal(JSON.parse(reply.content[0].text).code, expected)
+    assert.deepEqual(actions.splice(0), [['GET', '/v1/desk/inspect']])
+  }
+  snapshot = { ok: true, live: true, capabilities: { ontologyMap: 1 } }
+  assert.equal((await server.callTool('desk_arrange', args)).isError, undefined)
+  assert.deepEqual(actions.splice(0), [['GET', '/v1/desk/inspect'], ['POST', '/v1/desk/arrange']])
+  snapshot = { ok: true, live: true }
+  assert.equal((await server.callTool('desk_arrange', args)).isError, true)
+  assert.deepEqual(actions.splice(0), [['GET', '/v1/desk/inspect']])
+  assert.equal((await server.callTool('desk_arrange', { openCards: [args.openCards[0]] })).isError, undefined)
+  assert.deepEqual(actions, [['POST', '/v1/desk/arrange']])
+})
+
+test('배치 요청에서 보낼 수 없는 것은 말없이 빼지 않고 까닭을 답한다', () => {
+  const many = (count, make) => Array.from({ length: count }, (_, i) => make(i))
+  const place = i => ({ cardId: `card-${i}`, x: i, y: i }), frame = i => ({ cardIds: [`card-${i}`] }), memo = i => ({ kind: 'memo', text: `${i}` })
+  const read = validateDeskArrangePayload
+  const { placements, frames, openCards } = DESK_MCP_TOOLS.find(t => t.name === 'desk_arrange').inputSchema.properties
+  const limits = [placements.maxItems, frames.maxItems, frames.items.properties.cardIds.maxItems, openCards.maxItems]
+  assert.deepEqual(limits, [32, 16, 32, 8], 'the AI is told the limits it is held to')
+  const full = read({ placements: many(32, place), frames: many(16, frame), openCards: many(8, memo) })
+  assert.deepEqual([full.payload.placements.length, full.payload.frames.length, full.payload.openCards.length], [32, 16, 8])
+  assert.equal(read({ frames: [{ cardIds: many(32, i => `card-${i}`) }] }).payload.frames[0].cardIds.length, 32)
+  for (const [body, reason] of [
+    [{ placements: many(33, place) }, 'too-many-placements'],
+    [{ frames: many(17, frame) }, 'too-many-frames'],
+    [{ frames: [{ cardIds: many(33, i => `card-${i}`) }] }, 'too-many-frame-cards'],
+    [{ openCards: many(9, memo) }, 'too-many-open-cards'],
+    [{ placements: [place(1), { id: 'card-2', x: 5, y: 5 }] }, 'invalid-placement'],
+    [{ placements: [place(1), { cardId: 'card-2' }] }, 'invalid-placement'],
+    [{ placements: [place(1), 'card-2'] }, 'invalid-placement'],
+    [{ frames: [{ action: 'collapse', subjectId: 'subject' }] }, 'frame-target-required'],
+    [{ frames: [{ action: 'bind', frameId: 'frame-1' }] }, 'frame-target-required'],
+    [{ openCards: [{ kind: 'file', path: 'notes.md' }] }, 'invalid-file-card'],
+    [{ openCards: [{ kind: 'terminal' }] }, 'invalid-open-card'],
+  ]) {
+    const reply = read(body)
+    assert.deepEqual([reply.ok, reply.reason, /[가-힣]/.test(reply.error)], [false, reason, true], JSON.stringify(body).slice(0, 80))
+  }
+  assert.equal(read({ placements: [{ cardId: 'card-1', width: 400 }], frames: [{ action: 'unbind', cardId: 'card-1' }] }).ok, true)
+})
+
+test('마지막 변경 응답에서 받은 값만 단독으로 되돌림에 쓸 수 있다', () => {
+  const undoReceipt = '79a1e042-253f-4b8f-8f4c-c5cc83bb2d43'
+  assert.deepEqual(validateDeskArrangePayload({ undoReceipt }), { ok: true, payload: { undoReceipt } })
+  for (const bad of ['', null, true, 'ugrp-old', [], undoReceipt + ' ']) {
+    assert.equal(validateDeskArrangePayload({ undoReceipt: bad }).ok, false)
+  }
+  assert.equal(validateDeskArrangePayload({ undoReceipt, placements: [] }).ok, false)
+  assert.equal(validateDeskArrangePayload({ undoReceipt, dryRun: true }).ok, false)
+})
+
+test('카드 내용을 바꾸는 데에는 대상 ID만 쓰고 배치 요청을 섞지 않는다', () => {
+  const request = { kind: 'widget', targetCardId: 'egd-widget-card-2', spec: { widgetType: 'compare' } }
+  assert.equal(validateDeskAnnotatePayload(request).payload.targetCardId, request.targetCardId)
+  for (const extra of [{ targetCardId: 'wrong/id' }, { id: 'new-card' }, { geometry: {} }, { placementIntent: {} },
+    { kind: 'highlight', label: '검토', geometry: { x: 0, y: 0 } }]) {
+    assert.equal(validateDeskAnnotatePayload({ ...request, ...extra }).ok, false)
+  }
+})
+
 test('Desk HTTP validators enforce Anti-Text-Dump and No-Decorative-Arrow contracts', () => {
   // No decorative unlabeled arrow
   const noLabel = validateDeskConnectPayload({ from: 'card-a', to: 'card-b', label: '' })
@@ -38,6 +164,24 @@ test('Desk HTTP validators enforce Anti-Text-Dump and No-Decorative-Arrow contra
   const okConn = validateDeskConnectPayload({ from: 'card-a', to: 'card-b', label: '정산 근거', state: 'active' })
   assert.equal(okConn.ok, true)
   assert.equal(okConn.payload.label, '정산 근거')
+  assert.equal(okConn.payload.kind, 'causal')
+  const longId = 'conn-frame-' + 'a'.repeat(96) + '-frame-' + 'b'.repeat(96)
+  for (const action of ['update', 'remove']) {
+    assert.equal(validateDeskConnectPayload({ action, id: longId, kind: 'flow' }).payload.id, longId)
+    for (const id of [longId + 'x', 'link?', null, []]) {
+      assert.equal(validateDeskConnectPayload({ action, id, kind: 'flow' }).ok, false)
+    }
+  }
+  for (const kind of ['reference', 'flow', 'deliverable', 'causal']) {
+    const justKind = validateDeskConnectPayload({ action: 'update', id: 'link', kind })
+    assert.deepEqual(justKind.payload.patch, { kind })
+    const together = validateDeskConnectPayload({ action: 'update', id: 'link', label: '정산 근거', state: 'done', kind })
+    assert.deepEqual(together.payload.patch, { label: '정산 근거', state: 'done', kind })
+  }
+  for (const kind of ['unknown', null, {}, '']) {
+    assert.equal(validateDeskConnectPayload({ from: 'card-a', to: 'card-b', label: '정산 근거', kind }).ok, false)
+    assert.equal(validateDeskConnectPayload({ action: 'update', id: 'link', state: 'done', kind }).ok, false)
+  }
 
   // Rejects legacy hero text dump
   const hero = validateDeskAnnotatePayload({ kind: 'widget', spec: { widgetType: 'hero', title: '보고' } })
@@ -350,13 +494,19 @@ test('Desk HTTP security boundaries: route allowlist, internal guard, transport 
   const rValid = {}
   await onlineHandler({
     method: 'POST',
-    _body: { requestId: lastEvent.requestId, transportId: 'trans-win-1', ok: true, result: { ok: false, live: false, cards: [{ id: 'c1' }] } },
+    _body: { requestId: lastEvent.requestId, transportId: 'trans-win-1', ok: true, result: {
+      ok: false, live: false, cards: [{ id: 'c1' }], ontologyMapObstruction: 'window-dialog',
+      visibleCardsRead: true, screenEvidence: { source: 'desk_inspect', image: true },
+    } },
   }, rValid, new URL('http://127.0.0.1:39218/v1/desk/respond'))
   assert.equal(rValid.data.accepted, true)
   await pInspect
   assert.equal(rInspect.status, 200)
   assert.equal(rInspect.data.ok, true)
   assert.equal(rInspect.data.live, true)
+  assert.equal(rInspect.data.ontologyMapObstruction, undefined)
+  assert.equal(rInspect.data.visibleCardsRead, undefined)
+  assert.equal(rInspect.data.screenEvidence, undefined)
 
   // Invalid error status 99999 clamped to 400 (no ERR_HTTP_INVALID_STATUS_CODE crash)
   const rErr = {}

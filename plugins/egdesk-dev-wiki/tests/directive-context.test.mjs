@@ -782,6 +782,43 @@ test('마감 질문과 부정, 다른 사람의 작업, 인용과 예약은 이 
   })
 })
 
+const finishOrders = ['끝내줘', '끝내 주세요', '마쳐줘', '해줘', '완료해줘', '마무리해 줘', '완성해줘']
+const expiredDeadline = Object.freeze({ ...activeDeadline, until: '2026-12-26T15:45:00.000Z' })
+const withdrawnDeadline = Object.freeze({ ...activeDeadline, until: null, remaining: null })
+
+test('날짜와 시각이 분명하면 할 일을 따로 말하지 않은 끝내 달라는 말도 새 마감이 되고 지난 잔량은 되살리지 않는다', () => {
+  const until = '2026-12-27T09:00:00.000Z'
+  for (const order of finishOrders) {
+    for (const lead of ['', '그럼 ', '한국 시각 ']) {
+      const prompt = lead + '오늘 오후 6시까지 ' + order
+      for (const current of [null, expiredDeadline, withdrawnDeadline]) {
+        assert.deepEqual(deadline(prompt, current), { kind: 'set', until, remaining: null }, prompt)
+      }
+      assert.deepEqual(deadline(prompt, activeDeadline), { kind: 'set', until, remaining: 42 }, prompt)
+    }
+  }
+  assert.deepEqual(deadline('오늘 오후 6시까지만 해줘. 인원은 그대로.', expiredDeadline), { kind: 'set', until, remaining: null })
+  assert.deepEqual(deadline('오늘 오후 6시까지 남은 15% 다 써서 끝내줘', expiredDeadline), { kind: 'set', until, remaining: 15 })
+})
+
+test('끝내 달라는 말도 날짜나 오전·오후가 없거나 지난 시각이면 되묻고 직접 지시가 아니면 마감으로 읽지 않는다', () => {
+  for (const current of [null, expiredDeadline]) {
+    for (const order of finishOrders) {
+      for (const when of ['6시', '오후 6시', '오늘 6시', '내일', '오늘 저녁 6시', '오늘 오전 1시', '12월 26일 오후 6시', '같은 날 오후 6시']) {
+        assert.deepEqual(deadline(when + '까지 ' + order, current), { kind: 'clarify' }, when + '까지 ' + order)
+      }
+    }
+    assert.deepEqual(deadline('오늘 오후 6시까지 그거 끝내줘', current), { kind: 'clarify' })
+    for (const prompt of [
+      '오늘 오후 6시까지 끝내줘?', '오늘 오후 6시까지 끝내줄 수 있어?', '오늘 오후 6시까지 끝내지 마',
+      '오늘 오후 6시까지 끝내면 알려줘', '승인되면 오늘 오후 6시까지 끝내줘', '오늘 오후 6시까지 끝내야 해',
+      '내가 오늘 오후 6시까지 끝낼게.', '다른 작업자에게 오늘 오후 6시까지 끝내줘', '작업자에게 오늘 오후 6시까지 마무리해 달라고 전달해줘',
+      '“오늘 오후 6시까지 끝내줘”라고 했어.', '> 오늘 오후 6시까지 끝내줘', '오늘 오후 6시까지 끝내도록 예약해줘',
+      '[T3 Code: scheduled task]\n오늘 오후 6시까지 끝내줘',
+    ]) assert.equal(deadline(prompt, current), null, prompt)
+  }
+})
+
 // 한국 시각으로 6월 9일 밤에 마감을 정하고 10일 새벽에 복구한다.
 const recoveryNow = Date.parse('2025-06-09T18:00:00.000Z')
 const goalInput = Object.freeze({ at: '2025-06-09T14:40:00.000Z', text: '내일 오전 11시까지 남은 27%를 모두 써서 표본 도감 완성해 줘.' })
@@ -814,6 +851,16 @@ test('복구할 때 마감 시각만 고치면 잔량을 유지하고 새 목표
   assert.deepEqual(resolveMissingConditions([goalInput, replacement], recoveryNow), {
     deadline: { at: replacement.at, until: '2025-06-10T07:00:00.000Z', remaining: null },
   })
+})
+
+test('복구할 때 앞 마감이 지난 뒤에 끝내 달라고 한 시각도 새 마감으로 읽고 앞 잔량은 옮기지 않는다', () => {
+  const finish = laterInput('오늘 오후 4시까지 끝내 줘.')
+  const passed = { at: '2025-06-09T15:00:00.000Z', text: '오늘 오전 1시까지 남은 27% 다 써서 색인 정리해.' }
+  for (const inputs of [[finish], [passed, finish]]) {
+    assert.deepEqual(resolveMissingConditions(inputs, recoveryNow), {
+      deadline: { at: finish.at, until: '2025-06-10T07:00:00.000Z', remaining: null },
+    })
+  }
 })
 
 test('철회한 조건만 빼고 Fast와 소진 뒤 전환 지시로 이전 Standard나 사용 권한을 복구하지 않는다', () => {

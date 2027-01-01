@@ -1,0 +1,10 @@
+[
+  {
+    "query": "프레임 두 개가 겹치는 곳에 파일 카드를 놓으면 어디에 들어가?",
+    "page": "protocol/entity-frame-drop-geometry"
+  },
+  {
+    "query": "프레임 이름이나 사실 수를 기억 쪽에서 고치면 책상 배치도 같이 덮어 써?",
+    "page": "protocol/entity-frame-ontology-sync"
+  }
+]

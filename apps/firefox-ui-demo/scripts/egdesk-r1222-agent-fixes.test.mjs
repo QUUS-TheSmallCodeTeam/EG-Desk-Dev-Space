@@ -4,7 +4,7 @@ import { readFileSync } from 'node:fs';
 import { createLayoutHistory } from '../overlay/resources/EGDeskCanvasLayout.sys.mjs';
 
 const source = readFileSync(new URL('../overlay/JS/eg-desk-surface.uc.js', import.meta.url), 'utf8');
-const block = (a, b) => source.slice(source.indexOf(a), source.indexOf(b, source.indexOf(a)));
+const block = (a, b) => { const at = source.indexOf(a), end = source.indexOf(b, at); assert.ok(at >= 0 && end > at, a); return source.slice(at, end); };
 
 test('Agent undo and redo use saved sizes, but a later human move or resize still invalidates history', () => {
   const before = { x: 3100, y: 2200, width: 252, height: 155 };
@@ -48,7 +48,7 @@ test('Retrying a card id cannot create a second memo or widget or enter history'
   const occupied = {id:'kept',isConnected:true};
   let writes = 0;
   const execute = Function('state','document','isDeskCanvasCard','spawnMemoCard','VisualWidgets',
-    block('function executeDeskToolCommand(op, payload = {}) {', "    if (op === 'audit_visual') {") + '} return executeDeskToolCommand;')(
+    block('function executeDeskToolCommand(', "    if (op === 'audit_visual') {") + '} return executeDeskToolCommand;')(
       {recordAtomicUndoGroup:()=>writes++}, { getElementById:id=>id==='kept'?occupied:null }, n=>n===occupied,
       ()=>{writes++;return null;}, {validateVisualWidgetSpec:()=>({ok:false})});
   for(const kind of ['memo','widget']) {
