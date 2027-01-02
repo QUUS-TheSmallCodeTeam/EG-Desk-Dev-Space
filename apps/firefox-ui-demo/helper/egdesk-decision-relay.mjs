@@ -52,7 +52,7 @@ const FIELDS = Object.freeze({
   body: ['pages', 'earlierMessages', 'previousAnswer', 'replyingTo', 'latestMessage', 'replies'],
   delegate: ['pages', 'work'],
   plan: ['pages', 'works'],
-  turn: ['turnNo', 'pieces', 'previousAnswer', 'replyingTo', 'latestMessage', 'topicMessages'],
+  turn: ['turnNo', 'pieces', 'previousAnswer', 'replyingTo', 'latestMessage', 'topicMessages', 'topicTree', 'turnPairs'],
   review: ['latestMessage', 'paragraphs', 'rules', 'earlierMessages', 'background', 'at', 'terms', 'previousAnswer'],
   asked: ['cards', 'said', 'waiting', 'at'],
 })
@@ -152,6 +152,16 @@ function readBody(body, limits) {
     })
     if (!out.pieces.some(piece => piece.kind === 'own')) throw invalid()
     out.topicMessages = body.topicMessages === undefined ? [] : readList(body.topicMessages, 20, text => older(text, limits.earlierText))
+    out.topicTree = body.topicTree === undefined ? [] : readList(body.topicTree, 10, item => {
+      if (!isObject(item) || typeof item.id !== 'string' || !PAGE_ID.test(item.id)) throw invalid()
+      const parent = item.parent === null || item.parent === undefined ? null : (typeof item.parent === 'string' && PAGE_ID.test(item.parent) ? item.parent : null)
+      return { id: item.id, parent, summary: older(item.summary ?? '', 200) }
+    }).filter(item => item.summary)
+    out.turnPairs = body.turnPairs === undefined ? [] : readList(body.turnPairs, 10, item => {
+      if (!isObject(item) || !Number.isInteger(item.n) || item.n < 1 || item.n > 1_000_000) throw invalid()
+      const topic = typeof item.topic === 'string' && PAGE_ID.test(item.topic) ? item.topic : ''
+      return { n: item.n, topic, user: older(item.user ?? '', 240), final: older(item.final ?? '', 240) }
+    }).filter(item => item.user)
     return out
   }
   out.earlierMessages = body.earlierMessages === undefined ? [] : readList(body.earlierMessages, limits.earlier, text => older(text, limits.earlierText)).filter(Boolean)
@@ -176,13 +186,22 @@ function questionsFor(ask, limits) {
   if (ask.stage === 'turn') {
     const { turnNo, pieces, latestMessage, replyingTo } = ask
     const topicMessages = ask.topicMessages
+    const topicTree = ask.topicTree ?? []
+    const turnPairs = ask.turnPairs ?? []
     const previousAnswer = ask.previousAnswer?.trim() ? ask.previousAnswer : undefined
     const mixed = pieces.some(piece => piece.kind !== 'own')
+    const treeChoices = topicTree.length ? {
+      ...Object.fromEntries(topicTree.flatMap(item => [[`existing:${item.id}`, `Continue or return to topic ${item.id}`], [`split:${item.id}`, `Split a child sub-topic under ${item.id}`]])),
+      separate: 'Start an independent separate topic',
+      none: 'Uncertain or insufficient context (abstain)',
+    } : null
     const questions = [
       yesNo('fix_turn', `${FIX}\n${JSON.stringify({ earlierMessages: [], ...filled({ previousAnswer, replyingTo }), latestMessage })}`),
       yesNo('miss_1', `말 ${turnNo}가, AI가 이미 알았어야 하거나 했어야 할 것을 놓쳤다고 알려 주는가${mixed ? '\nquote와 pasted는 새 말이 아니므로 판정에서 뺀다.' : ''}`),
       ...(topicMessages.some(Boolean) ? [choice('topic', 'Choose the earliest prior message on the same subject as fresh. Choose new if fresh starts a different subject. If uncertain, keep the latest prior subject.',
         { ...Object.fromEntries(topicMessages.flatMap((message, i) => message ? [[`n${i}`, '']] : [])), new: 'Fresh starts a different subject' })] : []),
+      ...(treeChoices ? [choice('tree_route', 'Route fresh into the topic tree: continue/return to an existing topic, split a child topic under a parent, start a separate topic, or abstain if unclear.', treeChoices)] : []),
+      ...turnPairs.map(pair => yesNo(`tree_need_${pair.n}`, `Is prior turn ${pair.n} (${pair.user}) required to answer fresh accurately?`)),
       ...(previousAnswer ? [
         yesNo('miss_2', MISS_2), yesNo('miss_3', MISS_3),
         choice('react_kind', `${reading(turnNo)}What kind of reaction to the assistant does it show?`, REACTION_KINDS),
@@ -191,11 +210,18 @@ function questionsFor(ask, limits) {
       ] : []),
     ]
     return {
-      questions, input: { ...filled({ previousAnswer, replyingTo, topicMessages }), fresh: { no: turnNo, pieces } },
+      questions, input: { ...filled({ previousAnswer, replyingTo, topicMessages, topicTree, turnPairs }), fresh: { no: turnNo, pieces } },
       read: probabilities => ({ turn: {
         fix: probabilities.fix_turn.yes, miss1: probabilities.miss_1.yes, miss2: probabilities.miss_2?.yes ?? null, miss3: probabilities.miss_3?.yes ?? null,
         kind: probabilities.react_kind ?? null, strength: probabilities.react_strength ?? null, blame: probabilities.react_blame ?? null,
         ...(probabilities.topic && { topic: Object.entries(probabilities.topic).reduce((best, next) => next[1] > best[1] ? next : best)[0] }),
+        ...(probabilities.tree_route && (() => {
+          const ranked = Object.entries(probabilities.tree_route).sort((a, b) => b[1] - a[1])
+          const top = ranked[0], second = ranked[1]
+          const chosen = top && top[0] !== 'none' && top[1] >= 0.5 && top[1] > (second?.[1] ?? 0) ? top[0] : 'abstain'
+          return { topicRoute: chosen }
+        })()),
+        ...(turnPairs.length && { topicNeed: turnPairs.filter(pair => (probabilities[`tree_need_${pair.n}`]?.yes ?? 0) >= 0.65).map(pair => pair.n) }),
       } }),
     }
   }
