@@ -18,8 +18,8 @@ const quote = value => '"' + value.replace(/["\\$`]/g, '\\$&') + '"'
 const toolMatcher = [
   ...['Bash', 'Read', 'Write', 'Edit', 'Glob', 'Grep', 'Agent', 'Task', 'Workflow', 'apply_patch', 'exec_command', 'functions[.]exec', 'local_shell', 'shell',
     'spawn_agent', 'followup_task', 'request_user_input', 'AskUserQuestion', 'update_plan', 'TodoWrite',
-    'read_file', 'edit_file', 'write_file', 'run_command', 'invoke_subagent', 'todo_write'],
-  '.*(?:[Pp]lan|[Uu]ser[Ii]nput|[Uu]ser_[Ii]nput|[Qq]uestion).*', 'mcp[_]+t3[-_]code.*(?:delegate_task|t3_thread_send|create_threads|t3_thread_launch|tool_call|followup_task|pull_request_(?:merge|create|update))',
+    'read_file', 'edit_file', 'write_file', 'run_command', 'invoke_subagent', 'todo_write', 'call_mcp_tool'],
+  '.*(?:[Pp]lan|[Uu]ser[Ii]nput|[Uu]ser_[Ii]nput|[Qq]uestion).*', 'mcp[_]+t3[-_]code.*(?:delegate_task|t3_thread_send|create_threads|t3_thread_launch|tool_call|followup_task|pull_request_(?:merge|create|update))', 'mcp[_]+egdesk(?:[_]+|[.])egdesk',
 ].join('|')
 // 위키의 둘째 덩이를 받는 Claude 전용 짝 훅. 이 말이 빠지면 같은 명령이 둘이 되어 Claude가 하나만 돌린다.
 const PART = ' context-part'

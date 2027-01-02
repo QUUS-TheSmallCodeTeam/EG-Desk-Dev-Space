@@ -43,7 +43,7 @@ export const SERVER_MODULES = [
   'bin/egdesk-dev-wiki.mjs',
   ...[
     'mcp-server', 'schema', 'sanitizer', 'spoken-secret', 'store', 'corrections', 'indexer', 'readers',
-    'capability-evidence', 'ontology-context', 'dev-space', 'resource-guidance', 'selector', 'formatter', 'page-editions', 'page-hiding', 'evidence-check',
+    'capability-evidence', 'ontology-context', 'pov-firewall', 'fresh-eyes', 'dev-space', 'resource-guidance', 'selector', 'formatter', 'page-editions', 'page-hiding', 'evidence-check',
     'bridge-client', 'conversation', 'talk-before', 'feedback-tracker', 'fix-requests', 'selector-decision', 'decision-ledger', 'decision-trouble', 'editor-trouble', 'many-writes', 'now-facts', 'usage-left', 'speech-pieces', 'answer-check', 'handed-over', 'assigned-work', 'machine-text', 'writing-request', 'screen-request', 'same-question', 'directive-context',
     'team-service', 'team-transport', 'team-connection', 'team-signal', 'team-decision', 'team-direct-input', 'team-command-state', 'team-conversation', 'team-notice', 'team-relations', 'team-resting', 'team-wake', 'team-seen-commit', 'team-share', 'shared-page',
     'wiki-sync', 'release-coordination', 'auto-correction',

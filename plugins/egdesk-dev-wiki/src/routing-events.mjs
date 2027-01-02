@@ -3,6 +3,9 @@ import { statSync } from 'node:fs'
 import { isNoise } from './selector.mjs'
 import { readTail } from './conversation.mjs'
 import { bodyOf, hasContextAuthority, renderPage } from './formatter.mjs'
+import { assembleTopicFlow, normalizeTopicTree, parseTopicRouteChoice, recordTurnFinal, rewindTopicTree, stripTopicTreeText, topicTreePromptCandidates } from './topic-tree.mjs'
+
+export { assembleTopicFlow, normalizeTopicTree, parseTopicRouteChoice, recordTurnFinal, rewindTopicTree, stripTopicTreeText, topicTreePromptCandidates }
 
 export const PLAN_TOOLS = ['TodoWrite', 'TaskCreate', 'TaskUpdate', 'update_plan', 'todo_write']
 export function planItems(tool, input) {
@@ -35,7 +38,7 @@ export function topicPages(pages, catalogue) {
 // 이어 하라는 말뿐인 문장으로 끝나는 말. 무엇을 이어 할지 든 말은 그 주제로 읽는다.
 const ONWARD = /(?:^|[.!?。？！\n])\s*(?:(?:아니|그래|응|네|좋아|그럼|그냥|일단|다시|빨리|얼른|좀)[,\s]*)*(?:계속(?:해서)?|이어서|마저)\s*(?:작업|진행)?\s*(?:해|하자|하세요|해\s*줘요?|해\s*주세요)?[.!~…\s]*$/u
 
-export function topicFrame(previous, text, earlier, linked, pageIds, cue = pageIds[0]) {
+export function topicFrame(previous, text, earlier, linked, pageIds, cue = pageIds[0], options = {}) {
   const key = messageKey(text)
   const prior = previous?.history ?? []
   const topics = previous?.topics ?? (previous ? [{ topic: previous.topic, pages: previous.selected, pending: previous.pending ?? [], active: previous.selected }] : [])
@@ -49,9 +52,64 @@ export function topicFrame(previous, text, earlier, linked, pageIds, cue = pageI
   const nearest = cue && topics.find(entry => (entry.cue ?? entry.pages[0]) === cue)
   // 걸린 쪽이 없는 맞장구와 이어 하라는 말은 하던 이야기를 잇는다. 같은 말을 전에 했던 주제로 돌아간 것이 아니다.
   const onward = (!cue || ONWARD.test(text.slice(-200))) && previous?.topic
+  const parsedRoute = options.topicRoute ? parseTopicRouteChoice(options.topicRoute, previous?.topic ?? null) : null
   // 새 주제는 모델이 새 이야기라고 한 때만 연다. 모델이 답하지 않은 차례에 걸린 쪽이 앞과 다르다는 것만으로는 이어서 한 말인지 알 수 없다.
-  const topic = linked === 'new' ? key : known || id || onward || exact || nearest?.topic || previous?.topic || key
-  return { topic, cue, selected: pageIds, topics, history: [...prior, [key, topic, Date.now()]].slice(-TOPIC_LIMIT) }
+  let topic = linked === 'new' ? key : known || id || onward || exact || nearest?.topic || previous?.topic || key
+  let parent = null
+  let tree = previous?.tree ? normalizeTopicTree(previous.tree) : null
+  let requiredFlow = null
+
+  if (parsedRoute && parsedRoute.kind !== 'abstain') {
+    const flow = assembleTopicFlow(tree, {
+      n: options.turnNo,
+      key,
+      user: '',
+      choice: parsedRoute,
+      required: options.topicNeed ?? [],
+      snapshotId: options.snapshotId ?? null,
+      pageIds,
+      cue,
+    })
+    if (flow.state === 'ready') {
+      tree = stripTopicTreeText(flow.tree)
+      topic = flow.assigned
+      parent = flow.parent
+      const childTurns = flow.selected.filter(row => row.topic !== flow.assigned && row.n !== flow.selected.at(-1)?.n).map(row => row.n)
+      requiredFlow = { assigned: flow.assigned, parent: flow.parent, turns: flow.selected.map(row => row.n), childDecisionTurns: childTurns, snapshotIds: flow.snapshotIds, edges: flow.edges }
+    }
+  } else if (options.trackTree || tree) {
+    const fallbackChoice = !tree?.topics || !Object.keys(tree.topics).length
+      ? { kind: 'separate' }
+      : (tree.topics[topic] ? { kind: 'existing', topic } : linked === 'new' ? { kind: 'separate' } : tree.activeTopic ? { kind: 'existing', topic: tree.activeTopic } : { kind: 'separate' })
+    const flow = assembleTopicFlow(tree, {
+      n: options.turnNo,
+      key,
+      user: '',
+      choice: fallbackChoice,
+      topicId: fallbackChoice.kind === 'separate' ? topic : null,
+      required: options.topicNeed ?? [],
+      snapshotId: options.snapshotId ?? null,
+      pageIds,
+      cue,
+    })
+    if (flow.state === 'ready') {
+      tree = stripTopicTreeText(flow.tree)
+      parent = flow.parent
+      const childTurns = flow.selected.filter(row => row.topic !== flow.assigned && row.n !== flow.selected.at(-1)?.n).map(row => row.n)
+      requiredFlow = { assigned: flow.assigned, parent: flow.parent, turns: flow.selected.map(row => row.n), childDecisionTurns: childTurns, snapshotIds: flow.snapshotIds, edges: flow.edges }
+    }
+  }
+
+  return {
+    topic,
+    ...(parent !== null && { parent }),
+    cue,
+    selected: pageIds,
+    topics,
+    history: [...prior, [key, topic, Date.now()]].slice(-TOPIC_LIMIT),
+    ...(tree && { tree }),
+    ...(requiredFlow && { requiredFlow }),
+  }
 }
 
 /** 잘못 나뉜 주제(from)를 앞선 주제(into)로 합친다. 앞선 쪽의 이름과 첫 쪽이 남고, 두 주제에 걸린 쪽은 함께 간다. */
@@ -79,7 +137,8 @@ export function rewoundTopic(frame, gone, delivered) {
     return { ...entry, cue: pages.includes(entry.cue) ? entry.cue : pages[0], pages, pending: [], active }
   })
   const now = topics.find(entry => entry.topic === history.at(-1)?.[1])
-  return now ? { topic: now.topic, cue: now.cue, selected: now.pages, pending: now.pending, topics: [now, ...topics.filter(entry => entry !== now)], history } : null
+  const tree = frame.tree ? rewindTopicTree(frame.tree, at => gone(at)) : undefined
+  return now ? { topic: now.topic, cue: now.cue, selected: now.pages, pending: now.pending, topics: [now, ...topics.filter(entry => entry !== now)], history, ...(tree && { tree }) } : null
 }
 
 /** selected는 이번 말에 고른 쪽, delivered는 이 구간에 이미 준 판이다. 이미 준 전문은 다시 싣지 않으므로 제목을 적는다.
@@ -93,10 +152,12 @@ export function topicNotice(previous, frame, catalogue, selected = [], delivered
   const still = selected.filter(page => scoped.has(page.id) && given.has(page.id + '@' + page.rev) && (moved || (elsewhere.has(page.id) && !here.includes(page.id))))
   const names = still.slice(0, 6).map(page => `${page.title} [${page.id}]`).join(', ') + (still.length > 6 ? ` 등 ${still.length}쪽` : '')
   const back = moved && here.length > 0
+  const childTurns = frame.requiredFlow?.childDecisionTurns ?? []
   return [
     moved && activeIn(previous.topic).some(id => !still.some(page => page.id === id)) && '앞 주제에만 걸렸던 위키 글은 여기서 적용을 마칩니다. 적용 기준과 사람이 정한 것은 계속 효력이 있습니다.',
     back && `앞서 다루던 주제로 돌아왔습니다. ${names ? `앞에서 받은 글을 다시 적용합니다: ${names}` : '그 주제에 걸린 위키 글을 다시 적용합니다.'}`,
     !back && names && `앞에서 받은 글 가운데 이번 말에도 적용되는 것: ${names}`,
+    moved && childTurns.length > 0 && `하위 토픽에서 확정된 선행 결정 흐름(턴 ${childTurns.join(', ')})을 함께 이어받습니다.`,
   ].filter(Boolean).join('\n')
 }
 
@@ -112,7 +173,7 @@ export function rememberTopic(frame, resumed, pending, delivered, matched = fram
   const all = [...new Set([...frame.selected.filter(id => found.has(id)), ...resumed])]
   const pages = all.filter(id => ours.has(id)).slice(0, TOPIC_PAGES), left = pending.filter(id => ours.has(id))
   const entry = { topic: frame.topic, cue: frame.cue ?? before?.cue, pages, pending: left, active: [...new Set([...all, ...(before?.active ?? [])])].filter(id => readable.has(id)) }
-  return { ...frame, selected: pages, pending: left, topics: [entry,
+  return { ...frame, ...(frame.tree && { tree: stripTopicTreeText(frame.tree) }), selected: pages, pending: left, topics: [entry,
     ...frame.topics.filter(item => item.topic !== frame.topic)].slice(0, TOPIC_LIMIT) }
 }
 

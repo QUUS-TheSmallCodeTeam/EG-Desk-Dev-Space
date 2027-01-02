@@ -252,11 +252,22 @@ export function createDecider({ env = process.env, store, now = Date.now, observ
       const own = talk.speech.pieces.filter(piece => piece.kind === 'own')
       if (!own.length) return null
       const pieces = (talk.speech.pieces.length > TALK_LIMITS.pieces ? own.slice(0, TALK_LIMITS.pieces) : talk.speech.pieces).map(piece => ({ kind: piece.kind, text: forModel(piece.text.trim(), TALK_LIMITS.answer) }))
+      const base = { stage: 'turn', turnNo, pieces, ...present({ previousAnswer: answerRead(talk), replyingTo: talk.replyingTo,
+        topicMessages: talk.topicMessages, latestMessage: forModel(talk.speech.ownText, TALK_LIMITS.message) }) }
+      const treeExtras = present({ topicTree: talk.topicTree, turnPairs: talk.turnPairs })
+      const hasTree = Object.keys(treeExtras).length > 0
       try {
-        const { turn } = await ask('classify_turn', { stage: 'turn', turnNo, pieces, ...present({ previousAnswer: answerRead(talk), replyingTo: talk.replyingTo,
-          topicMessages: talk.topicMessages, latestMessage: forModel(talk.speech.ownText, TALK_LIMITS.message) }) }, until, signal, late)
+        const { turn } = await ask('classify_turn', hasTree ? { ...base, ...treeExtras } : base, until, signal, late)
         return turn
-      } catch { return null }
+      } catch (error) {
+        if (hasTree && (error?.status === 400 || error?.code === 'invalid_request')) {
+          try {
+            const { turn } = await ask('classify_turn', base, until, signal, late)
+            return turn
+          } catch { return null }
+        }
+        return null
+      }
     },
   }
 }

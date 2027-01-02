@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto'
 import { capabilityDeliveryScope, readOntologyCodeLinks, readOntologyTimeline, searchOntology } from './readers.mjs'
 import { asksAboutHooks, capabilityContext, historyQuestion, hookProviders, hookQuestions, planInterest, questionProjection, runtimeQuestion, timelineProofs, turnQuestion, withoutCode } from './capability-evidence.mjs'
+import { filterOntologyGraphByPov } from './pov-firewall.mjs'
 import { asks, sentences } from './dev-space.mjs'
 
 // Only terms in the question select subjects. An occurrence belongs to one
@@ -779,8 +780,9 @@ function projectTimeline(context,query,max,coverage,request,options={}) {
     if (request===undefined) request=locationRequest(query,context.refId)
     const allowHooks=options?.allowHooks!==false
     const projection=questionProjection(context,!request && allowHooks && asksAboutHooks(normalize(query.slice(0,16000))))
-    if (projection.graph && projection.planMatches instanceof WeakMap) projectedMatches.set(projection.graph,projection.planMatches)
-    const timeline=describeTimeline(projection.graph,query,max,contract,coverage,projection.markShown,request,projection.planMatches,{allowHooks})
+    const graph=context?.povPolicy && context.povPolicy.profile!=='implementer' ? filterOntologyGraphByPov(projection.graph,context.povPolicy) : projection.graph
+    if (graph && projection.planMatches instanceof WeakMap) projectedMatches.set(graph,projection.planMatches)
+    const timeline=describeTimeline(graph,query,max,contract,coverage,projection.markShown,request,projection.planMatches,{allowHooks})
     return {timeline,capability:projection.capability,linked:projection.linked}
   } catch { return null }
 }
@@ -863,8 +865,8 @@ function formatCodeLinkLine(link) {
  */
 export function ontologyCodeLinksContext(context, { files = [], query = '', max = 500, limit = 3 } = {}) {
   try {
-    const { env, root, delivery } = context ?? {}
-    if (!env || !root || max < 80) return ''
+    const { env, root, delivery, povPolicy } = context ?? {}
+    if (!env || !root || max < 80 || (povPolicy && povPolicy.allowCodeLinks === false)) return ''
     const filePaths = [...new Set((Array.isArray(files) ? files : []).filter(f => typeof f === 'string' && f.trim()))]
     let conceptIds
     if (!filePaths.length) {

@@ -10,8 +10,10 @@ import { existsSync, realpathSync, statSync } from 'node:fs'
 import { openDevWikiStore, validHookSession } from './store.mjs'
 import { storagePaths } from './schema.mjs'
 import { indexRepo, rootKeyOf } from './indexer.mjs'
-import { capabilityDeliveryScope, findRepo, locateFile, readOntologyCodeLinks } from './readers.mjs'
+import { capabilityDeliveryScope, findRepo, locateFile, readCapabilityRows, readOntologyCodeLinks } from './readers.mjs'
 import { ontologyCodeLinksContext, questionContext, stateQuestions } from './ontology-context.mjs'
+import { checkOntologyCompletion, evaluateLayerGate } from './ontology-layer-gate.mjs'
+import { activePovPolicy, filterPagesByPov, povBoundaryNotice } from './pov-firewall.mjs'
 import { asksAhead, asksState, devSpace } from './dev-space.mjs'
 import { nowFacts } from './now-facts.mjs'
 import { firstOffer } from './first-offer.mjs'
@@ -40,7 +42,7 @@ import { changedEditions } from './changed-editions.mjs'
 import { detourEnd } from './wiki-lifetime.mjs'
 import { fromParent, leaveWorkflow, workflowPages, workflowScript, workflowTask } from './workflow-context.mjs'
 import { majorAction, majorPages, majorWork } from './major-actions.mjs'
-import { compactedEditions, matchedPages, planItems, PLAN_TOOLS, promptReceipt, receiptOutcome, routingDigest, rewoundTopic, topicFrame, topicNotice, rememberTopic, topicPages } from './routing-events.mjs'
+import { compactedEditions, matchedPages, messageKey, planItems, PLAN_TOOLS, promptReceipt, receiptOutcome, recordTurnFinal, routingDigest, rewoundTopic, stripTopicTreeText, topicFrame, topicNotice, topicTreePromptCandidates, rememberTopic, topicPages } from './routing-events.mjs'
 import { rewoundSince, rewoundSpans } from './rewound-turns.mjs'
 import { antigravityPreparation, promptDigest, tracePreparation } from './prompt-trace.mjs'
 import { antigravityContinues, antigravityFinalAnswer, antigravityTranscriptPath } from './antigravity-trace.mjs'
@@ -1021,7 +1023,9 @@ async function sessionStart(context) {
   const now = [state && await spaceNow(context, { asked: true, always: true, budgetMs: 1500 }), payload.source === 'compact' && await handedWork(context, { compacted: true }),
     await teamSignal(context, 'SessionStart')].filter(Boolean).join('\n\n')
   const limit = contextLimit(context, 'start', LIMIT.SessionStart) - (now ? now.length + 2 : 0)
-  const pages = store.listPages()
+  const pov = context.povPolicy = activePovPolicy(context, payload.prompt ?? '')
+  const povNote = pov.profile !== 'implementer' && delivery.once('pov:' + pov.profile) ? povBoundaryNotice(pov) : ''
+  const pages = pov.profile !== 'implementer' ? filterPagesByPov(store.listPages(), pov) : store.listPages()
   const pinned = standingPages(pages)
   const before = new Set(resumed && delivery.recording ? store.deliveries(delivery.sessionId, delivery.agentKey).map(row => row.key) : [])
   const near = withPending(pinned, pages).filter(page => !pinned.includes(page))
@@ -1074,7 +1078,7 @@ async function sessionStart(context) {
     decided.push(line)
     room -= line.length + 1
   }
-  return [now, text, list, decided.length ? [DECIDED_HEADER, ...decided].join('\n') : '', guide].filter(Boolean).join('\n\n')
+  return [now, povNote, text, list, decided.length ? [DECIDED_HEADER, ...decided].join('\n') : '', guide].filter(Boolean).join('\n\n')
 }
 
 // 같은 질문 안에서 목차·본문·반응을 따로 물을 수 있다. 분류 답만 왔어도
@@ -1529,7 +1533,20 @@ async function promptSubmit(context) {
     /^(?:안녕|안녕하세요|고마워요?|고맙습니다|감사해요?|감사합니다|감사드립니다|hi|hello|thanks|thank you)[.!~。！]*$/iu.test(payload.prompt.trim().normalize('NFC'))
   const decider = greeting ? null : route.decider
   const attached = (decider || gauge) && delivery.recording ? delivery.pageIds() : []
-  const asking = spoken(payload.prompt), asked = asksState(asking), ahead = asked && asksAhead(asking), listed = store.listPages()
+  const pov = context.povPolicy = activePovPolicy(context, payload.prompt)
+  const povNote = pov.profile !== 'implementer' && delivery.once('pov:' + pov.profile) ? povBoundaryNotice(pov) : ''
+  const rawListed = store.listPages()
+  const listed = pov.profile !== 'implementer' ? filterPagesByPov(rawListed, pov) : rawListed
+  const routingChannelEarly = context.channel ?? 'common'
+  const priorTree = human && !context.crossRoot && delivery.recording && env.EGDESK_DEV_WIKI_TOPIC_TREE !== 'off'
+    ? store.routingState(delivery.sessionId, delivery.agentKey, routingChannelEarly, 'prompt')?.tree : null
+  const textByKey = new Map()
+  for (const msg of [...(talk?.topicMessages ?? []), ...(talk?.earlierMessages ?? [])]) {
+    if (typeof msg === 'string' && msg.trim()) textByKey.set(messageKey(msg), msg)
+  }
+  const treeCandidates = priorTree ? topicTreePromptCandidates(priorTree, { textByKey }) : null
+  const turnTalk = talk && treeCandidates?.topics?.length ? { ...talk, topicTree: treeCandidates.topics, turnPairs: treeCandidates.pairs } : talk
+  const asking = spoken(payload.prompt), asked = asksState(asking), ahead = asked && asksAhead(asking)
   const again = decider && person && delivery.recording && !context.crossRoot ? askAgain(context, talk, decider) : null
   const answers = person && !restricted && !context.crossRoot ? answersElsewhere(context) : [], live = decider && human ? liveAnswers(context) : []
   let answerIds
@@ -1537,7 +1554,7 @@ async function promptSubmit(context) {
     selectPages({ pages: listed, query: payload.prompt, searchText: terms => store.searchText(terms),
       decide: decider && (async ({ pages, localPages, signal }) => (answerIds = await decider.pick({ pages, answers: [...answers, ...live], talk, signal, calibrated: topics,
         groundedIds: localPages.map(page => page.id) }))) }),
-    decider?.readTurn({ talk }),
+    decider?.readTurn({ talk: turnTalk }),
     // 상태 글은 앞에 더하기만 한다. 고른 쪽은 버리지 않는다. 상태를 묻는 말로 잘못 읽어도 답이 될 쪽은 남는다.
     spaceNow(context, { asked, query: asking, more: ahead ? decidedLines(listed, delivery.heardIds()) : [] }),
     behind?.lastAnswer && gauge.readTurn({ talk: behind, until: Date.now() + 3000 }),
@@ -1685,7 +1702,7 @@ async function promptSubmit(context) {
   const team = !active?.paused && await teamSignal(context, 'UserPromptSubmit')
   const codeLinks = !superseded && !active?.paused
     ? ontologyCodeLinksContext(context, { query: asking, max: 450, limit: 3 }) : ''
-  const front = [actionNote(context, active), now, human && await handedWork(context, { asked: asking, picked: answerIds?.includes(HANDED) }), human && usageNote(env, asking, now, answerIds?.includes(USAGE)),
+  const front = [actionNote(context, active), povNote, now, human && await handedWork(context, { asked: asking, picked: answerIds?.includes(HANDED) }), human && usageNote(env, asking, now, answerIds?.includes(USAGE)),
     free && answersNote(context, relatedAnswers(answers, { ids: by === 'decide' ? answerIds : undefined, text: asking })), timingText, currentRule, resourceFailure, resourceGuide, team,
     canAdvise && direct, note, evidence, codeLinks, talk?.externalBlocked && KEPT_INSIDE].filter(Boolean).join('\n\n')
   let selected = superseded ? [] : pages
@@ -1697,7 +1714,12 @@ async function promptSubmit(context) {
     const scoped = topicPages(selected, listed)
     const cue = scoped[0]?.id ?? selected[0]?.id
     const before = prior && again ? again.settled(prior, !!turn) : prior
-    frame = topicFrame(before, talk?.topicText || talk?.latestMessage || asking, talk?.topicMessages ?? [], turn?.topic, scoped.map(page => page.id), cue)
+    frame = topicFrame(before, talk?.topicText || talk?.latestMessage || asking, talk?.topicMessages ?? [], turn?.topic, scoped.map(page => page.id), cue, {
+      topicRoute: turn?.topicRoute,
+      topicNeed: turn?.topicNeed,
+      turnNo: turnOf(context),
+      trackTree: env.EGDESK_DEV_WIKI_TOPIC_TREE !== 'off',
+    })
     const returning = frame.topics.find(item => item.topic === frame.topic)
     if (returning) {
       const pending = new Set([...returning.pages, ...returning.pending])
@@ -1730,26 +1752,55 @@ async function promptSubmit(context) {
   return text
 }
 
+function layerGateNote(context, params) {
+  try {
+    const worker = !mainActor(context)
+    const gate = evaluateLayerGate({
+      ...params,
+      env: context.env,
+      root: context.root,
+      worker,
+      approved: !worker && !context.crossRoot,
+    })
+    if (gate.decision === 'deny' && gate.reason) {
+      context.returned = gate.reason
+      return ''
+    }
+    if (gate.decision === 'advisory' && gate.advisory && gate.key) {
+      if (!context.delivery?.recording || context.delivery.once('ont-gate:' + gate.key)) return gate.advisory
+    }
+    return ''
+  } catch { return '' }
+}
+
 function beforeFiles(context) {
-  const { store, delivery, files, cwd, max } = context
-  const pages = context.pages ?? store.listPages()
+  const { store, delivery, files, cwd, max, payload } = context
+  context.povPolicy = context.povPolicy ?? activePovPolicy(context)
+  const rawPages = context.pages ?? store.listPages()
+  const pages = context.povPolicy.profile !== 'implementer' ? filterPagesByPov(rawPages, context.povPolicy) : rawPages
   const located = files.map(file => locateFile(file, cwd))
+  const gate = !context.command ? layerGateNote(context, {
+    tool: payload?.tool_name ?? 'Read',
+    files: located.filter(item => item.known && item.root === context.root).map(item => item.path),
+  }) : ''
+  if (context.returned) return ''
   const matches = matchFiles(pages, located)
   const rulesOf = nameFiles(withPending([...writingGuide(context, pages), ...matches.flatMap(match => match.pages)], pages), matches)
   const reserved = context.command ? 0 : delivery.reserveChanges(true)
-  const rules = delivery.pages(rulesOf, { max: max - reserved, limit:6,
+  const rules = delivery.pages(rulesOf, { max: Math.max(0, max - reserved - (gate ? gate.length + 2 : 0)), limit:6,
     header: `EG-Desk 개발 위키에서 이 파일${rulesOf.some(page => page.openedBy) ? '들' : ''}에 걸린 글이에요.` })
-  const usedAfterRules = rules ? rules.length + 2 : 0
+  const usedAfterRules = (rules ? rules.length + 2 : 0) + (gate ? gate.length + 2 : 0)
   const notes = fileNotes(context, located, max - reserved - usedAfterRules, 6 - delivery.includedPages)
-  return [rules, notes].filter(Boolean).join('\n\n')
+  return [gate, rules, notes].filter(Boolean).join('\n\n')
 }
 
 function fileNotes(context, located, max, slots) {
+  const pov = context.povPolicy ?? activePovPolicy(context)
   const knownFiles = located.filter(item => item.known && item.root === context.root && !containsSecret(item.path)).map(item => item.path)
-  const codeLinks = knownFiles.length
+  const codeLinks = knownFiles.length && pov.allowCodeLinks !== false
     ? ontologyCodeLinksContext(context, { files: knownFiles, max: Math.min(600, max), limit: 3 }) : ''
   const used = codeLinks ? codeLinks.length + 2 : 0
-  const memos = context.deferFileMemos ? '' : safeFileMemos(context, max - used, slots)
+  const memos = context.deferFileMemos || pov.allowCodeMemos === false ? '' : safeFileMemos(context, max - used, slots)
   return [codeLinks, memos].filter(Boolean).join('\n\n')
 }
 
@@ -1774,8 +1825,15 @@ function pendingTestNote(files, max, root) {
 
 async function beforeCommand(context) {
   const { store, delivery, command, cwd, env } = context
+  context.povPolicy = context.povPolicy ?? activePovPolicy(context)
   const pages = store.listPages()
   const files = context.fresh ? [] : filesInCommand(command)
+  const gate = layerGateNote(context, {
+    tool: context.payload?.tool_name ?? 'Bash',
+    command,
+    files: files.map(file => locateFile(file, cwd)).filter(item => item.known && item.root === context.root).map(item => item.path),
+  })
+  if (context.returned) return ''
   const action = ACTIONS.find(item => item.pattern.test(command))
   if (!context.caution) noteTestRequest(context, command)
   const kind = majorAction(command, { cwd, env })
@@ -1806,9 +1864,9 @@ async function beforeCommand(context) {
   const existing = [copy, text, rules].filter(Boolean).join('\n\n')
   const memoFiles = text ? [] : context.memoFiles
   const memoRoom = LIMIT.file - (ceiling - max) - (existing ? existing.length + 2 : 0)
-  const memos = memoFiles.length ? safeFileMemos({ ...context, files: memoFiles }, memoRoom, 6 - delivery.includedPages) : ''
+  const memos = memoFiles.length && context.povPolicy?.allowCodeMemos !== false ? safeFileMemos({ ...context, files: memoFiles }, memoRoom, 6 - delivery.includedPages) : ''
   if (memos) context.fileMemoAttached = true
-  return [existing, memos].filter(Boolean).join('\n\n')
+  return [gate, existing, memos].filter(Boolean).join('\n\n')
 }
 
 /** 저장소나 사용자의 자료를 바꾸는 큰 명령인지. 시험과 빌드는 아니다. */
@@ -1978,17 +2036,21 @@ async function subagentStart(context) {
   const now = await spaceNow(context, { asked: true, always: true, budgetMs: 1500 })
   const reserved = payload.agent_id ? delivery.reserveChanges() : 0
   const task = payload.prompt ?? payload.task ?? payload.description ?? taskFromWorkflow
+  const pov = context.povPolicy = activePovPolicy(context, typeof task === 'string' ? task : '')
+  const povNote = pov.profile !== 'implementer' && delivery.once('pov:' + pov.profile) ? povBoundaryNotice(pov) : ''
   const hasTask = !stopped && typeof task === 'string' && !isNoise(task) && !hasIndirectNotice(task) && !hasAssistantCitation(task)
   const [answerIds, pageIds] = [true, false].map(own => ids.filter(id => id.startsWith('answer/') === own))
-  const work = hasTask && (workflow?.length || !pageIds.length) ? await workPages(context, task, active)
+  const rawWork = hasTask && (workflow?.length || !pageIds.length) ? await workPages(context, task, active)
     : store.resumedPages(pages, new Set(pageIds))
+  const work = pov.profile !== 'implementer' ? filterPagesByPov(rawWork, pov) : rawWork
   const told = stopped ? '' : answersNote(context, context.answers ?? (answerIds.length ? relatedAnswers(answersElsewhere(context), { ids: answerIds }) : []))
   const pinned = standingPages(pages)
-  const text = delivery.pages([...pinned, ...withPending([...pinned, ...work], pages)], {
-    max: contextLimit(context, 'worker', LIMIT.SubagentStart) - [now, told, guide].reduce((sum, part) => sum + (part ? part.length + 2 : 0), 0) - reserved,
+  const allowed = pov.profile !== 'implementer' ? filterPagesByPov([...pinned, ...withPending([...pinned, ...work], pages)], pov) : [...pinned, ...withPending([...pinned, ...work], pages)]
+  const text = delivery.pages(allowed, {
+    max: contextLimit(context, 'worker', LIMIT.SubagentStart) - [now, povNote, told, guide].reduce((sum, part) => sum + (part ? part.length + 2 : 0), 0) - reserved,
     priority: true, packet: context.packet, header: 'EG-Desk 개발 위키에서 이 저장소에 늘 적용되는 글과, 맡은 일과 이어지는 글이에요.',
   })
-  return [now, told, text, guide].filter(Boolean).join('\n\n')
+  return [now, povNote, told, text, guide].filter(Boolean).join('\n\n')
 }
 
 /** 작업자에게 있어야 할 글이 없으면 도구 앞에서 메운다. 시작 훅이 글을 내지 못한 작업자는 시작 글을, 요약된 작업자는 사라진 글을 받는다. */
@@ -2112,13 +2174,40 @@ async function newCopy(context, { command, within }) {
   try { return await newCopyNote(context, { command, files, decider: createDecider({ env, store }), until: context.started + within }) } catch { return '' }
 }
 
+function ontologyStopNote(context) {
+  try {
+    const { store, delivery, env, root, channel = 'common' } = context
+    const answerText = context.answer
+      || (typeof context.payload?.last_assistant_message === 'string' ? context.payload.last_assistant_message : '')
+      || (typeof context.origin?.response === 'string' ? context.origin.response : '')
+    if (!answerText || actionState(context) || context.stopped || context.t3Answer?.active || backgroundWork(context.origin ?? context.payload)) return ''
+    const hashKey = 'ont-stop:' + answerReviewHash(answerText)
+    if (delivery.recording && !delivery.once(hashKey)) return ''
+    if (delivery.recording) {
+      const prior = store.routingState(delivery.sessionId, delivery.agentKey, channel, 'prompt')
+      if (prior?.tree) {
+        const lastTurn = Math.max(0, ...Object.keys(prior.tree.turns ?? {}).map(Number))
+        if (lastTurn > 0) {
+          const nextTree = stripTopicTreeText(recordTurnFinal(prior.tree, lastTurn, answerText, { keepText: false }))
+          store.routingState(delivery.sessionId, delivery.agentKey, channel, 'prompt', { ...prior, tree: nextTree })
+        }
+      }
+    }
+    const activity = delivery.recording ? store.testActivity(delivery.sessionId, channel) : null
+    const verifiedTools = (activity?.tests ?? []).map(item => item.file || item.command || '').filter(Boolean)
+    const capabilityRows = readCapabilityRows(env, root)
+    return checkOntologyCompletion({ answer: answerText, env, root, verifiedTools, capabilityRows }).note
+  } catch { return '' }
+}
+
 async function stopNotes(context) {
   const review = await reviewAtStop(context)
   const { payload, origin = payload } = context
   // 답을 살핀 뒤에야 사람이 멈추라고 했는지 안다. 이어서 다시 끝내는 답에는 되풀이하지 않는다.
   const again = payload.stop_hook_active || origin.continuationActive || origin.executionNum > 0
+  const ontNote = !again ? ontologyStopNote(context) : ''
   const copy = context.answer && !again && !context.t3Answer?.active && !backgroundWork(origin) ? await newCopy(context, { within: 8200 }) : ''
-  return [review, passedEarlier(context), copy].filter(Boolean).join('\n')
+  return [review, ontNote, passedEarlier(context), copy].filter(Boolean).join('\n')
 }
 
 /** 답을 살펴 이어서 할 일이 있으면 그 글을 돌려준다. 살폈는지, 지나갔으면 왜인지를 센다. */
@@ -2251,8 +2340,12 @@ function beforeStop(context) {
 
 function beforePlainCommand(context) {
   context.delivery.reserveChanges()
-  // 이름을 적지 않고 스크립트만 불러 돌린 시험도 돌린 것이다.
-  if (context.command && !context.caution) noteTestRequest({ ...context, cwd: context.at }, context.command)
+  if (context.command) {
+    const gate = layerGateNote(context, { tool: context.payload?.tool_name ?? 'Bash', command: context.command })
+    if (context.returned) return ''
+    if (!context.caution) noteTestRequest({ ...context, cwd: context.at }, context.command)
+    return gate
+  }
   return ''
 }
 
@@ -2308,6 +2401,9 @@ function plan(event, payload, cwd, env) {
   if (event === 'PostToolUse' && mergesPullRequest(tool, input)) {
     const comparison = answerAdvisory(env) && operationComparison({ tool, input, result: payload.tool_response ?? {}, cwd })
     return comparison ? { run: beforePlainCommand, at: cwd, comparison } : null
+  }
+  if (event === 'PreToolUse' && /^(?:mcp__egdesk(?:__|\.)egdesk|egdesk)$/i.test(tool ?? '')) {
+    return { run: context => layerGateNote(context, { tool, mcpTool: tool, mcpArgs: input }), at: cwd, input }
   }
   if ((event === 'PreToolUse' && tool === 'Read') || (['PreToolUse', 'PostToolUse'].includes(event) && EDIT_TOOLS.includes(tool))) {
     const files = filesOf(tool, input)
@@ -2637,9 +2733,11 @@ async function queueAntigravityTool(context, event, { name, args }) {
     files = [args.Path]
     if (isMemoPath(args.Path)) memoFiles = files
   }
-  if (memoFiles.length) items.push(...fileMemoQueueItems({ files: memoFiles, cwd, repo: memoRepo(root) }))
+  if (memoFiles.length && activePovPolicy(context).allowCodeMemos !== false) items.push(...fileMemoQueueItems({ files: memoFiles, cwd, repo: memoRepo(root) }))
   if (files.length) {
-    const pages = store.listPages()
+    const pov = activePovPolicy(context)
+    const rawPages = store.listPages()
+    const pages = pov.profile !== 'implementer' ? filterPagesByPov(rawPages, pov) : rawPages
     const located = files.map(file => locateFile(file, cwd))
     const matches = matchFiles(pages, located)
     for (const page of withPending([...writingGuide(context, pages), ...matches.flatMap(match => match.pages)], pages)) items.push({ key: page.id, rev: page.rev })
@@ -2648,7 +2746,7 @@ async function queueAntigravityTool(context, event, { name, args }) {
       if (known && matches.some(match => match.path === file) && !containsSecret(file)) items.push({ key: AGY_FILE + file, rev: 1 })
     }
     const knownFiles = located.filter(item => item.known && item.root === root && !containsSecret(item.path)).map(item => item.path)
-    if (knownFiles.length && readOntologyCodeLinks(env, root, { filePaths: knownFiles, limit: 1 }).length) {
+    if (knownFiles.length && pov.allowCodeLinks !== false && readOntologyCodeLinks(env, root, { filePaths: knownFiles, limit: 1 }).length) {
       for (const file of knownFiles) items.push({ key: AGY_CODE_LINK + file, rev: 1 })
     }
   }
@@ -2870,8 +2968,11 @@ async function wikiAntigravityHook(event, raw, { env, teamEnv, teamNote }) {
       if (!Number.isInteger(input.invocationNum) || input.invocationNum < 0) return ''
     } else if (event === 'PreToolUse' || event === 'PostToolUse') {
       if (!isObject(input.toolCall?.args)) return ''
-      // 위임도 질문도 아닌 MCP 호출은 저장소를 찾거나 위키를 열기 전에 끝낸다.
-      if (event === 'PreToolUse' && /^mcp_/.test(input.toolCall.name) && !antigravityAssignment(input.toolCall) && !antigravityQuestion(input.toolCall)) return ''
+      // 위임도 질문도 책상 쓰기도 아닌 MCP 호출은 저장소를 찾거나 위키를 열기 전에 끝낸다.
+      const isLazyDeskMcp = input.toolCall.name === 'call_mcp_tool' && input.toolCall.args?.ServerName === 'egdesk' && input.toolCall.args?.ToolName === 'egdesk'
+      const isDeskMcp = /^(?:mcp[_]+egdesk[_]+egdesk|egdesk)$/i.test(input.toolCall.name) || isLazyDeskMcp
+      if (event === 'PreToolUse' && input.toolCall.name === 'call_mcp_tool' && !isLazyDeskMcp) return ''
+      if (event === 'PreToolUse' && /^mcp_/.test(input.toolCall.name) && !antigravityAssignment(input.toolCall) && !antigravityQuestion(input.toolCall) && !isDeskMcp) return ''
       const { name, args } = input.toolCall
       if (event === 'PostToolUse' && !(answerAdvisory(env) && (name === 'run_command' || mergesPullRequest(name, args))) &&
           (input.error || !['edit_file', 'write_file', ...PLAN_TOOLS].includes(name))) return ''
@@ -2915,6 +3016,19 @@ async function wikiAntigravityHook(event, raw, { env, teamEnv, teamNote }) {
       if (context.returned) return JSON.stringify({ decision: 'deny', reason: context.returned })
       if (note) store.deliver({ sessionId: delivery.sessionId, agentKey: agyQueue(workspace.root), items: [{ key: 'choice:review:' + note, rev: 1 }] })
       return ''
+    }
+    if (event === 'PreToolUse') {
+      const tc = input.toolCall
+      const lazyDesk = tc.name === 'call_mcp_tool' && tc.args?.ServerName === 'egdesk' && tc.args?.ToolName === 'egdesk'
+      const gateNote = layerGateNote(context, {
+        tool: lazyDesk ? 'mcp_egdesk_egdesk' : tc.name,
+        command: tc.name === 'run_command' && typeof tc.args?.CommandLine === 'string' ? tc.args.CommandLine : '',
+        files: ['read_file', 'edit_file', 'write_file'].includes(tc.name) && typeof tc.args?.Path === 'string' ? [locateFile(tc.args.Path, source.cwd).path] : [],
+        mcpTool: lazyDesk ? 'mcp_egdesk_egdesk' : (/^mcp_|^egdesk/i.test(tc.name) ? tc.name : ''),
+        mcpArgs: lazyDesk ? (tc.args?.Arguments ?? {}) : tc.args,
+      })
+      if (context.returned) return JSON.stringify({ decision: 'deny', reason: context.returned })
+      if (gateNote && delivery.recording) store.deliver({ sessionId: delivery.sessionId, agentKey: agyQueue(workspace.root), items: [{ key: 'choice:review:' + gateNote, rev: 1 }] })
     }
     if ((event === 'SessionStart' || event === 'Stop') && mainActor(context) && !actionState(context)) {
       wakeEditor(context)

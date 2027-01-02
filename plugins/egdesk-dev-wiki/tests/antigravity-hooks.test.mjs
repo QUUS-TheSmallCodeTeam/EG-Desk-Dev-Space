@@ -71,7 +71,7 @@ test('등록 파일과 antigravity-config는 다섯 시점의 배열, 명령, �
     const handler = (event, timeout = 10) => [{ type: 'command', command: `"${wrapper}" hook-agy ${event}`, timeout }]
     return { 'egdesk-dev-wiki': {
       SessionStart: handler('SessionStart'), PreInvocation: handler('PreInvocation'), Stop: handler('Stop'),
-      PreToolUse: [{ matcher: 'read_file|edit_file|write_file|run_command|invoke_subagent|mcp_t3-code_delegate_task|mcp_t3-code_t3_thread_send|mcp_t3-code_create_threads|mcp_t3-code_t3_thread_launch|mcp_t3-code_pull_request_merge|mcp_t3-code_pull_request_create|mcp_t3-code_pull_request_update|mcp_t3-code_tool_call|mcp_t3-code_request_user_input|ask_question', hooks: handler('PreToolUse', 5) }],
+      PreToolUse: [{ matcher: 'read_file|edit_file|write_file|run_command|invoke_subagent|mcp_t3-code_delegate_task|mcp_t3-code_t3_thread_send|mcp_t3-code_create_threads|mcp_t3-code_t3_thread_launch|mcp_t3-code_pull_request_merge|mcp_t3-code_pull_request_create|mcp_t3-code_pull_request_update|mcp_t3-code_tool_call|mcp_t3-code_request_user_input|mcp_egdesk_egdesk|call_mcp_tool|ask_question', hooks: handler('PreToolUse', 5) }],
       PostToolUse: [{ matcher: 'edit_file|write_file|run_command|todo_write|update_plan|mcp_t3-code_pull_request_merge|mcp_t3-code_pull_request_create|mcp_t3-code_pull_request_update|mcp_t3-code_tool_call', hooks: handler('PostToolUse') }],
     } }
   }
